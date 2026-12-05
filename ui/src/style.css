@@ -746,9 +746,8 @@ svg {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  border: 1px solid var(--line-strong);
   color: var(--accent);
-  background: var(--surface-solid);
+  background: transparent;
   transition:
     transform 120ms var(--spring),
     background 160ms,
