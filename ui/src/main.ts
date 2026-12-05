@@ -148,6 +148,7 @@ function toast(msg: string, error = false) {
   const t = $("#toast");
   t.textContent = msg;
   t.classList.toggle("error", error);
+  t.setAttribute("role", error ? "alert" : "status");
   const entering = t.hidden;
   t.hidden = false;
   if (entering) place(t, { opacity: 0, y: 10 }, true);
