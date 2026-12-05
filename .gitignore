@@ -11,3 +11,4 @@ src-tauri/gen/
 .DS_Store
 coverage/
 .impeccable/review/
+__pycache__/
