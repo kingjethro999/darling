@@ -18,7 +18,7 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = [
   "tls-native",
   "api-31",
 ] }
-nix = { version = "0.31", features = ["signal", "fs"] }
+nix = { version = "0.32", features = ["signal", "fs"] }
 regex = "1.13"
 reqwest = { version = "0.13", features = ["json", "stream", "multipart"] }
 serde = { version = "1", features = ["derive"] }
