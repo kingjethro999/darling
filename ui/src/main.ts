@@ -134,7 +134,7 @@ function refreshState() {
     }
   }
   stateLabel.dataset.state = s;
-  statusText.textContent = pill;
+  if (statusText.textContent !== pill) statusText.textContent = pill;
   statusEl.dataset.state = pillState;
   micBtn.dataset.state = ui.listening ? "listening" : ui.transcribing ? "transcribing" : "";
   micBtn.setAttribute("aria-pressed", String(ui.listening));
@@ -587,7 +587,7 @@ function addFeed(
 // ------------------------------------------------------------------ dialogue
 
 function setHeard(text: string) {
-  heardEl.textContent = text;
+  if (heardEl.textContent !== text) heardEl.textContent = text;
 }
 
 function startReply() {
