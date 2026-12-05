@@ -98,3 +98,8 @@ scripts/             version bumper used by the commit hook (+ tests)
 ./scripts/setup-hooks.sh   # one-time: every commit bumps VERSION (see below)
 npm run ui:dev             # HUD only in a browser (mock backend, port 1420)
 ```
+
+Checks that must stay green: `npm test`, `cargo fmt --check`, and
+`python3 scripts/version_bump.py --check` (all mirrored versions in sync).
+The `CLAUDE.md` file is the full working agreement for agents and humans —
+architecture, safety model, and commit rules included.
