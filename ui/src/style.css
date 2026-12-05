@@ -927,13 +927,6 @@ kbd {
 .sheet-head.dragging .sheet-grab {
   background: var(--amber);
 }
-.sheet-kicker {
-  font-size: 10.5px;
-  letter-spacing: 0.22em;
-  text-transform: uppercase;
-  color: var(--amber);
-  margin-bottom: 8px;
-}
 .sheet h3 {
   font-size: 19px;
   font-weight: 500;
