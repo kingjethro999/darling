@@ -786,17 +786,12 @@ svg {
 }
 .ask {
   flex: 1;
-  height: 52px;
+  min-width: 0;
+  height: 44px;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 8px 0 20px;
-  border-radius: 26px;
-  background: var(--surface-solid);
-  border: 1px solid var(--line);
-  transition:
-    border-color 160ms,
-    box-shadow 200ms;
+  gap: 8px;
+  padding-left: 6px;
 }
 .ask:focus-within {
   border-color: var(--line-strong);
