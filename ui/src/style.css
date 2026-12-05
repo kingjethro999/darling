@@ -1082,6 +1082,9 @@ kbd {
   .sheet-grab {
     display: none;
   }
+  .mic[data-state="listening"]::after {
+    display: none;
+  }
   .sheet-head {
     cursor: default;
   }
