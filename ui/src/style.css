@@ -1030,7 +1030,6 @@ kbd {
 @keyframes word-in {
   from {
     opacity: 0;
-    filter: blur(3px);
   }
 }
 @keyframes fade {
