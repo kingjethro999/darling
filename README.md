@@ -103,3 +103,17 @@ Checks that must stay green: `npm test`, `cargo fmt --check`, and
 `python3 scripts/version_bump.py --check` (all mirrored versions in sync).
 The `CLAUDE.md` file is the full working agreement for agents and humans —
 architecture, safety model, and commit rules included.
+
+## Versioning & releases
+
+`VERSION` at the repo root is the single source of truth, and **every commit
+bumps it by one step** automatically (pre-commit hook -> `scripts/version_bump.py`,
+mirrored into the Cargo, npm, and Tauri configs):
+
+- patch carries at 9: `0.0.9 -> 0.1.0`
+- minor carries at 99: `0.99.9 -> 1.0.0`
+- so commit 1 is `v0.0.1` and commit 10 is `v0.1.0`
+
+Tags are cut manually at milestones; pushing a `v*.*.*` tag runs the Release
+workflow, which builds the `.deb` and publishes a GitHub release. Full rules:
+[`CLAUDE.md`](CLAUDE.md#versioning-the-rules--follow-exactly).
