@@ -37,3 +37,24 @@ scripts/            version_bump.py (commit hook logic) + its tests.
 ```
 
 Python 3.10+ is needed for the hook scripts (stdlib only).
+
+## Core (`crates/jarvis-core/src/`)
+
+- `config.rs` — providers from env (process > `~/.config/darling/.env` >
+  project `.env`), `Prefs` (name/voice/toggles, atomic JSON save, never
+  secrets), `Voice` (Fish Audio ids), per-provider token budgets.
+- `llm.rs` — OpenAI-compatible streaming, provider fallback
+  (Groq -> Groq-fast -> Gemini -> NVIDIA -> OpenRouter, only before any text
+  was shown), per-provider cooldowns, context-budget fitting that preserves
+  tool-call pairing, Gemini thought-signature adaptation, `vision()`.
+- `agent.rs` — turn loop (max 10 steps, 40-message history, checkpoint
+  rollback on cancel), fastpath first, system prompt rules ("act, don't
+  describe", success only on `ok: true`, spoken-length replies).
+- `tools.rs` — 27 tools behind the `Host` trait (confirm / HUD visibility /
+  timer / voice). Every tool verifies by reading state back. Tool schemas
+  are size-guarded by a test (< ~2,600 tokens): keep descriptions terse.
+- `sys.rs` — verified wrappers: `wmctrl`/`xdotool` windows, `wpctl` volume,
+  gdbus brightness/MPRIS, `/proc` telemetry. All subprocess calls go through
+  `run`/`run_cmd` with hard timeouts.
+- `fastpath.rs` — regex intents (volume/brightness/media/mute/lock/
+  screenshot/open-app when unambiguous) executed locally, no model call.
