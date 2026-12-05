@@ -823,9 +823,30 @@ kbd {
   text-align: center;
 }
 .voice-toggle {
-  width: 44px;
-  height: 44px;
+  width: 40px;
+  height: 40px;
 }
+.btn-send {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: var(--accent-ink);
+  transition:
+    transform 100ms var(--spring),
+    background 160ms,
+    color 160ms,
+    opacity 160ms;
+}
+.btn-send svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 2.2;
+}
+.btn-send:active { transform: scale(0.92); }
 .voice-toggle svg {
   width: 20px;
   height: 20px;
