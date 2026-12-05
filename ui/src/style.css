@@ -723,15 +723,11 @@ svg {
 .command {
   grid-area: cmd;
   display: flex;
+  justify-content: center;
   align-items: center;
-  gap: 12px;
   position: relative;
   z-index: 2;
-  margin-inline: -18px;
-  padding: 6px 18px 14px;
-  background: rgba(4, 7, 10, 0.55);
-  backdrop-filter: blur(16px) saturate(140%);
-  border-top: 1px solid var(--line);
+  padding: 4px 0 14px;
 }
 .mic {
   flex: none;
