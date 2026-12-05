@@ -117,3 +117,12 @@ mirrored into the Cargo, npm, and Tauri configs):
 Tags are cut manually at milestones; pushing a `v*.*.*` tag runs the Release
 workflow, which builds the `.deb` and publishes a GitHub release. Full rules:
 [`CLAUDE.md`](CLAUDE.md#versioning-the-rules--follow-exactly).
+
+## Contributing
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for setup, the granular-commit
+convention, and the PR checklist. Security reports: [`SECURITY.md`](SECURITY.md).
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).
