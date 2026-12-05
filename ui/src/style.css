@@ -443,7 +443,6 @@ svg {
 .controls {
   display: grid;
   gap: 16px;
-  margin-top: auto;
 }
 .slider {
   display: grid;
