@@ -1420,8 +1420,8 @@ kbd {
 .popover {
   position: fixed;
   z-index: 12;
-  top: 50px;
-  right: 64px;
+  top: 56px;
+  right: 148px;
   width: 320px;
   padding: 18px;
   border-radius: 16px;
