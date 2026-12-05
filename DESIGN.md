@@ -89,3 +89,17 @@ scale); the authorization countdown is exempt (it is information). Animating
 
 Every control names its action in its label; errors name the problem and
 the recovery, in the toast, in the same frame as the feedback.
+
+## Elevation & materials
+
+Declare elevation once per layer. Fixed regions (panels, top bar, command
+row) carry a hairline border and translucent blur — content does not scroll
+under them, they are the frame. Floating layers (popovers, sheets,
+onboarding, toasts) sit over other translucent surfaces, so they go
+near-solid (`--raised`) with a deep soft shadow and a 1px top-edge light —
+never stacked light-on-light. Bigger surface = deeper shadow + stronger
+blur. The modal scrim dims and desaturates the world behind; the settings
+popover is non-modal and must never dim.
+
+`prefers-reduced-transparency`: all materials go solid, blur off.
+`prefers-contrast: more`: lines strengthen, tertiary text brightens.
