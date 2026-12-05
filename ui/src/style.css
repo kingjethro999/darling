@@ -553,7 +553,7 @@ svg {
 }
 
 .dialogue {
-  width: min(100%, 720px);
+  width: min(100%, 760px);
   min-height: 132px;
   padding: 4px 8px 18px;
   text-align: center;
