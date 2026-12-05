@@ -46,3 +46,24 @@ numbers — always tabular.
 | Labels | 10.5-11px uppercase | +0.12em to +0.32em | Eyebrow labels only (never above a heading — see craft floor) |
 
 Headings carry their own weight; there are no kicker elements above them.
+
+## Motion
+
+Behavior over prescribed animation: everything interactive moves on springs
+(`ui/src/springs.ts` over `ui/src/spring.ts`), starting from the current
+on-screen value and preserving velocity on re-target, so any motion can be
+grabbed or reversed mid-flight. CSS `@keyframes` entrances are reserved for
+one-shot, non-interactive arrivals (panel load-in, feed items) — never for
+surfaces the user can summon or dismiss.
+
+| Surface | Damping | Response | Notes |
+| --- | --- | --- | --- |
+| Default UI | 1.0 | 0.35-0.42 | Critically damped, no overshoot |
+| Sheet/popover/toast | 0.9-0.92 | 0.3-0.38 | Authority without bounce |
+| Drag release / flick home | 0.82 | 0.32-0.35 | Bounce only when the gesture carried momentum |
+| Segmented thumb | 0.9 | 0.38 | Glides between segments |
+| Reactor params | 1.0 (level 0.7) | 0.12-0.9 | Canvas state |
+
+Reduced motion: springs become 160ms opacity cross-fades (no travel, no
+scale); the authorization countdown is exempt (it is information). Animating
+`width`/`height`/shadow spreads is banned — transform and opacity only.
