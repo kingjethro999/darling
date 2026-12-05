@@ -71,6 +71,7 @@ cargo run -p jarvis-core --example smoke -- "what's my battery?"   # brain + too
 | "Hey Darling"    | Talk, hands-free                            |
 | Ctrl+Alt+Space   | Talk (press again to stop early)            |
 | Ctrl+Alt+D       | Show or hide Darling                        |
+| Enter / send     | Send the typed message                      |
 | `/`              | Focus the command bar                       |
 | Esc              | Stop speaking or cancel the current request |
 | ↑ / ↓            | Previous commands                           |
