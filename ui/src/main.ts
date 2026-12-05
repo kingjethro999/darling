@@ -442,7 +442,7 @@ class Slider {
 
   private render(v: number, label?: string) {
     this.value = v;
-    this.fill.style.width = `${v}%`;
+    this.fill.style.transform = `scaleX(${v / 100})`;
     this.knob.style.left = `${v}%`;
     this.out.textContent = label ?? `${v}%`;
     this.el.setAttribute("aria-valuenow", String(v));
