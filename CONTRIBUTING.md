@@ -49,3 +49,15 @@ least one provider key.
   file's version is fine only if the bump hook immediately re-syncs it —
   simpler: let the hook do it.
 - Escape hatch for a throwaway local commit: `DARLING_NO_BUMP=1 git commit ...`.
+
+## Pull requests
+
+- [ ] `npm test`, `cargo fmt --check`, and
+      `python3 scripts/version_bump.py --check` all pass.
+- [ ] UI changes include before/after screenshots at 1360x860.
+- [ ] New behavior has a test or a `cargo run -p jarvis-core --example smoke`
+      note explaining how it was verified.
+- [ ] Match the surrounding code style; keep the HUD dependency-free
+      (no UI frameworks — springs and canvas only).
+- [ ] No secrets, `.env` files, or build artifacts (`target/`, `dist/`,
+      `node_modules/`) in the diff.
