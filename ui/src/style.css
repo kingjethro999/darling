@@ -5,7 +5,7 @@
   --surface: rgba(12, 20, 26, 0.72);
   --surface-solid: #0b1318;
   /* Modal/elevated layers sit over other translucent surfaces, so they read nearly solid. */
-  --raised: rgba(16, 27, 34, 0.94);
+  --raised: rgba(16, 27, 34, 0.97);
   --line: rgba(130, 220, 255, 0.11);
   --line-strong: rgba(130, 220, 255, 0.26);
   --text: #e4f3f9;
