@@ -507,6 +507,9 @@ svg {
   background: var(--accent);
   cursor: grabbing;
 }
+.slider:focus-visible {
+  outline-offset: 4px;
+}
 
 /* ------------------------------------------------------------- stage */
 
