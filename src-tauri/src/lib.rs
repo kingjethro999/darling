@@ -186,7 +186,8 @@ fn toggle_main(app: &AppHandle) {
 }
 
 /// Runs a request through the agent, streaming events to the HUD and, when `spoken`,
-/// speaking each sentence as soon as it is complete.
+/// speaking the finished reply in one voice request (the free cloud-voice quota
+/// allows roughly fifty requests a day, so per-sentence requests would burn it).
 fn run_ask(app: &AppHandle, text: String, spoken: bool) {
     let st = app.state::<AppState>();
     st.cancel();
