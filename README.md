@@ -8,6 +8,8 @@ A native Linux desktop assistant with a HUD interface and real control over the 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/github/v/tag/kingjethro999/darling?label=version)](https://github.com/kingjethro999/darling/tags)
 
+![Darling HUD](assets/readme-hud.png)
+
 ## What it does
 
 - **Wake word and voice.** "Hey Darling" is detected on-device (openWakeWord models running on ONNX Runtime; no audio leaves the machine until you've said it). Whatever you say right after the wake phrase is kept, and listening stops when you stop talking. Ctrl+Alt+Space also starts listening.
