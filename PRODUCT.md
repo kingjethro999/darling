@@ -21,3 +21,16 @@ Operate. Success is task completion under time pressure: glanceable state,
 one obvious input, predictable confirmations. Brand lives in precise details
 (the reactor, the solid-color orb mark, spring motion), never in decoration
 that slows the task down.
+
+## Experience principles
+
+- **Earned trust.** Every action is verified by reading the system back; the
+  assistant never claims success it cannot prove. Admin power is unlocked
+  per-session, in memory only, and every command is approved first.
+- **Calm instrument, living core.** The reactor shows state; panels stay
+  quiet; motion is springs that can be interrupted, because the owner may
+  grab, reverse, or dismiss anything at any moment.
+- **Short spoken answers.** Replies are 1-3 plain sentences, spoken aloud.
+  The HUD shows the same text for reading and history.
+- **Local when unambiguous.** Everyday commands (volume, mute, lock, open)
+  run on a local fast path with no model round trip.
