@@ -871,7 +871,7 @@ kbd {
   position: fixed;
   z-index: 11;
   left: 50%;
-  bottom: 104px;
+  bottom: 128px;
   width: min(560px, calc(100vw - 48px));
   transform: translateX(-50%);
   padding: 14px 22px 18px;
