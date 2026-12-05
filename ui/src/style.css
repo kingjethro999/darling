@@ -568,7 +568,7 @@ svg {
 .heard {
   font-size: 13px;
   color: var(--text-2);
-  min-height: 20px;
+  min-height: 38px;
   margin-bottom: 10px;
   overflow: hidden;
   display: -webkit-box;
