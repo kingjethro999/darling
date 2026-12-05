@@ -718,6 +718,10 @@ svg {
   display: flex;
   justify-content: space-between;
   font-size: 12.5px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: rgba(130, 220, 255, 0.06);
+  border: 1px solid var(--line);
 }
 .timers li .mono {
   color: var(--accent);
