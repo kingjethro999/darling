@@ -117,3 +117,24 @@ dedicated commit.
 Sensitive-content rule: file contents read by tools go to the AI
 provider. Treat `.env` contents and credentials as untouchable in commits,
 docs, and screenshots — refer to keys by name only.
+
+## Versioning (the rules — follow exactly)
+
+- `VERSION` at the repo root is the single source of truth. It starts at
+  `0.0.0` before the first commit.
+- **Every commit bumps VERSION by one step**, via the committed pre-commit
+  hook (`.githooks/pre-commit` -> `scripts/version_bump.py`, activated by
+  `./scripts/setup-hooks.sh` or `git config core.hooksPath .githooks`):
+  - patch + 1, but patch carries at 9: `0.0.9 -> 0.1.0`, `0.1.9 -> 0.2.0`
+  - minor carries at 99: `0.99.9 -> 1.0.0`, `1.99.9 -> 2.0.0`
+  - Therefore commit 1 is `0.0.1` and commit 10 is `0.1.0`.
+- The hook mirrors the new version into `Cargo.toml` (`[workspace.package]`),
+  `Cargo.lock` (workspace members `jarvis` + `jarvis-core` only),
+  `package.json`, and `src-tauri/tauri.conf.json`, and stages all of them so
+  the bump lands inside the same commit. Verify any time with
+  `python3 scripts/version_bump.py --check` (CI runs this too).
+- Escape hatches: `DARLING_NO_BUMP=1` for a throwaway local commit; merge
+  commits never bump. Never hand-edit `VERSION` to jump to a release number.
+- Git tags are cut manually at milestones (`git tag v<VERSION>`); pushing a
+  `v*.*.*` tag runs the Release workflow, which builds the `.deb` and
+  publishes a GitHub release. The hook itself never tags.
