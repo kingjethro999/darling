@@ -484,7 +484,9 @@ svg {
   height: 2px;
   border-radius: 1px;
   background: var(--accent);
-  width: 0;
+  width: 100%;
+  transform: scaleX(0);
+  transform-origin: left center;
   box-shadow: 0 0 6px rgba(116, 226, 255, 0.6);
 }
 .track-ui .knob {
