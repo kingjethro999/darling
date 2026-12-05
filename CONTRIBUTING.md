@@ -31,3 +31,21 @@ cargo fmt --check          # formatting must stay clean
 
 Copy `.env.example` to `.env` (or `~/.config/darling/.env`) and fill in at
 least one provider key.
+
+## Commits and versioning (read this before committing)
+
+- **One logical change per commit** — a feature, a fix, a refactor, a docs
+  section. Small commits are the point: any single change should be trivial
+  to revert on its own.
+- Message style: `feat(ui): ...`, `fix(anim): ...`, `docs(readme): ...`,
+  `ci: ...`, `chore(repo): ...`. Imperative, lowercase after the colon.
+- **Every commit bumps the version.** The committed pre-commit hook
+  (`.githooks/pre-commit` -> `scripts/version_bump.py`) increments `VERSION`
+  by one step and mirrors it into `Cargo.toml`, `Cargo.lock`, `package.json`
+  and `src-tauri/tauri.conf.json`, staging those files into the same commit.
+  Patch carries at 9 (`0.0.9 -> 0.1.0`), minor carries at 99
+  (`0.99.9 -> 1.0.0`). Full rules: `CLAUDE.md`, "Versioning".
+- Never hand-edit `VERSION` to set a release number. Hand-editing a mirror
+  file's version is fine only if the bump hook immediately re-syncs it —
+  simpler: let the hook do it.
+- Escape hatch for a throwaway local commit: `DARLING_NO_BUMP=1 git commit ...`.
