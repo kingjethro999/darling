@@ -15,6 +15,7 @@ A native Linux desktop assistant with a HUD interface and real control over the 
 - **Controls the desktop.** It can open, focus, close and arrange apps and windows; set volume, brightness and mute; control media players; manage Wi-Fi, Bluetooth, timers, notifications and the clipboard; type text and press keys; open files and URLs; lock, suspend or reboot.
 - **Admin tasks.** It can install packages, run updates and change system settings with sudo. You unlock it with your password, and every command still needs your approval.
 - **Sees and searches.** It can read your screen through a screenshot sent to a vision model, and search the web through Tavily.
+- **Centered composer.** One floating pill at the bottom center (mic, input, voice toggle, send) — the one obvious place to talk or type, in every window state.
 - **Live telemetry.** CPU, memory, disk, network, battery, volume and brightness, with sliders you can drag directly.
 
 ## How it avoids mistakes
