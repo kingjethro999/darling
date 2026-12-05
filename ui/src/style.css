@@ -760,6 +760,7 @@ svg {
 }
 .mic:hover {
   background: var(--accent-soft);
+  color: var(--accent);
 }
 .mic:active {
   transform: scale(0.93);
