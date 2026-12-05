@@ -783,6 +783,17 @@ class Segmented {
 
   constructor(private group: HTMLElement) {
     this.thumb = group.querySelector(".seg-thumb")!;
+    group.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      const buttons = [...group.querySelectorAll<HTMLButtonElement>("button")];
+      const i = buttons.findIndex((b) => b.getAttribute("aria-checked") === "true");
+      if (i < 0) return;
+      e.preventDefault();
+      const next =
+        buttons[(i + (e.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length]!;
+      next.click();
+      next.focus();
+    });
   }
 
   /** Measure and move the thumb. No-ops while hidden (nothing to measure yet). */
