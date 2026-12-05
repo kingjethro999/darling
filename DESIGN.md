@@ -67,3 +67,25 @@ surfaces the user can summon or dismiss.
 Reduced motion: springs become 160ms opacity cross-fades (no travel, no
 scale); the authorization countdown is exempt (it is information). Animating
 `width`/`height`/shadow spreads is banned — transform and opacity only.
+
+## Components
+
+- **Panels** — hairline border, corner brackets (top-left + bottom-right =
+  the HUD signature), 14px radius, blur material over the faint grid.
+- **Composer** — the one input. One floating pill, centered, max-width
+  760px: mic (ghost icon, ring scales with voice level), borderless text
+  field, voice toggle, circular send button (accent when active, muted
+  when the field is empty). Focus ring lives on the pill, not the input.
+- **Authorization sheet** — bottom sheet over a dimming scrim; pull down
+  (rubber-banded up, velocity-projected release) to deny. Deny is focused
+  by default; the 90s countdown drains visibly.
+- **Segmented control** — labels over a spring thumb; arrow keys move.
+- **Sliders** — 30px hit area, 1:1 pointer tracking, rubber-band past the
+  ends, velocity-handed spring home; backend writes coalesced to ~70ms.
+- **Feed** — activity log; follows the bottom only when the reader is
+  already there. Empty state is centered.
+- **Reactor** — canvas state orb; the only continuous animation, paused
+  when hidden.
+
+Every control names its action in its label; errors name the problem and
+the recovery, in the toast, in the same frame as the feedback.
