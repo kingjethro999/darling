@@ -1,0 +1,21 @@
+# Logo construction
+
+Master files (edit these, never the PNGs):
+
+- `logo.svg` — the mark on transparent (disc included).
+- `logo-icon.svg` — app-icon tile (near-black rounded field + mark).
+  Also copied to `icon.svg` and exported to `src-tauri/icons/`.
+- `logo-mono.svg` — single-colour variant for small sizes/diagrams.
+- `logo-lockup.svg` — mark + DARLING wordmark, transparent.
+- `social-preview.png` — 1200x630 GitHub social image (regenerate with
+  the headless-Chrome script used for `readme-hud.png`).
+
+Geometry (512 grid): deep disc r=236 `#0A1620`; three 100-degree arc
+segments at r=176, stroke 34, round caps — spans -90..10deg (`#74E2FF`),
+30..130deg (`#1B87AC`), 150..250deg (`#74E2FF`); amber bead r=16 `#FFB84D`
+at (362,181); core disc r=94 `#74E2FF`; center r=34 `#F2FBFF`.
+
+Rules: solid colors only — no gradients, no opacity, no shadows. Minimum
+size 16px (use mono below 32px). Clear space = one bead diameter on all
+sides. Don't recolor the bead, don't rotate the gaps, don't add the
+reactor's triangle.
