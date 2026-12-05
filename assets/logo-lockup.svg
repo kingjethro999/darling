@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400">
+  <!-- Horizontal lockup: mark + wordmark. Transparent background. -->
+  <g transform="translate(16 16) scale(0.71875)">
+    <circle cx="256" cy="256" r="236" fill="#0A1620"/>
+    <g fill="none" stroke-linecap="round" stroke-width="34">
+      <path d="M256 80 A176 176 0 0 1 429.3 286.6" stroke="#74E2FF"/>
+      <path d="M408.4 344 A176 176 0 0 1 142.7 390.9" stroke="#1B87AC"/>
+      <path d="M103.6 344 A176 176 0 0 1 195.8 90.6" stroke="#74E2FF"/>
+    </g>
+    <circle cx="362" cy="181" r="16" fill="#FFB84D"/>
+    <circle cx="256" cy="256" r="94" fill="#74E2FF"/>
+    <circle cx="256" cy="256" r="34" fill="#F2FBFF"/>
+  </g>
+  <text x="440" y="232" font-family="system-ui, -apple-system, 'Segoe UI', Ubuntu, sans-serif" font-size="92" font-weight="600" letter-spacing="26" fill="#EAF9FF">DARLING</text>
+</svg>
