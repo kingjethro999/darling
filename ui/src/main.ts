@@ -1224,6 +1224,7 @@ sheetHead.addEventListener("pointercancel", endSheetDrag);
 
 // ------------------------------------------------------------------ timers
 
+let timerSeq = 0;
 const timers = new Map<string, { label: string; end: number; el: HTMLLIElement }>();
 backend.listen<{ label: string; seconds: number; state: "set" | "fired" }>("timer", (t) => {
   const box = $("#timers");
@@ -1233,7 +1234,7 @@ backend.listen<{ label: string; seconds: number; state: "set" | "fired" }>("time
     el.innerHTML = '<span></span><span class="mono"></span>';
     el.firstElementChild!.textContent = t.label;
     list.append(el);
-    timers.set(`${t.label}:${t.seconds}:${Date.now()}`, {
+    timers.set(`timer-${++timerSeq}`, {
       label: t.label,
       end: Date.now() + t.seconds * 1000,
       el,
