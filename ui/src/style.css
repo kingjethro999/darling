@@ -793,10 +793,6 @@ svg {
   gap: 8px;
   padding-left: 6px;
 }
-.ask:focus-within {
-  border-color: var(--line-strong);
-  box-shadow: 0 0 0 4px rgba(116, 226, 255, 0.06);
-}
 .ask input {
   flex: 1;
   min-width: 0;
