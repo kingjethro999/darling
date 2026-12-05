@@ -98,3 +98,19 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 - Respect `prefers-reduced-motion` (cross-fades, no travel),
   `prefers-reduced-transparency`, and `prefers-contrast` in every new
   surface. Theme browser chrome (selection, scrollbars, caret) from tokens.
+
+## Safety model (do not weaken)
+
+Layers, in order: verified tools (read state back; the model never claims
+success without `ok: true`) -> authorization sheet (sudo, close window,
+write file, kill, non-read-only shell, radios off, power actions; 90 s
+no-answer = deny) -> hard blocks (`rm -rf /`, `mkfs`, `dd` to disks, fork
+bombs, `curl|sh` — never run, even approved) -> sensitive-path approval
+(`.ssh`, `.env`, keyrings, browser profiles) -> audit log
+(`~/.local/share/darling/actions.log`).
+
+Sudo rules: password verified with `sudo -v`, kept only in memory
+(`Zeroizing`), passed via a private 0700 askpass helper — never on disk,
+never on argv, never to the AI. Any change here needs a test and a
+dedicated commit.
+
