@@ -1,0 +1,40 @@
+{
+  "name": "Darling",
+  "color": {
+    "bg": "#04070a",
+    "surface": "rgba(12, 20, 26, 0.72)",
+    "surfaceSolid": "#0b1318",
+    "raised": "rgba(16, 27, 34, 0.97)",
+    "line": "rgba(130, 220, 255, 0.11)",
+    "lineStrong": "rgba(130, 220, 255, 0.26)",
+    "text": "#e4f3f9",
+    "text2": "#93aab6",
+    "text3": "#7d95a3",
+    "accent": "#74e2ff",
+    "accentInk": "#032029",
+    "accentSoft": "rgba(116, 226, 255, 0.14)",
+    "amber": "#ffb84d",
+    "red": "#ff5f66"
+  },
+  "logo": {
+    "deep": "#0A1620",
+    "cyan": "#74E2FF",
+    "deepCyan": "#1B87AC",
+    "amber": "#FFB84D",
+    "core": "#F2FBFF"
+  },
+  "typography": {
+    "sans": "system-ui, -apple-system, 'Segoe UI', Inter, Ubuntu, sans-serif",
+    "mono": "'JetBrains Mono', 'Ubuntu Mono', ui-monospace, monospace",
+    "reply": { "size": "21px", "lineHeight": 1.42, "tracking": "-0.012em" },
+    "body": { "size": "14px", "lineHeight": 1.45, "tracking": "0" }
+  },
+  "motion": {
+    "default": { "damping": 1.0, "response": 0.38 },
+    "sheet": { "damping": 0.9, "response": 0.34 },
+    "dragRelease": { "damping": 0.82, "response": 0.35 },
+    "segmented": { "damping": 0.9, "response": 0.38 },
+    "reducedMotion": "160ms opacity cross-fade, no travel"
+  },
+  "radii": { "panel": "14px", "sheet": "18px", "composer": "28px", "control": "9-12px" }
+}
