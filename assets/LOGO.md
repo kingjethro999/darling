@@ -19,3 +19,21 @@ Rules: solid colors only — no gradients, no opacity, no shadows. Minimum
 size 16px (use mono below 32px). Clear space = one bead diameter on all
 sides. Don't recolor the bead, don't rotate the gaps, don't add the
 reactor's triangle.
+
+## Exporting app icons
+
+ImageMagick's internal SVG renderer drops arc paths, so exports use ffmpeg
+(librsvg) at the master's native 512px, then downscale:
+
+```bash
+ffmpeg -y -v error -i assets/logo-icon.svg -frames:v 1 src-tauri/icons/icon.png
+ffmpeg -y -v error -i assets/logo-icon.svg -vf scale=128:128 -frames:v 1 src-tauri/icons/128x128.png
+ffmpeg -y -v error -i assets/logo-icon.svg -vf scale=64:64 -frames:v 1 src-tauri/icons/64x64.png
+ffmpeg -y -v error -i assets/logo-icon.svg -vf scale=32:32 -frames:v 1 src-tauri/icons/32x32.png
+ffmpeg -y -v error -i assets/logo-icon.svg -vf scale=256:256 -frames:v 1 /tmp/darling-icon-256.png
+ffmpeg -y -v error -i assets/logo-icon.svg -vf scale=16:16 -frames:v 1 /tmp/darling-icon-16.png
+magick src-tauri/icons/icon.png /tmp/darling-icon-256.png src-tauri/icons/128x128.png \
+  src-tauri/icons/64x64.png src-tauri/icons/32x32.png /tmp/darling-icon-16.png \
+  src-tauri/icons/icon.ico
+cp src-tauri/icons/icon.png "src-tauri/icons/128x128@2x.png"
+```
