@@ -91,3 +91,10 @@ assets               logo (SVG + exported icons), wake-word models
 scripts/             version bumper used by the commit hook (+ tests)
 .githooks/           committed git hooks (activate via scripts/setup-hooks.sh)
 ```
+
+## Development
+
+```bash
+./scripts/setup-hooks.sh   # one-time: every commit bumps VERSION (see below)
+npm run ui:dev             # HUD only in a browser (mock backend, port 1420)
+```
