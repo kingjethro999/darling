@@ -23,7 +23,7 @@
   --mono: "JetBrains Mono", "Ubuntu Mono", ui-monospace, "DejaVu Sans Mono", monospace;
   /* The platform font ships optical sizing and tracking tables — prefer it over named faces. */
   --sans: system-ui, -apple-system, "Segoe UI", "Inter", "Ubuntu", sans-serif;
-  --spring: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --ease-out: cubic-bezier(0.2, 0.9, 0.25, 1);
   color-scheme: dark;
 }
 
@@ -252,7 +252,7 @@ svg {
   border-radius: var(--radius);
   position: relative;
   z-index: 1;
-  animation: rise 620ms var(--spring) both;
+  animation: rise 620ms var(--ease-out) both;
 }
 .panel.left {
   grid-area: left;
@@ -436,7 +436,7 @@ svg {
   border-radius: inherit;
   transform: scaleX(0);
   transform-origin: left center;
-  transition: transform 600ms var(--spring);
+  transition: transform 600ms var(--ease-out);
 }
 .battery.low .bar i {
   background: var(--amber);
@@ -500,7 +500,7 @@ svg {
   background: var(--bg);
   border: 1.5px solid var(--accent);
   cursor: grab;
-  transition: transform 140ms var(--spring);
+  transition: transform 140ms var(--ease-out);
 }
 /* While dragging or springing home there must be zero lag between pointer and knob. */
 .slider.dragging .knob,
@@ -613,7 +613,7 @@ svg {
   font-size: 16px;
 }
 .reply .word {
-  animation: word-in 260ms var(--spring) both;
+  animation: word-in 260ms var(--ease-out) both;
 }
 
 /* ------------------------------------------------------------- activity */
@@ -645,7 +645,7 @@ svg {
   align-items: start;
   padding: 9px 4px;
   border-bottom: 1px solid var(--line);
-  animation: slide-in 360ms var(--spring) both;
+  animation: slide-in 360ms var(--ease-out) both;
 }
 .feed .dot {
   width: 7px;
@@ -765,7 +765,7 @@ svg {
   color: var(--accent);
   background: transparent;
   transition:
-    transform 120ms var(--spring),
+    transform 120ms var(--ease-out),
     background 160ms,
     color 160ms,
     box-shadow 200ms;
@@ -859,7 +859,7 @@ kbd {
   background: var(--accent);
   color: var(--accent-ink);
   transition:
-    transform 100ms var(--spring),
+    transform 100ms var(--ease-out),
     background 160ms,
     color 160ms,
     opacity 160ms;
@@ -1321,7 +1321,7 @@ kbd {
   border-radius: 50%;
   background: var(--text-2);
   transition:
-    transform 260ms var(--spring),
+    transform 260ms var(--ease-out),
     background 200ms;
 }
 .switch input:checked + i {
@@ -1429,7 +1429,7 @@ kbd {
   align-items: center;
 }
 .onboard.shake {
-  animation: shake 360ms var(--spring);
+  animation: shake 360ms var(--ease-out);
 }
 @keyframes shake {
   20%,
