@@ -34,3 +34,15 @@ that slows the task down.
   The HUD shows the same text for reading and history.
 - **Local when unambiguous.** Everyday commands (volume, mute, lock, open)
   run on a local fast path with no model round trip.
+
+## Assumptions (inferred from the founding brief — correct these freely)
+
+- Single-user, single-machine, Ubuntu/GNOME on X11 for now; Wayland is a
+  known gap, not a promise.
+- API keys live in `.env` (or `~/.config/darling/.env`); the sudo password is
+  never persisted anywhere, by design.
+- Distribution is a `.deb` built by Tauri; the Release workflow publishes it
+  on tags.
+- Open questions: multi-monitor wake coverage, Wayland window control,
+  non-Debian packaging, and whether the legacy `.tflite` wake models should
+  be dropped.
