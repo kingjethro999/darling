@@ -131,16 +131,7 @@ svg {
   align-items: center;
   gap: 11px;
 }
-.brand-mark {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  border: 1.5px solid var(--accent);
-  box-shadow:
-    0 0 10px rgba(116, 226, 255, 0.55),
-    inset 0 0 0 3px var(--bg),
-    inset 0 0 0 5px var(--accent);
-}
+.brand-logo { width: 26px; height: 26px; border-radius: 8px; flex: none; }
 .brand-name {
   font: 600 13px/1 var(--sans);
   letter-spacing: 0.34em;
