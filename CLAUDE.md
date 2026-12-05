@@ -114,3 +114,6 @@ Sudo rules: password verified with `sudo -v`, kept only in memory
 never on argv, never to the AI. Any change here needs a test and a
 dedicated commit.
 
+Sensitive-content rule: file contents read by tools go to the AI
+provider. Treat `.env` contents and credentials as untouchable in commits,
+docs, and screenshots — refer to keys by name only.
