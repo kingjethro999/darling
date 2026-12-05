@@ -1320,15 +1320,10 @@ kbd {
   display: grid;
   gap: 22px;
 }
-.onboard-mark {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  border: 2px solid var(--accent);
-  box-shadow:
-    0 0 18px rgba(116, 226, 255, 0.5),
-    inset 0 0 0 6px var(--raised),
-    inset 0 0 0 9px var(--accent);
+.onboard-logo {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
 }
 .onboard h1 {
   font-size: 26px;
