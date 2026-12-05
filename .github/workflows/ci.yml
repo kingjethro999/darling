@@ -22,3 +22,17 @@ jobs:
         run: cargo fmt --check
       - name: Test workspace
         run: cargo test --workspace
+
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Type-check HUD
+        run: npx tsc --noEmit -p ui
+      - name: Build HUD
+        run: npm run ui:build
