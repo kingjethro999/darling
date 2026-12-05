@@ -138,7 +138,7 @@ svg {
 .brand-logo { width: 26px; height: 26px; border-radius: 8px; flex: none; }
 .brand-name {
   font: 600 13px/1 var(--sans);
-  letter-spacing: 0.34em;
+  letter-spacing: 0.28em;
 }
 .status {
   display: flex;
