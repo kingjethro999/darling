@@ -103,3 +103,19 @@ popover is non-modal and must never dim.
 
 `prefers-reduced-transparency`: all materials go solid, blur off.
 `prefers-contrast: more`: lines strengthen, tertiary text brightens.
+
+## Logo
+
+Geometry (see `assets/LOGO.md` for construction): a deep disc, three
+orbiting arc segments (cyan, deep cyan, cyan — 100deg each, 20deg gaps),
+one amber satellite bead in the upper-right annulus, a solid cyan core
+disc with an off-white center. Solid fills and strokes only — no gradients,
+no opacity tricks, no glow. The mark abstracts the reactor so brand and
+interface are obviously the same family without copying it.
+
+Files: `assets/logo.svg` (mark on transparent), `assets/logo-icon.svg`
+(app-icon tile, also `assets/icon.svg`), `assets/logo-mono.svg`
+(single-colour, dark surfaces, small sizes), `assets/logo-lockup.svg`
+(mark + wordmark). Exports in `src-tauri/icons/` are generated with the
+ffmpeg commands in `assets/LOGO.md` — regenerate, don't hand-tune PNGs.
+Minimum size 16px (mono below 32px). Clear space: one bead diameter.
