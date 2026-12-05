@@ -1103,6 +1103,10 @@ kbd {
 }
 
 /* narrower windows: tighten the side columns */
+@media (max-width: 720px) {
+  .composer { width: calc(100vw - 24px); }
+}
+
 @media (max-width: 1180px) {
   .app {
     grid-template-columns: 250px minmax(0, 1fr) 270px;
