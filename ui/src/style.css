@@ -778,9 +778,20 @@ svg {
 .mic[data-state="listening"] {
   background: var(--accent);
   color: var(--accent-ink);
-  box-shadow:
-    0 0 0 calc(4px + var(--lvl, 0) * 14px) rgba(116, 226, 255, 0.16),
-    0 0 24px rgba(116, 226, 255, 0.5);
+  box-shadow: 0 0 24px rgba(116, 226, 255, 0.45);
+}
+.mic::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: rgba(116, 226, 255, 0.18);
+  opacity: 0;
+  pointer-events: none;
+}
+.mic[data-state="listening"]::after {
+  opacity: 1;
+  transform: scale(calc(1 + var(--lvl, 0) * 0.45));
 }
 .mic[data-state="transcribing"] {
   animation: pulse 900ms ease-in-out infinite;
