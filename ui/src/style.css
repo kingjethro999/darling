@@ -997,7 +997,7 @@ kbd {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: 100px;
+  bottom: 124px;
   transform: translateX(-50%);
   z-index: 9;
   padding: 9px 14px;
