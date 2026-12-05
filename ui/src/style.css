@@ -146,6 +146,8 @@ svg {
   gap: 8px;
   height: 26px;
   padding: 0 11px;
+  min-width: 136px;
+  justify-content: center;
   border: 1px solid var(--line);
   border-radius: 99px;
   font-size: 11px;
