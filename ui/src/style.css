@@ -847,6 +847,8 @@ kbd {
   stroke-width: 2.2;
 }
 .btn-send:active { transform: scale(0.92); }
+.btn-send:disabled { background: rgba(130, 220, 255, 0.10); color: var(--text-3); cursor: default; }
+.btn-send:disabled:active { transform: none; }
 .voice-toggle svg {
   width: 20px;
   height: 20px;
