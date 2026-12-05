@@ -1079,7 +1079,8 @@ kbd {
   }
   .panel,
   .feed li,
-  .reply .word {
+  .reply .word,
+  .onboard.shake {
     animation-name: fade !important;
   }
   /* The authorization countdown is information, not decoration — it must still drain over 90 s. */
