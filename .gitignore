@@ -8,3 +8,5 @@ src-tauri/gen/
 *.mp3
 .env.*
 !.env.example
+.DS_Store
+coverage/
