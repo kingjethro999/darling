@@ -36,3 +36,12 @@ jobs:
         run: npx tsc --noEmit -p ui
       - name: Build HUD
         run: npm run ui:build
+
+  version-sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: VERSION mirrors agree
+        run: python3 scripts/version_bump.py --check
+      - name: Bump-logic unit tests
+        run: python3 scripts/test_version_bump.py
