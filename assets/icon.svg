@@ -1,13 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <rect width="1024" height="1024" rx="224" fill="#04070a"/>
-  <g fill="none" stroke="#74e2ff" stroke-linecap="round">
-    <circle cx="512" cy="512" r="380" stroke-width="10" stroke-opacity="0.35"/>
-    <path d="M512 172 A340 340 0 0 1 806 342" stroke-width="34"/>
-    <path d="M852 512 A340 340 0 0 1 682 806" stroke-width="34" stroke-opacity="0.55"/>
-    <path d="M512 852 A340 340 0 0 1 218 682" stroke-width="34"/>
-    <path d="M172 512 A340 340 0 0 1 342 218" stroke-width="34" stroke-opacity="0.55"/>
-    <circle cx="512" cy="512" r="170" stroke-width="30"/>
-    <path d="M512 404 L605 565 L419 565 Z" stroke-width="16" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- App-icon tile: full-bleed near-black field carrying the Darling mark. -->
+  <rect width="512" height="512" rx="112" fill="#05080B"/>
+  <circle cx="256" cy="256" r="236" fill="#0A1620"/>
+  <g fill="none" stroke-linecap="round" stroke-width="34">
+    <path d="M256 80 A176 176 0 0 1 429.3 286.6" stroke="#74E2FF"/>
+    <path d="M408.4 344 A176 176 0 0 1 142.7 390.9" stroke="#1B87AC"/>
+    <path d="M103.6 344 A176 176 0 0 1 195.8 90.6" stroke="#74E2FF"/>
   </g>
-  <circle cx="512" cy="512" r="42" fill="#74e2ff"/>
+  <circle cx="362" cy="181" r="16" fill="#FFB84D"/>
+  <circle cx="256" cy="256" r="94" fill="#74E2FF"/>
+  <circle cx="256" cy="256" r="34" fill="#F2FBFF"/>
 </svg>
