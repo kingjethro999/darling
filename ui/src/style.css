@@ -1206,6 +1206,7 @@ kbd {
   background: rgba(0, 0, 0, 0.32);
   border: 1px solid var(--line);
   color: var(--text);
+  caret-color: var(--accent);
   font: 400 15px var(--sans);
   outline: none;
   user-select: text;
