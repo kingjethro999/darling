@@ -76,3 +76,25 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 - Replies are spoken once per finished reply (free-tier TTS quota), not
   per sentence — `voice::Sentences` exists and is tested but intentionally
   unused in the app path.
+
+## Frontend (`ui/src/`)
+
+- `main.ts` — HUD state machine and DOM wiring. Element IDs are a contract
+  with `index.html`; keep them stable when restyling.
+- `springs.ts` — interruptible DOM springs. Any element a user can summon,
+  dismiss, or drag MUST animate through this (presentation value +
+  velocity preserved on re-target), never CSS keyframes. Enter and exit
+  along the same path; anchor popovers to their trigger (`transform-origin`).
+- `spring.ts` — the physics primitive (Apple damping ratio + response).
+  Critically damped (1.0) by default; ~0.8 only after a momentum gesture.
+- `reactor.ts` — canvas reactor; springs drive spin/glow/bars/sweep/color
+  per state. Pauses while the document is hidden.
+- `backend.ts` — Tauri IPC, or a browser-preview mock when not in Tauri
+  (preview admin password is literally `preview` in the mock).
+- Layout: telemetry left, reactor+dialogue center, activity right, and a
+  **centered composer pill** (max-width 760px) at the bottom center —
+  mic left, input center, voice toggle + send right. Do not stretch the
+  composer full-width again.
+- Respect `prefers-reduced-motion` (cross-fades, no travel),
+  `prefers-reduced-transparency`, and `prefers-contrast` in every new
+  surface. Theme browser chrome (selection, scrollbars, caret) from tokens.
