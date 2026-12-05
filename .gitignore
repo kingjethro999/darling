@@ -10,3 +10,4 @@ src-tauri/gen/
 !.env.example
 .DS_Store
 coverage/
+.impeccable/review/
