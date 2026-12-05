@@ -155,3 +155,20 @@ docs, and screenshots — refer to keys by name only.
   broken) — for CSS/docs-only commits, at least type-check if TS changed.
 - After a run of commits, sanity-check: `git log --oneline | head`,
   `cat VERSION`, `python3 scripts/version_bump.py --check`, `git status`.
+
+## Known tradeoffs (settled — don't re-litigate)
+
+- TTS is one request per finished reply (free Fish Audio quota ~50/day);
+  `voice::Sentences` stays unused until a paid/streaming tier exists.
+- Canvas `shadowBlur` in the reactor core is deliberate (the "light is the
+  only effect" look); don't optimize it away without a visual check.
+- GNOME/X11 + PipeWire are assumed throughout (`wmctrl`, `xdotool`,
+  `wpctl`, gdbus, `pw-record`). Wayland support is a future project, not a
+  bug to patch around in passing.
+- `assets/*.tflite` are legacy openWakeWord variants; the ONNX trio is the
+  live path. Keep the `.tflite` files until someone retrains the wake word.
+- Fixed 3-column HUD grid (286 / 1fr / 316) with a 1040px minimum window;
+  the composer stays centered and capped at 760px at every width.
+- Screenshots for docs come from the browser preview
+  (`npm run ui:dev`, mock backend) at 1360x860 — never from a real session
+  with private data on screen.
