@@ -1,0 +1,22 @@
+{
+  "name": "jarvis",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "ui:dev": "vite",
+    "ui:build": "tsc --noEmit -p ui && vite build",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "tauri": "tauri",
+    "test": "cargo test --workspace && tsc --noEmit -p ui"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0",
+    "typescript": "6.0.3",
+    "vite": "8.4.1"
+  }
+}

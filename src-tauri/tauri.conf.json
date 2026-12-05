@@ -1,0 +1,51 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Darling",
+  "version": "0.0.1",
+  "identifier": "dev.darling.desktop",
+  "build": {
+    "beforeDevCommand": "npm run ui:dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run ui:build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Darling",
+        "width": 1360,
+        "height": 860,
+        "minWidth": 1040,
+        "minHeight": 680,
+        "center": true,
+        "decorations": false,
+        "resizable": true,
+        "visible": false,
+        "backgroundColor": "#05080B"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb"],
+    "category": "Utility",
+    "shortDescription": "Darling \u2014 desktop AI assistant",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png"],
+    "linux": {
+      "deb": {
+        "depends": ["wmctrl", "xdotool", "ffmpeg", "pipewire-bin"]
+      }
+    },
+    "resources": {
+      "../assets/melspectrogram.onnx": "wakeword/melspectrogram.onnx",
+      "../assets/embedding_model.onnx": "wakeword/embedding_model.onnx",
+      "../assets/hey_darling.onnx": "wakeword/hey_darling.onnx",
+      "../assets/hey_darling.onnx.data": "wakeword/hey_darling.onnx.data"
+    }
+  }
+}

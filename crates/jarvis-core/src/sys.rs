@@ -1,0 +1,614 @@
+//! Thin, verified wrappers over the desktop: processes, windows, audio, brightness, media, stats.
+
+use serde::Serialize;
+use std::{process::Stdio, sync::Mutex, time::Duration};
+use tokio::{io::AsyncWriteExt, process::Command, time::sleep};
+
+#[derive(Debug, Clone, Default)]
+pub struct Out {
+    pub ok: bool,
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+}
+
+/// Runs a program without a shell. Never panics; failures come back in `Out`.
+pub async fn run(program: &str, args: &[&str], timeout: Duration) -> Out {
+    run_opts(program, args, timeout, None, None).await
+}
+
+pub async fn run_opts(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    cwd: Option<&std::path::Path>,
+    stdin: Option<&[u8]>,
+) -> Out {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    run_cmd(cmd, timeout, cwd, stdin).await
+}
+
+/// Runs a prepared command with captured output and a hard timeout.
+pub async fn run_cmd(
+    mut cmd: Command,
+    timeout: Duration,
+    cwd: Option<&std::path::Path>,
+    stdin: Option<&[u8]>,
+) -> Out {
+    let program = cmd.as_std().get_program().to_string_lossy().into_owned();
+    cmd.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return Out {
+                ok: false,
+                code: -1,
+                stderr: format!("{program}: {e}"),
+                ..Default::default()
+            };
+        }
+    };
+    if let (Some(data), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        let _ = pipe.write_all(data).await;
+    }
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(o)) => Out {
+            ok: o.status.success(),
+            code: o.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&o.stdout).trim().to_string(),
+            stderr: String::from_utf8_lossy(&o.stderr).trim().to_string(),
+            timed_out: false,
+        },
+        Ok(Err(e)) => Out {
+            ok: false,
+            code: -1,
+            stderr: e.to_string(),
+            ..Default::default()
+        },
+        Err(_) => Out {
+            ok: false,
+            code: -1,
+            stderr: format!("timed out after {}s", timeout.as_secs()),
+            timed_out: true,
+            ..Default::default()
+        },
+    }
+}
+
+pub const SHORT: Duration = Duration::from_secs(8);
+
+// ---------------- windows ----------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Window {
+    pub id: String,
+    pub class: String,
+    pub title: String,
+}
+
+impl Window {
+    pub fn xid(&self) -> u64 {
+        u64::from_str_radix(self.id.trim_start_matches("0x"), 16).unwrap_or(0)
+    }
+}
+
+pub fn parse_wmctrl(out: &str) -> Vec<Window> {
+    out.lines()
+        .filter_map(|line| {
+            let mut it = line.split_whitespace();
+            let id = it.next()?.to_string();
+            let desktop: i32 = it.next()?.parse().ok()?;
+            let class = it.next()?.to_string();
+            let _host = it.next()?;
+            let title = it.collect::<Vec<_>>().join(" ");
+            (desktop >= 0).then_some(Window { id, class, title })
+        })
+        .collect()
+}
+
+pub async fn windows() -> Vec<Window> {
+    let o = run("wmctrl", &["-lx"], SHORT).await;
+    if o.ok {
+        parse_wmctrl(&o.stdout)
+    } else {
+        vec![]
+    }
+}
+
+pub fn match_windows(wins: &[Window], q: &str) -> Vec<Window> {
+    let q = q.to_lowercase();
+    let mut hits: Vec<_> = wins
+        .iter()
+        .filter(|w| w.title.to_lowercase().contains(&q) || w.class.to_lowercase().contains(&q))
+        .cloned()
+        .collect();
+    // Exact title or class matches first.
+    hits.sort_by_key(|w| {
+        !(w.title.to_lowercase() == q || w.class.to_lowercase().split('.').any(|c| c == q))
+    });
+    hits
+}
+
+pub async fn active_window() -> (u64, String) {
+    let id = run("xdotool", &["getactivewindow"], SHORT).await;
+    let name = run("xdotool", &["getactivewindow", "getwindowname"], SHORT).await;
+    (id.stdout.parse().unwrap_or(0), name.stdout)
+}
+
+/// Focuses the best-matching window and verifies it actually became active.
+pub async fn focus(q: &str) -> Result<Window, String> {
+    let wins = match_windows(&windows().await, q);
+    let w = wins
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("No open window matches \"{q}\"."))?;
+    run("wmctrl", &["-i", "-a", &w.id], SHORT).await;
+    for _ in 0..10 {
+        sleep(Duration::from_millis(60)).await;
+        if active_window().await.0 == w.xid() {
+            return Ok(w);
+        }
+    }
+    Err(format!("\"{}\" did not take focus.", w.title))
+}
+
+// ---------------- audio ----------------
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Volume {
+    pub percent: u32,
+    pub muted: bool,
+}
+
+pub fn parse_wpctl_volume(s: &str) -> Option<Volume> {
+    let v: f64 = s.split_whitespace().nth(1)?.parse().ok()?;
+    Some(Volume {
+        percent: (v * 100.0).round() as u32,
+        muted: s.contains("MUTED"),
+    })
+}
+
+pub async fn volume() -> Option<Volume> {
+    parse_wpctl_volume(
+        &run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"], SHORT)
+            .await
+            .stdout,
+    )
+}
+
+/// Sets absolute volume (0-100) and verifies by reading it back.
+pub async fn set_volume(percent: u32) -> Result<Volume, String> {
+    let p = percent.min(100);
+    let arg = format!("{p}%");
+    run(
+        "wpctl",
+        &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &arg],
+        SHORT,
+    )
+    .await;
+    if p > 0 {
+        run("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "0"], SHORT).await;
+    }
+    let v = volume()
+        .await
+        .ok_or("Could not read volume back from PipeWire.")?;
+    if v.percent.abs_diff(p) <= 1 {
+        Ok(v)
+    } else {
+        Err(format!("Volume reads {}% after setting {p}%.", v.percent))
+    }
+}
+
+pub async fn set_mute(mute: bool) -> Result<Volume, String> {
+    run(
+        "wpctl",
+        &[
+            "set-mute",
+            "@DEFAULT_AUDIO_SINK@",
+            if mute { "1" } else { "0" },
+        ],
+        SHORT,
+    )
+    .await;
+    let v = volume().await.ok_or("Could not read volume back.")?;
+    if v.muted == mute {
+        Ok(v)
+    } else {
+        Err("Mute state did not change.".into())
+    }
+}
+
+// ---------------- brightness ----------------
+
+const PWR: [&str; 5] = [
+    "--session",
+    "--dest",
+    "org.gnome.SettingsDaemon.Power",
+    "--object-path",
+    "/org/gnome/SettingsDaemon/Power",
+];
+
+fn sysfs_brightness() -> Option<u32> {
+    let dir = std::fs::read_dir("/sys/class/backlight")
+        .ok()?
+        .flatten()
+        .next()?
+        .path();
+    let cur: f64 = std::fs::read_to_string(dir.join("brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let max: f64 = std::fs::read_to_string(dir.join("max_brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    (max > 0.0).then(|| (cur / max * 100.0).round() as u32)
+}
+
+pub async fn brightness() -> Option<u32> {
+    let mut args = vec!["call"];
+    args.extend(PWR);
+    args.extend([
+        "--method",
+        "org.freedesktop.DBus.Properties.Get",
+        "org.gnome.SettingsDaemon.Power.Screen",
+        "Brightness",
+    ]);
+    let o = run("gdbus", &args, SHORT).await;
+    let v = o
+        .stdout
+        .split('<')
+        .nth(1)
+        .and_then(|s| s.split('>').next())
+        .and_then(|s| s.trim().parse::<i32>().ok());
+    match v {
+        Some(v) if v >= 0 => Some(v as u32),
+        _ => sysfs_brightness(),
+    }
+}
+
+pub async fn set_brightness(percent: u32) -> Result<u32, String> {
+    let p = percent.clamp(1, 100); // never black out the panel entirely
+    let val = format!("<int32 {p}>");
+    let mut args = vec!["call"];
+    args.extend(PWR);
+    args.extend([
+        "--method",
+        "org.freedesktop.DBus.Properties.Set",
+        "org.gnome.SettingsDaemon.Power.Screen",
+        "Brightness",
+        &val,
+    ]);
+    let o = run("gdbus", &args, SHORT).await;
+    if !o.ok {
+        return Err(format!("Brightness control unavailable: {}", o.stderr));
+    }
+    sleep(Duration::from_millis(150)).await;
+    let now = brightness()
+        .await
+        .ok_or("Could not read brightness back.")?;
+    if now.abs_diff(p) <= 2 {
+        Ok(now)
+    } else {
+        Err(format!("Brightness reads {now}% after setting {p}%."))
+    }
+}
+
+// ---------------- media (MPRIS over D-Bus) ----------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Player {
+    #[serde(skip)]
+    pub bus: String,
+    pub player: String,
+    pub status: String,
+    pub title: String,
+    pub artist: String,
+}
+
+async fn mpris_get(bus: &str, prop: &str) -> String {
+    run(
+        "gdbus",
+        &[
+            "call",
+            "--session",
+            "--dest",
+            bus,
+            "--object-path",
+            "/org/mpris/MediaPlayer2",
+            "--method",
+            "org.freedesktop.DBus.Properties.Get",
+            "org.mpris.MediaPlayer2.Player",
+            prop,
+        ],
+        SHORT,
+    )
+    .await
+    .stdout
+}
+
+fn quoted_after(s: &str, key: &str) -> String {
+    s.find(key)
+        .and_then(|i| s[i + key.len()..].split('\'').nth(1))
+        .map(|v| v.to_string())
+        .unwrap_or_default()
+}
+
+pub async fn players() -> Vec<Player> {
+    let names = run(
+        "gdbus",
+        &[
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.DBus",
+            "--object-path",
+            "/org/freedesktop/DBus",
+            "--method",
+            "org.freedesktop.DBus.ListNames",
+        ],
+        SHORT,
+    )
+    .await
+    .stdout;
+    let mut out = vec![];
+    for bus in names
+        .split('\'')
+        .filter(|s| s.starts_with("org.mpris.MediaPlayer2."))
+    {
+        let status = quoted_after(&mpris_get(bus, "PlaybackStatus").await, "<");
+        let md = mpris_get(bus, "Metadata").await;
+        out.push(Player {
+            bus: bus.to_string(),
+            player: bus
+                .trim_start_matches("org.mpris.MediaPlayer2.")
+                .to_string(),
+            status: if status.is_empty() {
+                "Unknown".into()
+            } else {
+                status
+            },
+            title: quoted_after(&md, "'xesam:title': <"),
+            artist: quoted_after(&md, "'xesam:artist': <["),
+        });
+    }
+    out.sort_by_key(|p| match p.status.as_str() {
+        "Playing" => 0,
+        "Paused" => 1,
+        _ => 2,
+    });
+    out
+}
+
+pub async fn player_call(bus: &str, method: &str) -> Out {
+    let m = format!("org.mpris.MediaPlayer2.Player.{method}");
+    run(
+        "gdbus",
+        &[
+            "call",
+            "--session",
+            "--dest",
+            bus,
+            "--object-path",
+            "/org/mpris/MediaPlayer2",
+            "--method",
+            &m,
+        ],
+        SHORT,
+    )
+    .await
+}
+
+// ---------------- stats for the HUD ----------------
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Battery {
+    pub percent: u32,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Stats {
+    pub cpu: f32,
+    pub ram: f32,
+    pub ram_used_gb: f32,
+    pub ram_total_gb: f32,
+    pub disk: f32,
+    pub disk_free_gb: f32,
+    pub battery: Option<Battery>,
+    pub down_kbs: f32,
+    pub up_kbs: f32,
+    pub volume: Option<Volume>,
+    pub brightness: Option<u32>,
+    pub load: f32,
+    pub uptime_h: f32,
+    pub host: String,
+    pub cores: usize,
+}
+
+struct Prev {
+    cpu: Option<(u64, u64)>,
+    net: Option<(u64, u64, std::time::Instant)>,
+}
+static PREV: Mutex<Prev> = Mutex::new(Prev {
+    cpu: None,
+    net: None,
+});
+
+fn read(p: &str) -> String {
+    std::fs::read_to_string(p).unwrap_or_default()
+}
+
+fn cpu_totals() -> Option<(u64, u64)> {
+    let stat = read("/proc/stat");
+    let f: Vec<u64> = stat
+        .lines()
+        .next()?
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    let idle = f.get(3)? + f.get(4).copied().unwrap_or(0);
+    Some((idle, f.iter().sum()))
+}
+
+fn net_totals() -> (u64, u64) {
+    read("/proc/net/dev")
+        .lines()
+        .skip(2)
+        .fold((0, 0), |(rx, tx), l| {
+            let Some((iface, rest)) = l.split_once(':') else {
+                return (rx, tx);
+            };
+            if iface.trim() == "lo" {
+                return (rx, tx);
+            }
+            let f: Vec<u64> = rest
+                .split_whitespace()
+                .filter_map(|x| x.parse().ok())
+                .collect();
+            (
+                rx + f.first().copied().unwrap_or(0),
+                tx + f.get(8).copied().unwrap_or(0),
+            )
+        })
+}
+
+pub fn battery() -> Option<Battery> {
+    let dir = std::fs::read_dir("/sys/class/power_supply")
+        .ok()?
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("BAT"))?
+        .path();
+    Some(Battery {
+        percent: std::fs::read_to_string(dir.join("capacity"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?,
+        status: std::fs::read_to_string(dir.join("status"))
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+    })
+}
+
+pub async fn stats() -> Stats {
+    let mut s = Stats::default();
+    {
+        let mut prev = PREV.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((idle, total)) = cpu_totals() {
+            if let Some((pi, pt)) = prev.cpu {
+                let dt = total.saturating_sub(pt);
+                if dt > 0 {
+                    s.cpu = 100.0 * (1.0 - idle.saturating_sub(pi) as f32 / dt as f32);
+                }
+            }
+            prev.cpu = Some((idle, total));
+        }
+        let (rx, tx) = net_totals();
+        let now = std::time::Instant::now();
+        if let Some((prx, ptx, pt)) = prev.net {
+            let secs = now.duration_since(pt).as_secs_f32().max(0.001);
+            s.down_kbs = rx.saturating_sub(prx) as f32 / 1024.0 / secs;
+            s.up_kbs = tx.saturating_sub(ptx) as f32 / 1024.0 / secs;
+        }
+        prev.net = Some((rx, tx, now));
+    }
+    let meminfo = read("/proc/meminfo");
+    let kb = |k: &str| -> f32 {
+        meminfo
+            .lines()
+            .find(|l| l.starts_with(k))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0)
+    };
+    let (total, avail) = (kb("MemTotal:"), kb("MemAvailable:"));
+    if total > 0.0 {
+        s.ram = 100.0 * (1.0 - avail / total);
+        s.ram_total_gb = total / 1_048_576.0;
+        s.ram_used_gb = (total - avail) / 1_048_576.0;
+    }
+    if let Some(st) = disk_usage("/") {
+        s.disk = st.0;
+        s.disk_free_gb = st.1;
+    }
+    s.battery = battery();
+    s.load = read("/proc/loadavg")
+        .split_whitespace()
+        .next()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0);
+    s.uptime_h = read("/proc/uptime")
+        .split_whitespace()
+        .next()
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(0.0)
+        / 3600.0;
+    s.host = read("/proc/sys/kernel/hostname").trim().to_string();
+    s.cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let (v, b) = tokio::join!(volume(), brightness());
+    s.volume = v;
+    s.brightness = b;
+    s
+}
+
+/// (percent used, GB available to the user) for the filesystem holding `p`.
+fn disk_usage(p: &str) -> Option<(f32, f32)> {
+    let st = nix::sys::statvfs::statvfs(p).ok()?;
+    let frag = st.fragment_size() as f64;
+    let (blocks, avail) = (st.blocks() as f64, st.blocks_available() as f64);
+    (blocks > 0.0).then(|| {
+        (
+            (100.0 * (1.0 - avail / blocks)) as f32,
+            (avail * frag / 1e9) as f32,
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_wmctrl() {
+        let w = parse_wmctrl(
+            "0x03a00003  0 Navigator.firefox  host  Some Page — Mozilla Firefox\n0x01  -1 x.y host Desktop\n",
+        );
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].title, "Some Page — Mozilla Firefox");
+        assert_eq!(w[0].xid(), 0x03a00003);
+    }
+
+    #[test]
+    fn parses_volume() {
+        let v = parse_wpctl_volume("Volume: 0.45 [MUTED]").unwrap();
+        assert_eq!(v.percent, 45);
+        assert!(v.muted);
+        assert!(!parse_wpctl_volume("Volume: 1.00").unwrap().muted);
+    }
+
+    #[test]
+    fn quoted_after_extracts() {
+        let md = "({'xesam:title': <'Song Name'>, 'xesam:artist': <['Band']>},)";
+        assert_eq!(quoted_after(md, "'xesam:title': <"), "Song Name");
+        assert_eq!(quoted_after(md, "'xesam:artist': <["), "Band");
+    }
+}

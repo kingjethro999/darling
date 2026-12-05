@@ -1,0 +1,25 @@
+[package]
+name = "jarvis"
+version.workspace = true
+edition.workspace = true
+description = "Darling — desktop AI assistant with real system control"
+
+[lib]
+name = "jarvis_app"
+crate-type = ["lib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+jarvis-core = { path = "../crates/jarvis-core" }
+tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2.4"
+tauri-plugin-single-instance = "2.5"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.54", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

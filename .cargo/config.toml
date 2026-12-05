@@ -1,0 +1,5 @@
+# This machine has GCC 15 with binutils 2.42; GCC 15 emits `.base64` assembler directives that
+# need binutils >= 2.43. Build C dependencies (aws-lc, etc.) with Ubuntu 24.04's matching GCC 13.
+[env]
+CC_x86_64_unknown_linux_gnu = "gcc-13"
+CXX_x86_64_unknown_linux_gnu = "g++-13"

@@ -1,0 +1,315 @@
+//! Instant local handling of unambiguous everyday commands (no LLM round trip).
+//! Anything not matched exactly falls through to the model.
+
+use regex::Regex;
+use serde_json::{Value, json};
+use std::sync::LazyLock;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Intent {
+    pub tool: &'static str,
+    pub args: Value,
+}
+
+macro_rules! re {
+    ($s:expr) => {
+        LazyLock::new(|| Regex::new($s).expect("valid regex"))
+    };
+}
+
+static VOL_SET: LazyLock<Regex> = re!(
+    r"^(?:set |turn |put |change )?(?:the )?(?:volume|sound)(?: level)? (?:to |at )?(\d{1,3})(?: ?%| percent)?$"
+);
+static VOL_STEP: LazyLock<Regex> = re!(
+    r"^(?:turn (?:the )?(?:volume|sound|it) (up|down)|(?:volume|sound) (up|down)|(louder|quieter|softer))(?: by (\d{1,2})(?: ?%| percent)?)?$"
+);
+static MUTE: LazyLock<Regex> =
+    re!(r"^(mute|unmute)(?: (?:the )?(?:sound|audio|volume|speakers?|computer))?$");
+static BRI_SET: LazyLock<Regex> = re!(
+    r"^(?:set |turn |put |change )?(?:the )?(?:screen )?brightness (?:to |at )?(\d{1,3})(?: ?%| percent)?$"
+);
+static BRI_STEP: LazyLock<Regex> = re!(
+    r"^(?:turn (?:the )?(?:screen )?brightness (up|down)|(?:screen )?brightness (up|down)|(brighter|dimmer|dim the screen))(?: by (\d{1,2})(?: ?%| percent)?)?$"
+);
+static MEDIA: LazyLock<Regex> = re!(
+    r"^(pause|resume|play|stop)(?: (?:the )?(?:music|song|track|video|playback|media))?$|^(next|skip|previous)(?: (?:song|track))?$|^skip (?:this )?(?:song|track)$|^play the (next|previous) (?:song|track)$"
+);
+static OPEN: LazyLock<Regex> = re!(
+    r"^(?:open|launch|start|run)(?: up)? (?:the )?([a-z0-9][a-z0-9 .+-]{0,40}?)(?: app| application)?$"
+);
+static LOCK: LazyLock<Regex> = re!(r"^lock(?: (?:the|my))?(?: screen| computer| pc| laptop)?$");
+static SHOT: LazyLock<Regex> = re!(r"^(?:take a |grab a )?screenshot$");
+
+fn normalize(text: &str) -> String {
+    let t = text.trim().to_lowercase();
+    let t = t.trim_end_matches(['.', '!', '?', ',']).trim();
+    let t = t.strip_prefix("hey ").unwrap_or(t);
+    let t = t
+        .strip_prefix("darling")
+        .map(|r| r.trim_start_matches([',', ' ']))
+        .unwrap_or(t);
+    let t = t.strip_prefix("please ").unwrap_or(t);
+    let t = t.strip_suffix(" please").unwrap_or(t);
+    let t = t
+        .strip_suffix(", darling")
+        .or_else(|| t.strip_suffix(" darling"))
+        .unwrap_or(t);
+    let t = t
+        .strip_prefix("can you ")
+        .or_else(|| t.strip_prefix("could you "))
+        .unwrap_or(t);
+    t.trim().to_string()
+}
+
+fn step(word: &str) -> i64 {
+    if matches!(
+        word,
+        "down" | "quieter" | "softer" | "dimmer" | "dim the screen"
+    ) {
+        -1
+    } else {
+        1
+    }
+}
+
+/// Words after "open" that mean the user wants something other than an app.
+const NOT_APPS: &[&str] = &[
+    "file",
+    "folder",
+    "the file",
+    "my",
+    "website",
+    "page",
+    "link",
+    "tab",
+    "new tab",
+    "window",
+    "settings for",
+];
+
+pub fn parse(text: &str) -> Option<Intent> {
+    let t = normalize(text);
+    if t.is_empty() || t.len() > 60 {
+        return None;
+    }
+    if let Some(c) = VOL_SET.captures(&t) {
+        let p: u32 = c[1].parse().ok()?;
+        return (p <= 100).then(|| Intent {
+            tool: "set_volume",
+            args: json!({ "percent": p }),
+        });
+    }
+    if let Some(c) = VOL_STEP.captures(&t) {
+        let dir = c.get(1).or(c.get(2)).or(c.get(3))?.as_str();
+        let by: i64 = c.get(4).and_then(|m| m.as_str().parse().ok()).unwrap_or(10);
+        return Some(Intent {
+            tool: "set_volume",
+            args: json!({ "change": step(dir) * by }),
+        });
+    }
+    if let Some(c) = MUTE.captures(&t) {
+        return Some(Intent {
+            tool: "set_volume",
+            args: json!({ "mute": &c[1] == "mute" }),
+        });
+    }
+    if let Some(c) = BRI_SET.captures(&t) {
+        let p: u32 = c[1].parse().ok()?;
+        return (1..=100).contains(&p).then(|| Intent {
+            tool: "set_brightness",
+            args: json!({ "percent": p }),
+        });
+    }
+    if let Some(c) = BRI_STEP.captures(&t) {
+        let dir = c.get(1).or(c.get(2)).or(c.get(3))?.as_str();
+        let by: i64 = c.get(4).and_then(|m| m.as_str().parse().ok()).unwrap_or(15);
+        return Some(Intent {
+            tool: "set_brightness",
+            args: json!({ "change": step(dir) * by }),
+        });
+    }
+    if let Some(c) = MEDIA.captures(&t) {
+        let verb = c
+            .get(1)
+            .or(c.get(2))
+            .or(c.get(3))
+            .map(|m| m.as_str())
+            .unwrap_or("next");
+        let action = match verb {
+            "pause" | "stop" => "pause",
+            "resume" | "play" => "play",
+            "previous" => "previous",
+            _ => "next",
+        };
+        return Some(Intent {
+            tool: "media",
+            args: json!({ "action": action }),
+        });
+    }
+    if LOCK.is_match(&t) {
+        return Some(Intent {
+            tool: "power",
+            args: json!({ "action": "lock" }),
+        });
+    }
+    if SHOT.is_match(&t) {
+        return Some(Intent {
+            tool: "take_screenshot",
+            args: json!({}),
+        });
+    }
+    if let Some(c) = OPEN.captures(&t) {
+        let name = c[1].trim();
+        if NOT_APPS
+            .iter()
+            .any(|w| name == *w || name.starts_with(&format!("{w} ")))
+            || name.contains('/')
+            || name.contains(".com")
+        {
+            return None;
+        }
+        // Only take the fast path when the app match is unambiguous.
+        let hits = crate::apps::find_apps(name, 2);
+        let confident = match hits.as_slice() {
+            [(_, s)] => *s >= 70,
+            [(_, a), (_, b), ..] => *a >= 80 && a > b,
+            _ => false,
+        };
+        return confident.then(|| Intent {
+            tool: "open_app",
+            args: json!({ "name": name }),
+        });
+    }
+    None
+}
+
+/// A short spoken reply built only from the verified tool result.
+pub fn reply(intent: &Intent, r: &Value, name: &str) -> String {
+    let addr = if name.is_empty() || name == "the user" {
+        String::new()
+    } else {
+        format!(", {name}")
+    };
+    if r.get("denied").is_some() {
+        return format!("Understood{addr}. I've left it alone.");
+    }
+    if r["ok"] != json!(true) {
+        let e = r["error"].as_str().unwrap_or("it did not complete");
+        return format!("I couldn't do that{addr}. {e}");
+    }
+    match intent.tool {
+        "set_volume" if r["muted"] == json!(true) => "Muted.".into(),
+        "set_volume" => format!("Volume at {}%.", r["volume"]),
+        "set_brightness" => format!("Brightness at {}%.", r["brightness"]),
+        "media" => {
+            let now = &r["now"];
+            let title_s = now["title"].as_str().unwrap_or("");
+            match (now["status"].as_str(), title_s.is_empty()) {
+                (Some("Paused"), _) => "Paused.".into(),
+                (Some("Playing"), false) => format!("Playing {title_s}."),
+                (Some("Playing"), true) => "Playing.".into(),
+                _ => "Done.".into(),
+            }
+        }
+        "open_app" if r["verified"] == json!(false) => format!(
+            "{} is launching, but its window hasn't appeared yet.",
+            r["app"].as_str().unwrap_or("The app")
+        ),
+        "open_app" => format!("{} is up.", r["app"].as_str().unwrap_or("It")),
+        "power" => "Locking now.".into(),
+        "take_screenshot" => "Screenshot saved to Pictures, in the Darling folder.".into(),
+        _ => format!("Done{addr}."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(t: &str) -> Option<(&'static str, Value)> {
+        parse(t).map(|i| (i.tool, i.args))
+    }
+
+    #[test]
+    fn volume() {
+        assert_eq!(
+            tool("Set the volume to 40%"),
+            Some(("set_volume", json!({"percent":40})))
+        );
+        assert_eq!(
+            tool("Hey Darling, volume 25 percent please."),
+            Some(("set_volume", json!({"percent":25})))
+        );
+        assert_eq!(
+            tool("turn it down"),
+            Some(("set_volume", json!({"change":-10})))
+        );
+        assert_eq!(
+            tool("louder by 20"),
+            Some(("set_volume", json!({"change":20})))
+        );
+        assert_eq!(tool("mute"), Some(("set_volume", json!({"mute":true}))));
+        assert_eq!(
+            tool("Unmute the sound"),
+            Some(("set_volume", json!({"mute":false})))
+        );
+        assert_eq!(tool("volume to 400"), None);
+    }
+
+    #[test]
+    fn brightness_and_media() {
+        assert_eq!(
+            tool("brightness 70"),
+            Some(("set_brightness", json!({"percent":70})))
+        );
+        assert_eq!(
+            tool("dimmer"),
+            Some(("set_brightness", json!({"change":-15})))
+        );
+        assert_eq!(
+            tool("pause the music"),
+            Some(("media", json!({"action":"pause"})))
+        );
+        assert_eq!(tool("next song"), Some(("media", json!({"action":"next"}))));
+        assert_eq!(
+            tool("skip this track"),
+            Some(("media", json!({"action":"next"})))
+        );
+        assert_eq!(
+            tool("lock the screen"),
+            Some(("power", json!({"action":"lock"})))
+        );
+    }
+
+    #[test]
+    fn leaves_everything_else_to_the_model() {
+        for t in [
+            "what's the volume",
+            "play some jazz on youtube",
+            "open the file report.pdf",
+            "open my downloads folder",
+            "open youtube.com",
+            "why is my laptop slow",
+            "set a timer for 5 minutes",
+            "turn the volume to 40 and open firefox",
+        ] {
+            assert_eq!(tool(t), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn replies_are_honest() {
+        let i = Intent {
+            tool: "set_volume",
+            args: json!({}),
+        };
+        assert_eq!(
+            reply(&i, &json!({"ok":true,"volume":40,"muted":false}), "sir"),
+            "Volume at 40%."
+        );
+        assert!(
+            reply(&i, &json!({"ok":false,"error":"PipeWire down"}), "sir")
+                .contains("PipeWire down")
+        );
+    }
+}

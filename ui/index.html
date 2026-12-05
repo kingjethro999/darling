@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Darling</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <div class="app" id="app">
+      <header class="topbar" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name" data-tauri-drag-region>DARLING</span>
+        </div>
+        <div class="status" id="status" data-tauri-drag-region>
+          <span class="status-dot"></span><span id="status-text">Starting</span>
+        </div>
+        <div class="clock" data-tauri-drag-region>
+          <span id="clock-time" class="mono">--:--:--</span>
+          <span id="clock-date" class="muted">—</span>
+        </div>
+        <div class="wake-chip" id="wake-chip" hidden title="Say “Hey Darling” anytime">
+          <span></span>Hey Darling
+        </div>
+        <div class="tools">
+          <button
+            class="icon-btn"
+            id="btn-admin"
+            aria-label="Admin access"
+            title="Admin access locked — click to unlock"
+          >
+            <svg viewBox="0 0 24 24">
+              <path d="M12 3l7 3v5.5c0 4.4-3 8.3-7 9.5-4-1.2-7-5.1-7-9.5V6z" />
+              <path
+                class="lock-closed"
+                d="M9.5 12.5h5v3.5h-5zM10.5 12.5V11a1.5 1.5 0 0 1 3 0v1.5"
+              />
+              <path class="lock-open" d="M9 12.5l2 2 4-4" />
+            </svg>
+          </button>
+          <button class="icon-btn" id="btn-settings" aria-label="Settings" title="Settings">
+            <svg viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="3" />
+              <path
+                d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"
+              />
+            </svg>
+          </button>
+        </div>
+        <div class="winctl">
+          <button class="icon-btn" id="btn-min" aria-label="Minimize">
+            <svg viewBox="0 0 16 16"><path d="M3 8h10" /></svg>
+          </button>
+          <button class="icon-btn" id="btn-max" aria-label="Maximize">
+            <svg viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" /></svg>
+          </button>
+          <button class="icon-btn danger" id="btn-close" aria-label="Hide to tray">
+            <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+          </button>
+        </div>
+      </header>
+
+      <aside class="panel left" aria-label="System telemetry">
+        <h2 class="panel-title">Telemetry <span class="muted mono" id="host"></span></h2>
+        <div class="rings">
+          <figure class="ring" data-key="cpu">
+            <svg viewBox="0 0 80 80">
+              <circle class="track" cx="40" cy="40" r="32" />
+              <circle class="value" cx="40" cy="40" r="32" />
+            </svg>
+            <figcaption><b class="mono">0</b><span>CPU</span></figcaption>
+          </figure>
+          <figure class="ring" data-key="ram">
+            <svg viewBox="0 0 80 80">
+              <circle class="track" cx="40" cy="40" r="32" />
+              <circle class="value" cx="40" cy="40" r="32" />
+            </svg>
+            <figcaption><b class="mono">0</b><span>Memory</span></figcaption>
+          </figure>
+          <figure class="ring" data-key="disk">
+            <svg viewBox="0 0 80 80">
+              <circle class="track" cx="40" cy="40" r="32" />
+              <circle class="value" cx="40" cy="40" r="32" />
+            </svg>
+            <figcaption><b class="mono">0</b><span>Disk</span></figcaption>
+          </figure>
+        </div>
+        <dl class="readouts">
+          <div>
+            <dt>Memory</dt>
+            <dd class="mono" id="ro-mem">—</dd>
+          </div>
+          <div>
+            <dt>Disk free</dt>
+            <dd class="mono" id="ro-disk">—</dd>
+          </div>
+          <div>
+            <dt>Network</dt>
+            <dd class="mono" id="ro-net">—</dd>
+          </div>
+          <div>
+            <dt>Load</dt>
+            <dd class="mono" id="ro-load">—</dd>
+          </div>
+          <div>
+            <dt>Uptime</dt>
+            <dd class="mono" id="ro-up">—</dd>
+          </div>
+        </dl>
+        <div class="battery" id="battery">
+          <div class="row">
+            <span class="label">Power</span><span class="mono" id="bat-text">—</span>
+          </div>
+          <div class="bar"><i id="bat-fill"></i></div>
+        </div>
+        <div class="controls">
+          <label class="slider" data-kind="volume">
+            <div class="row">
+              <span class="label">Volume</span><span class="mono" data-out>—</span>
+            </div>
+            <div class="track-ui"><i class="fill"></i><i class="knob"></i></div>
+          </label>
+          <label class="slider" data-kind="brightness">
+            <div class="row">
+              <span class="label">Brightness</span><span class="mono" data-out>—</span>
+            </div>
+            <div class="track-ui"><i class="fill"></i><i class="knob"></i></div>
+          </label>
+        </div>
+      </aside>
+
+      <main class="stage">
+        <div class="reactor-wrap">
+          <canvas id="reactor" aria-hidden="true"></canvas>
+          <div class="state-label" id="state-label">Standing by</div>
+        </div>
+        <section class="dialogue" aria-live="polite">
+          <p class="heard" id="heard"></p>
+          <p class="reply" id="reply"></p>
+        </section>
+      </main>
+
+      <aside class="panel right" aria-label="Activity">
+        <h2 class="panel-title">
+          Activity <button class="text-btn" id="btn-clear">New session</button>
+        </h2>
+        <ol class="feed" id="feed"></ol>
+        <div class="timers" id="timers" hidden>
+          <h2 class="panel-title">Timers</h2>
+          <ul id="timer-list"></ul>
+        </div>
+      </aside>
+
+      <footer class="command">
+        <button
+          class="mic"
+          id="btn-mic"
+          aria-label="Talk (Ctrl+Alt+Space)"
+          title="Talk — Ctrl+Alt+Space"
+        >
+          <svg viewBox="0 0 24 24">
+            <rect x="9" y="3" width="6" height="11" rx="3" />
+            <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
+          </svg>
+        </button>
+        <form class="ask" id="ask-form" autocomplete="off">
+          <input
+            id="ask-input"
+            type="text"
+            placeholder="Ask Darling anything, or say “Hey Darling”…"
+            spellcheck="false"
+          />
+          <kbd class="hint" id="hint">⏎</kbd>
+        </form>
+        <button
+          class="icon-btn voice-toggle"
+          id="btn-voice"
+          aria-pressed="true"
+          title="Spoken replies"
+        >
+          <svg viewBox="0 0 24 24">
+            <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
+            <path class="wave" d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" />
+          </svg>
+        </button>
+      </footer>
+    </div>
+
+    <div class="scrim" id="scrim" hidden></div>
+    <div
+      class="sheet"
+      id="confirm"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="confirm-title"
+      hidden
+    >
+      <div class="sheet-head" id="confirm-head">
+        <i class="sheet-grab" aria-hidden="true"></i>
+        <div class="sheet-kicker">Authorization required</div>
+        <h3 id="confirm-title"></h3>
+      </div>
+      <pre id="confirm-detail"></pre>
+      <div class="countdown"><i id="confirm-timer"></i></div>
+      <div class="sheet-actions">
+        <button class="btn" id="confirm-deny">Deny <kbd>Esc</kbd></button>
+        <button class="btn primary" id="confirm-ok">Authorize <kbd>Ctrl ⏎</kbd></button>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" role="status" hidden></div>
+
+    <!-- First run + every launch: who you are, how Darling sounds, admin access -->
+    <div class="onboard-scrim" id="onboard" hidden>
+      <form class="onboard" id="onboard-form" autocomplete="off">
+        <div class="onboard-mark" aria-hidden="true"></div>
+        <h1 id="ob-title">Hi, I'm Darling.</h1>
+        <p class="ob-sub" id="ob-sub">
+          Say “Hey Darling” whenever you need me. A few things before we start.
+        </p>
+
+        <section class="ob-step" id="ob-profile">
+          <label class="field">
+            <span class="label">What should I call you?</span>
+            <input
+              id="ob-name"
+              type="text"
+              maxlength="40"
+              placeholder="Your name"
+              spellcheck="false"
+            />
+          </label>
+          <div class="field">
+            <span class="label">My voice</span>
+            <div class="segmented" id="ob-voice" role="radiogroup">
+              <i class="seg-thumb" aria-hidden="true"></i>
+              <button type="button" role="radio" data-voice="female">Female</button>
+              <button type="button" role="radio" data-voice="male">Male</button>
+              <button type="button" role="radio" data-voice="friendly">Friendly</button>
+            </div>
+            <span class="hint-text">Tap a voice to hear it.</span>
+          </div>
+        </section>
+
+        <section class="ob-step">
+          <label class="field">
+            <span class="label">Your sudo password <em>optional</em></span>
+            <input
+              id="ob-pass"
+              type="password"
+              placeholder="For installs, updates and system settings"
+              autocomplete="current-password"
+            />
+          </label>
+          <ul class="assurances">
+            <li>Kept in memory only. Never saved to disk, never sent to the AI.</li>
+            <li>
+              I never run anything on my own. Every admin command shows you exactly what will run
+              and waits for your approval.
+            </li>
+            <li>Forgotten when Darling quits. Lock it any time with the shield.</li>
+          </ul>
+          <p class="ob-error" id="ob-error" role="alert"></p>
+        </section>
+
+        <div class="ob-actions">
+          <button type="button" class="btn ghost" id="ob-skip">Skip admin</button>
+          <button type="submit" class="btn accent" id="ob-go">Continue</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- Settings popover -->
+    <div class="popover" id="settings" hidden>
+      <h2 class="panel-title">Settings</h2>
+      <label class="field"
+        ><span class="label">Name</span
+        ><input id="set-name" type="text" maxlength="40" spellcheck="false"
+      /></label>
+      <div class="field">
+        <span class="label">Voice</span>
+        <div class="segmented" id="set-voice" role="radiogroup">
+          <i class="seg-thumb" aria-hidden="true"></i>
+          <button type="button" role="radio" data-voice="female">Female</button>
+          <button type="button" role="radio" data-voice="male">Male</button>
+          <button type="button" role="radio" data-voice="friendly">Friendly</button>
+        </div>
+      </div>
+      <label class="switch"
+        ><span>“Hey Darling” wake word</span><input type="checkbox" id="set-wake" /><i></i
+      ></label>
+      <label class="switch"
+        ><span>Spoken replies</span><input type="checkbox" id="set-spoken" /><i></i
+      ></label>
+      <div class="set-admin">
+        <span id="set-admin-text">Admin access locked</span
+        ><button type="button" class="text-btn" id="set-admin-btn">Unlock</button>
+      </div>
+      <p class="hint-text">Ctrl+Alt+Space to talk · Ctrl+Alt+D to show or hide</p>
+    </div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

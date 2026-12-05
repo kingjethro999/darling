@@ -1,0 +1,129 @@
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { listen as tauriListen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+
+type Handler<T> = (payload: T) => void;
+type WindowOp = "minimize" | "toggleMaximize" | "close";
+
+interface Backend {
+  invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  listen<T>(event: string, fn: Handler<T>): void;
+  window(op: WindowOp): Promise<void>;
+}
+
+const inTauri = "__TAURI_INTERNALS__" in window;
+
+const tauri: Backend = {
+  invoke: (cmd, args) => tauriInvoke(cmd, args),
+  listen: (event, fn) => void tauriListen(event, (e) => fn(e.payload as never)),
+  window: async (op) => {
+    const w = getCurrentWindow();
+    if (op === "minimize") await w.minimize();
+    else if (op === "toggleMaximize") await w.toggleMaximize();
+    else await w.close();
+  },
+};
+
+/** Browser-only stand-in so the HUD can be previewed with `npm run ui:dev`. Never used in the app. */
+function preview(): Backend {
+  const handlers = new Map<string, Handler<unknown>[]>();
+  const emit = (event: string, payload: unknown) => handlers.get(event)?.forEach((h) => h(payload));
+  let turn = 0;
+  const prefs = {
+    name: "",
+    voice: "female",
+    wake_word: true,
+    spoken: true,
+    onboarded: false,
+    admin: false,
+    wake_ready: true,
+    voice_input: true,
+    providers: ["groq"],
+  };
+  let vol = 42;
+  let bri = 63;
+  const stats = () => ({
+    cpu: 18 + Math.random() * 20,
+    ram: 71 + Math.random() * 3,
+    ram_used_gb: 11.1,
+    ram_total_gb: 15.5,
+    disk: 64,
+    disk_free_gb: 148,
+    battery: { percent: 100, status: "Full" },
+    down_kbs: Math.random() * 900,
+    up_kbs: Math.random() * 90,
+    volume: { percent: vol, muted: false },
+    brightness: bri,
+    load: 1.2,
+    uptime_h: 5.4,
+    host: "preview",
+    cores: 4,
+  });
+  return {
+    async invoke<T>(cmd: string, args?: Record<string, unknown>) {
+      if (cmd === "stats") return stats() as T;
+      if (cmd === "get_prefs") return { ...prefs } as T;
+      if (cmd === "save_prefs") {
+        Object.assign(prefs, args?.patch);
+        return { ...prefs } as T;
+      }
+      if (cmd === "lock_admin") {
+        prefs.admin = false;
+        return { ...prefs } as T;
+      }
+      if (cmd === "unlock_admin") {
+        await new Promise((r) => setTimeout(r, 600));
+        if (args?.password !== "preview") throw "Incorrect password.";
+        prefs.admin = true;
+        return { ...prefs } as T;
+      }
+      if (cmd === "set_volume") vol = Number(args?.percent);
+      if (cmd === "set_brightness") bri = Number(args?.percent);
+      if (cmd === "ask") {
+        const t = ++turn;
+        emit("agent", { kind: "start", turn: t });
+        setTimeout(
+          () =>
+            emit("agent", {
+              kind: "tool_start",
+              turn: t,
+              id: "p1",
+              name: "system_status",
+              args: {},
+            }),
+          250,
+        );
+        setTimeout(
+          () =>
+            emit("agent", {
+              kind: "tool_end",
+              turn: t,
+              id: "p1",
+              name: "system_status",
+              ok: true,
+              summary: "Done",
+            }),
+          420,
+        );
+        const words =
+          "Preview mode. The interface is live, but the system link only exists inside the desktop app.".split(
+            /(?<= )/,
+          );
+        words.forEach((w, i) =>
+          setTimeout(() => emit("agent", { kind: "token", turn: t, text: w }), 600 + i * 45),
+        );
+        setTimeout(
+          () => emit("agent", { kind: "done", turn: t, text: words.join(""), provider: "groq" }),
+          700 + words.length * 45,
+        );
+      }
+      return undefined as T;
+    },
+    listen(event, fn) {
+      handlers.set(event, [...(handlers.get(event) ?? []), fn as Handler<unknown>]);
+    },
+    async window() {},
+  };
+}
+
+export const backend: Backend = inTauri ? tauri : preview();

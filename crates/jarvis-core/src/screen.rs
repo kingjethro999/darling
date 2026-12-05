@@ -1,0 +1,77 @@
+//! Native X11 screen capture (no external tools), PNG archive + JPEG for vision models.
+
+use anyhow::{Context, Result, bail};
+use base64::Engine;
+use image::{ImageBuffer, Rgb, codecs::jpeg::JpegEncoder, imageops::FilterType};
+use std::path::PathBuf;
+use x11rb::{
+    connection::Connection,
+    protocol::xproto::{ConnectionExt, ImageFormat},
+};
+
+pub struct Shot {
+    pub path: PathBuf,
+    /// `data:image/jpeg;base64,…`, downscaled to at most 1600px wide.
+    pub data_url: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+fn grab() -> Result<ImageBuffer<Rgb<u8>, Vec<u8>>> {
+    let (conn, screen_num) = x11rb::connect(None).context("cannot connect to X display")?;
+    let screen = &conn.setup().roots[screen_num];
+    let (w, h) = (screen.width_in_pixels, screen.height_in_pixels);
+    let reply = conn
+        .get_image(ImageFormat::Z_PIXMAP, screen.root, 0, 0, w, h, u32::MAX)?
+        .reply()
+        .context("X server refused GetImage")?;
+    let fmt = conn
+        .setup()
+        .pixmap_formats
+        .iter()
+        .find(|f| f.depth == reply.depth)
+        .context("unknown pixmap format")?;
+    if fmt.bits_per_pixel != 32 {
+        bail!("unsupported {}-bit framebuffer", fmt.bits_per_pixel);
+    }
+    let stride = reply.data.len() / h as usize;
+    let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
+    for row in reply.data.chunks_exact(stride).take(h as usize) {
+        for px in row[..w as usize * 4].as_chunks::<4>().0 {
+            rgb.extend_from_slice(&[px[2], px[1], px[0]]); // BGRx -> RGB (little-endian TrueColor)
+        }
+    }
+    ImageBuffer::from_raw(w as u32, h as u32, rgb).context("bad image buffer")
+}
+
+pub fn capture() -> Result<Shot> {
+    let img = grab()?;
+    let dir = dirs::picture_dir()
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
+        .join("Darling");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!(
+        "darling-{}.png",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    ));
+    img.save(&path)
+        .with_context(|| format!("saving {}", path.display()))?;
+
+    let small = if img.width() > 1600 {
+        let h = (img.height() as f32 * 1600.0 / img.width() as f32) as u32;
+        image::imageops::resize(&img, 1600, h, FilterType::Triangle)
+    } else {
+        img.clone()
+    };
+    let mut jpg = vec![];
+    JpegEncoder::new_with_quality(&mut jpg, 82).encode_image(&small)?;
+    Ok(Shot {
+        path,
+        data_url: format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(jpg)
+        ),
+        width: img.width(),
+        height: img.height(),
+    })
+}

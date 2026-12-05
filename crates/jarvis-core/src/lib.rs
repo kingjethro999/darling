@@ -1,0 +1,14 @@
+//! Darling core: everything except the window. Testable without a webview.
+
+pub mod agent;
+pub mod apps;
+pub mod config;
+pub mod fastpath;
+pub mod llm;
+pub mod safety;
+pub mod screen;
+pub mod sudo;
+pub mod sys;
+pub mod tools;
+pub mod voice;
+pub mod wakeword;

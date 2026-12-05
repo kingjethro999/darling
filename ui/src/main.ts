@@ -1,0 +1,1280 @@
+import { Reactor, type ReactorState } from "./reactor";
+import { Spring } from "./spring";
+import { cancelSpring, place, prefersReducedMotion, springTo } from "./springs";
+import { backend } from "./backend";
+
+// ------------------------------------------------------------------ types
+
+interface Volume {
+  percent: number;
+  muted: boolean;
+}
+interface Stats {
+  cpu: number;
+  ram: number;
+  ram_used_gb: number;
+  ram_total_gb: number;
+  disk: number;
+  disk_free_gb: number;
+  battery: { percent: number; status: string } | null;
+  down_kbs: number;
+  up_kbs: number;
+  volume: Volume | null;
+  brightness: number | null;
+  load: number;
+  uptime_h: number;
+  host: string;
+  cores: number;
+}
+type AgentEvent =
+  | { kind: "start"; turn: number }
+  | { kind: "token"; turn: number; text: string }
+  | { kind: "retract"; turn: number }
+  | { kind: "tool_start"; turn: number; id: string; name: string; args: Record<string, unknown> }
+  | { kind: "tool_end"; turn: number; id: string; name: string; ok: boolean; summary: string }
+  | { kind: "done"; turn: number; text: string; provider: string }
+  | { kind: "error"; turn: number; message: string }
+  | { kind: "cancelled" };
+type VoiceName = "female" | "male" | "friendly";
+interface Prefs {
+  name: string;
+  voice: VoiceName;
+  wake_word: boolean;
+  spoken: boolean;
+  onboarded: boolean;
+  admin: boolean;
+  wake_ready: boolean;
+  voice_input: boolean;
+  providers: string[];
+}
+
+const $ = <T extends HTMLElement = HTMLElement>(sel: string) => {
+  const el = document.querySelector<T>(sel);
+  if (!el) throw new Error(`missing ${sel}`);
+  return el;
+};
+
+// ------------------------------------------------------------------ state
+
+const ui = {
+  listening: false,
+  transcribing: false,
+  busy: false,
+  streaming: false,
+  speaking: false,
+  confirming: false,
+  offline: false,
+  provider: "",
+};
+
+const reactor = new Reactor($<HTMLCanvasElement>("#reactor"));
+const statusEl = $("#status");
+const statusText = $("#status-text");
+const stateLabel = $("#state-label");
+const micBtn = $<HTMLButtonElement>("#btn-mic");
+const replyEl = $("#reply");
+const heardEl = $("#heard");
+const input = $<HTMLInputElement>("#ask-input");
+
+let lastStateLabel = "";
+let labelSwap = 0;
+
+function refreshState() {
+  let s: ReactorState = "idle";
+  let label = "Standing by";
+  let pill = ui.provider ? `Online · ${ui.provider}` : "Online";
+  let pillState = "online";
+  if (ui.offline) {
+    s = "offline";
+    label = "No AI provider";
+    pill = "Offline";
+    pillState = "offline";
+  } else if (ui.confirming) {
+    s = "alert";
+    label = "Awaiting authorization";
+    pill = "Authorization";
+    pillState = "alert";
+  } else if (ui.listening) {
+    s = "listening";
+    label = "Listening";
+    pill = "Listening";
+    pillState = "busy";
+  } else if (ui.transcribing) {
+    s = "thinking";
+    label = "Transcribing";
+    pill = "Transcribing";
+    pillState = "busy";
+  } else if (ui.speaking) {
+    s = "speaking";
+    label = "Speaking";
+    pillState = "busy";
+  } else if (ui.busy) {
+    s = "thinking";
+    label = ui.streaming ? "Responding" : "Working";
+    pill = "Working";
+    pillState = "busy";
+  }
+  reactor.setState(s);
+  if (label !== lastStateLabel) {
+    lastStateLabel = label;
+    const id = ++labelSwap;
+    if (!stateLabel.textContent) {
+      stateLabel.textContent = label;
+    } else {
+      // Cross-fade the label instead of snapping its width mid-air.
+      stateLabel.classList.add("swap");
+      window.setTimeout(
+        () => {
+          if (id !== labelSwap) return;
+          stateLabel.textContent = label;
+          stateLabel.classList.remove("swap");
+        },
+        prefersReducedMotion() ? 0 : 90,
+      );
+    }
+  }
+  stateLabel.dataset.state = s;
+  statusText.textContent = pill;
+  statusEl.dataset.state = pillState;
+  micBtn.dataset.state = ui.listening ? "listening" : ui.transcribing ? "transcribing" : "";
+  micBtn.setAttribute("aria-pressed", String(ui.listening));
+  refreshWakeChip();
+}
+
+// ------------------------------------------------------------------ toast
+
+let toastTimer = 0;
+function toast(msg: string, error = false) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.toggle("error", error);
+  const entering = t.hidden;
+  t.hidden = false;
+  if (entering) place(t, { opacity: 0, y: 10 }, true);
+  springTo(t, { opacity: 1, y: 0, centered: true, response: 0.38, damping: 0.9 });
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(
+    () => {
+      springTo(t, {
+        opacity: 0,
+        y: 8,
+        centered: true,
+        response: 0.3,
+        onDone: () => (t.hidden = true),
+      });
+    },
+    error ? 6000 : 3200,
+  );
+}
+
+// ------------------------------------------------------------------ clock
+
+function tickClock() {
+  const d = new Date();
+  $("#clock-time").textContent = d.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  $("#clock-date").textContent = d.toLocaleDateString([], {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+  });
+}
+tickClock();
+setInterval(tickClock, 1000);
+
+// ------------------------------------------------------------------ telemetry
+
+const CIRC = 2 * Math.PI * 32;
+const rings = new Map<
+  string,
+  { el: HTMLElement; spring: Spring; label: HTMLElement; circle: SVGCircleElement }
+>();
+document.querySelectorAll<HTMLElement>(".ring").forEach((el) => {
+  rings.set(el.dataset.key!, {
+    el,
+    spring: new Spring(0, { response: 0.7 }),
+    label: el.querySelector("b")!,
+    circle: el.querySelector(".value")!,
+  });
+});
+
+let ringsLast = 0;
+function animateRings(now = performance.now()) {
+  const dt = ringsLast ? Math.min(0.05, Math.max(0.001, (now - ringsLast) / 1000)) : 1 / 60;
+  ringsLast = now;
+  let moving = false;
+  for (const r of rings.values()) {
+    const v = r.spring.step(dt);
+    r.circle.style.strokeDashoffset = String(CIRC * (1 - Math.max(0, Math.min(100, v)) / 100));
+    r.label.textContent = String(Math.round(Math.max(0, v)));
+    if (!r.spring.settled) moving = true;
+  }
+  if (moving) requestAnimationFrame(animateRings);
+  else {
+    ringsAnimating = false;
+    ringsLast = 0;
+  }
+}
+let ringsAnimating = false;
+
+const fmtRate = (kbs: number) =>
+  kbs >= 1024 ? `${(kbs / 1024).toFixed(1)} MB/s` : `${Math.round(kbs)} KB/s`;
+
+function applyStats(s: Stats) {
+  for (const [key, v] of [
+    ["cpu", s.cpu],
+    ["ram", s.ram],
+    ["disk", s.disk],
+  ] as const) {
+    const r = rings.get(key);
+    if (!r) continue;
+    r.spring.target = v;
+    r.el.classList.toggle("hot", v >= 85);
+  }
+  if (!ringsAnimating) {
+    ringsAnimating = true;
+    requestAnimationFrame(animateRings);
+  }
+  $("#host").textContent = s.host;
+  $("#ro-mem").textContent = `${s.ram_used_gb.toFixed(1)} / ${s.ram_total_gb.toFixed(1)} GB`;
+  $("#ro-disk").textContent = `${Math.round(s.disk_free_gb)} GB`;
+  $("#ro-net").textContent = `↓ ${fmtRate(s.down_kbs)}  ↑ ${fmtRate(s.up_kbs)}`;
+  $("#ro-load").textContent = `${s.load.toFixed(2)} · ${s.cores} cores`;
+  const h = s.uptime_h;
+  $("#ro-up").textContent =
+    h >= 24
+      ? `${Math.floor(h / 24)}d ${Math.round(h % 24)}h`
+      : `${Math.floor(h)}h ${Math.round((h % 1) * 60)}m`;
+  const bat = $("#battery");
+  if (s.battery) {
+    const status = s.battery.status === "Not charging" ? "Plugged in" : s.battery.status;
+    $("#bat-text").textContent = `${s.battery.percent}% · ${status}`;
+    $("#bat-fill").style.transform = `scaleX(${s.battery.percent / 100})`;
+    bat.classList.toggle("low", s.battery.percent <= 20 && s.battery.status !== "Charging");
+  } else {
+    $("#bat-text").textContent = "AC power";
+    $("#bat-fill").style.transform = "scaleX(1)";
+  }
+  if (s.volume)
+    sliders.volume.show(
+      s.volume.muted ? 0 : s.volume.percent,
+      s.volume.muted ? "Muted" : undefined,
+    );
+  if (s.brightness != null) sliders.brightness.show(s.brightness);
+}
+
+async function pollStats() {
+  try {
+    applyStats(await backend.invoke<Stats>("stats"));
+  } catch (e) {
+    console.warn("stats", e);
+  }
+  setTimeout(pollStats, 1500);
+}
+
+// ------------------------------------------------------------------ sliders (direct manipulation)
+
+/** Progressive resistance past a boundary: the further you drag, the less the knob follows. */
+function rubberband(overshoot: number, dimension: number, constant = 0.55): number {
+  return (overshoot * dimension * constant) / (dimension + constant * overshoot);
+}
+
+class Slider {
+  private value = 0;
+  private dragging = false;
+  private hovered = false;
+  private pointerId = -1;
+  private overshoot = 0;
+  private samples: { x: number; t: number }[] = [];
+  private inflight = false;
+  private queued: number | null = null;
+  private sendTimer = 0;
+  private lastSent = 0;
+  private returnRaf = 0;
+  private readonly over = new Spring(0, { damping: 0.82, response: 0.32 });
+  private readonly fill: HTMLElement;
+  private readonly knob: HTMLElement;
+  private readonly out: HTMLElement;
+  private readonly track: HTMLElement;
+
+  constructor(
+    private el: HTMLElement,
+    private command: "set_volume" | "set_brightness",
+    private min: number,
+  ) {
+    this.fill = el.querySelector(".fill")!;
+    this.knob = el.querySelector(".knob")!;
+    this.out = el.querySelector("[data-out]")!;
+    this.track = el.querySelector(".track-ui")!;
+    el.tabIndex = 0;
+    el.setAttribute("role", "slider");
+    el.setAttribute("aria-valuemin", String(min));
+    el.setAttribute("aria-valuemax", "100");
+    el.addEventListener("pointerenter", () => {
+      this.hovered = true;
+      this.applyKnob();
+    });
+    el.addEventListener("pointerleave", () => {
+      this.hovered = false;
+      this.applyKnob();
+    });
+    el.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        /* capture is best-effort */
+      }
+      this.pointerId = e.pointerId;
+      this.cancelReturn();
+      this.dragging = true;
+      this.samples = [{ x: e.clientX, t: performance.now() }];
+      el.classList.add("dragging");
+      this.fromPointer(e.clientX);
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (!this.dragging || e.pointerId !== this.pointerId) return;
+      const now = performance.now();
+      this.samples.push({ x: e.clientX, t: now });
+      this.samples = this.samples.filter((s) => now - s.t < 120);
+      this.fromPointer(e.clientX);
+    });
+    const end = (e: PointerEvent) => {
+      if (!this.dragging || e.pointerId !== this.pointerId) return;
+      this.dragging = false;
+      this.pointerId = -1;
+      el.classList.remove("dragging");
+      this.settleOvershoot();
+      this.send(this.value, true);
+    };
+    el.addEventListener("pointerup", end);
+    el.addEventListener("pointercancel", end);
+    el.addEventListener("keydown", (e) => {
+      const step =
+        e.key === "ArrowRight" || e.key === "ArrowUp"
+          ? 5
+          : e.key === "ArrowLeft" || e.key === "ArrowDown"
+            ? -5
+            : e.key === "PageUp"
+              ? 10
+              : e.key === "PageDown"
+                ? -10
+                : 0;
+      let v: number | null = null;
+      if (step) v = Math.max(this.min, Math.min(100, this.value + step));
+      else if (e.key === "Home") v = this.min;
+      else if (e.key === "End") v = 100;
+      if (v === null) return;
+      e.preventDefault();
+      this.render(v);
+      this.send(v);
+    });
+  }
+
+  private fromPointer(x: number) {
+    const r = this.track.getBoundingClientRect();
+    const width = Math.max(1, r.width);
+    const raw = (x - r.left) / width;
+    this.overshoot =
+      raw < 0
+        ? -rubberband(-raw * width, width)
+        : raw > 1
+          ? rubberband((raw - 1) * width, width)
+          : 0;
+    this.render(Math.max(this.min, Math.min(100, Math.round(raw * 100))));
+    this.send(this.value);
+  }
+
+  private velocity(): number {
+    const s = this.samples;
+    if (s.length < 2) return 0;
+    const a = s[0]!;
+    const b = s[s.length - 1]!;
+    const dt = (b.t - a.t) / 1000;
+    return dt > 0.02 ? (b.x - a.x) / dt : 0;
+  }
+
+  /** The knob springs home from past-the-end with the flick's own velocity — no seam, no brick wall. */
+  private settleOvershoot() {
+    cancelAnimationFrame(this.returnRaf);
+    this.returnRaf = 0;
+    if (Math.abs(this.overshoot) < 0.5) {
+      this.overshoot = 0;
+      this.applyKnob();
+      return;
+    }
+    this.over.value = this.overshoot;
+    this.over.velocity = this.velocity();
+    this.over.target = 0;
+    this.el.classList.add("settling");
+    let last = performance.now();
+    const frame = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
+      last = now;
+      this.overshoot = this.over.step(dt);
+      this.applyKnob();
+      if (!this.over.settled && !this.dragging) {
+        this.returnRaf = requestAnimationFrame(frame);
+      } else {
+        this.overshoot = 0;
+        this.applyKnob();
+        this.el.classList.remove("settling");
+        this.returnRaf = 0;
+      }
+    };
+    this.returnRaf = requestAnimationFrame(frame);
+  }
+
+  private cancelReturn() {
+    cancelAnimationFrame(this.returnRaf);
+    this.returnRaf = 0;
+    this.el.classList.remove("settling");
+  }
+
+  private applyKnob() {
+    const scale = this.dragging || this.hovered ? 1.18 : 1;
+    this.knob.style.transform = `translateX(${this.overshoot}px) scale(${scale})`;
+  }
+
+  private render(v: number, label?: string) {
+    this.value = v;
+    this.fill.style.width = `${v}%`;
+    this.knob.style.left = `${v}%`;
+    this.out.textContent = label ?? `${v}%`;
+    this.el.setAttribute("aria-valuenow", String(v));
+    this.el.setAttribute("aria-valuetext", label ?? `${v} percent`);
+    this.applyKnob();
+  }
+
+  /** Backend readback; ignored while the user is dragging so the knob never fights the finger. */
+  show(v: number, label?: string) {
+    if (!this.dragging && !this.inflight && this.queued === null) this.render(v, label);
+  }
+
+  /** Live values are coalesced to ~70 ms so a drag stays responsive without flooding the backend. */
+  private send(v: number, immediate = false) {
+    this.queued = v;
+    if (this.inflight) return;
+    const wait = immediate ? 0 : Math.max(0, 70 - (performance.now() - this.lastSent));
+    if (wait === 0) {
+      void this.flush();
+    } else {
+      clearTimeout(this.sendTimer);
+      this.sendTimer = window.setTimeout(() => void this.flush(), wait);
+    }
+  }
+
+  private async flush() {
+    if (this.inflight || this.queued === null) return;
+    const v = this.queued;
+    this.queued = null;
+    this.inflight = true;
+    this.lastSent = performance.now();
+    try {
+      await backend.invoke(this.command, { percent: v });
+    } catch (e) {
+      toast(String(e), true);
+    } finally {
+      this.inflight = false;
+      if (this.queued !== null && this.queued !== v) void this.flush();
+    }
+  }
+}
+
+const sliders = {
+  volume: new Slider($('.slider[data-kind="volume"]'), "set_volume", 0),
+  brightness: new Slider($('.slider[data-kind="brightness"]'), "set_brightness", 1),
+};
+
+// ------------------------------------------------------------------ activity feed
+
+const feed = $("#feed");
+const TOOL_LABELS: Record<string, string> = {
+  system_status: "Read telemetry",
+  find_apps: "Searched apps",
+  open_app: "Open app",
+  list_windows: "Listed windows",
+  focus_window: "Focus window",
+  window_action: "Window",
+  set_volume: "Volume",
+  set_brightness: "Brightness",
+  media: "Media",
+  open_url: "Open link",
+  open_path: "Open",
+  web_search: "Web search",
+  look_at_screen: "Looked at screen",
+  take_screenshot: "Screenshot",
+  type_text: "Typed text",
+  press_keys: "Pressed keys",
+  clipboard: "Clipboard",
+  notify: "Notification",
+  set_timer: "Timer",
+  list_dir: "Listed folder",
+  read_file: "Read file",
+  write_file: "Write file",
+  run_shell: "Shell",
+  processes: "Processes",
+  kill_process: "End process",
+  network: "Network",
+  power: "Power",
+};
+
+const now = () =>
+  new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+
+function argHint(name: string, a: Record<string, unknown>): string {
+  const v =
+    a.name ??
+    a.query ??
+    a.url ??
+    a.path ??
+    a.command ??
+    a.action ??
+    a.keys ??
+    a.label ??
+    a.question ??
+    (a.percent != null
+      ? `${a.percent}%`
+      : a.change != null
+        ? `${Number(a.change) > 0 ? "+" : ""}${a.change}%`
+        : a.mute != null
+          ? a.mute
+            ? "mute"
+            : "unmute"
+          : "");
+  return name === "type_text" ? `${String(a.text ?? "").length} characters` : String(v ?? "");
+}
+
+function addFeed(
+  kind: "user" | "tool" | "reply",
+  what: string,
+  detail = "",
+  state = "ok",
+  id?: string,
+) {
+  // Only follow the bottom if the user is already there — never steal their scroll position.
+  const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
+  const li = document.createElement("li");
+  li.dataset.kind = kind;
+  li.dataset.state = state;
+  if (id) li.dataset.id = id;
+  li.innerHTML =
+    '<span class="dot"></span><span class="what"></span><time></time><span class="detail"></span>';
+  li.querySelector(".what")!.textContent = what;
+  li.querySelector(".detail")!.textContent = detail;
+  li.querySelector("time")!.textContent = now();
+  feed.append(li);
+  while (feed.children.length > (nearBottom ? 120 : 240)) feed.firstElementChild?.remove();
+  if (nearBottom)
+    feed.scrollTo({ top: feed.scrollHeight, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+  return li;
+}
+
+// ------------------------------------------------------------------ dialogue
+
+function setHeard(text: string) {
+  heardEl.textContent = text;
+}
+
+function startReply() {
+  replyEl.textContent = "";
+  replyEl.classList.remove("error");
+  replyEl.classList.add("streaming");
+}
+
+function appendReply(text: string) {
+  const nearBottom = replyEl.scrollHeight - replyEl.scrollTop - replyEl.clientHeight < 40;
+  const span = document.createElement("span");
+  span.className = "word";
+  span.textContent = text;
+  replyEl.append(span);
+  if (nearBottom) replyEl.scrollTop = replyEl.scrollHeight;
+}
+
+function finishReply(text: string, error = false) {
+  replyEl.classList.remove("streaming");
+  replyEl.classList.toggle("error", error);
+  if (error || !replyEl.textContent?.trim()) replyEl.textContent = text;
+}
+
+// ------------------------------------------------------------------ agent events
+
+let currentTurn = 0;
+backend.listen<AgentEvent>("agent", (e) => {
+  if (e.kind === "cancelled") {
+    ui.busy = ui.streaming = false;
+    finishReply(replyEl.textContent || "Cancelled.");
+    refreshState();
+    return;
+  }
+  if (e.kind !== "start" && e.turn !== currentTurn) return; // stale events from a cancelled turn
+  switch (e.kind) {
+    case "start":
+      currentTurn = e.turn;
+      ui.busy = true;
+      ui.streaming = false;
+      startReply();
+      break;
+    case "token":
+      ui.streaming = true;
+      appendReply(e.text);
+      break;
+    case "retract":
+      ui.streaming = false;
+      replyEl.textContent = "";
+      break;
+    case "tool_start":
+      addFeed("tool", TOOL_LABELS[e.name] ?? e.name, argHint(e.name, e.args), "run", e.id);
+      break;
+    case "tool_end": {
+      const li = feed.querySelector<HTMLElement>(`li[data-id="${CSS.escape(e.id)}"]`);
+      const state = e.summary === "Declined" ? "declined" : e.ok ? "ok" : "fail";
+      if (li) {
+        li.dataset.state = state;
+        const d = li.querySelector(".detail")!;
+        if (!e.ok || e.summary !== "Done") d.textContent = e.summary;
+      }
+      break;
+    }
+    case "done":
+      ui.busy = ui.streaming = false;
+      if (e.provider) ui.provider = e.provider === "local" ? ui.provider : e.provider;
+      finishReply(e.text);
+      if (e.text) addFeed("reply", e.text, "", "ok");
+      break;
+    case "error":
+      ui.busy = ui.streaming = false;
+      finishReply(e.message, true);
+      addFeed("reply", "Request failed", e.message, "fail");
+      break;
+  }
+  refreshState();
+});
+
+backend.listen<boolean>("speech", (speaking) => {
+  ui.speaking = speaking;
+  refreshState();
+});
+backend.listen<string>("notice", (msg) => toast(msg));
+
+// ------------------------------------------------------------------ voice
+
+backend.listen<{ state: string; text?: string; note?: string; error?: string }>("voice", (v) => {
+  ui.listening = v.state === "listening";
+  ui.transcribing = v.state === "transcribing";
+  if (v.state === "listening") {
+    setHeard("");
+    reactor.setLevel(0);
+  }
+  if (v.state === "heard" && v.text) {
+    setHeard(v.text);
+    addFeed("user", v.text, "", "ok");
+  }
+  if (v.note) toast(v.note);
+  if (v.error) toast(v.error, true);
+  refreshState();
+});
+
+backend.listen<number>("voice_level", (lvl) => {
+  reactor.setLevel(lvl);
+  micBtn.style.setProperty("--lvl", lvl.toFixed(3));
+});
+
+micBtn.addEventListener("click", () => {
+  void backend.invoke(ui.listening ? "voice_stop" : "voice_start");
+});
+
+// ------------------------------------------------------------------ ask
+
+const history: string[] = [];
+let historyIdx = -1;
+let spoken = true;
+
+$<HTMLFormElement>("#ask-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const text = input.value.trim();
+  if (!text) return;
+  history.push(text);
+  historyIdx = -1;
+  input.value = "";
+  setHeard(text);
+  addFeed("user", text, "", "ok");
+  try {
+    await backend.invoke("ask", { text, spoken });
+  } catch (e) {
+    toast(String(e), true);
+  }
+});
+
+input.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowUp" && history.length) {
+    e.preventDefault();
+    historyIdx = historyIdx < 0 ? history.length - 1 : Math.max(0, historyIdx - 1);
+    input.value = history[historyIdx] ?? "";
+  } else if (e.key === "ArrowDown" && historyIdx >= 0) {
+    e.preventDefault();
+    historyIdx = historyIdx + 1 >= history.length ? -1 : historyIdx + 1;
+    input.value = historyIdx < 0 ? "" : (history[historyIdx] ?? "");
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !settings.hidden) {
+    toggleSettings(false);
+    return;
+  }
+  if (!onboard.hidden) return;
+  if (e.key === "Escape" && !ui.confirming && (ui.busy || ui.speaking || ui.listening)) {
+    e.preventDefault();
+    if (ui.listening) void backend.invoke("voice_stop");
+    else void backend.invoke("cancel");
+  } else if (e.key === "/" && document.activeElement !== input && !ui.confirming) {
+    e.preventDefault();
+    input.focus();
+  }
+});
+
+// ------------------------------------------------------------------ preferences
+
+let prefs: Prefs | null = null;
+const voiceBtn = $<HTMLButtonElement>("#btn-voice");
+const adminBtn = $<HTMLButtonElement>("#btn-admin");
+const wakeChip = $("#wake-chip");
+
+async function savePrefs(
+  patch: Partial<Pick<Prefs, "name" | "voice" | "wake_word" | "spoken" | "onboarded">>,
+) {
+  try {
+    applyPrefs(await backend.invoke<Prefs>("save_prefs", { patch }));
+  } catch (e) {
+    toast(String(e), true);
+  }
+}
+
+/** The selected segment's pill springs to its new home and can be re-targeted mid-flight. */
+class Segmented {
+  private x = new Spring(0, { damping: 0.9, response: 0.38 });
+  private raf = 0;
+  private last = 0;
+  private readonly thumb: HTMLElement;
+
+  constructor(private group: HTMLElement) {
+    this.thumb = group.querySelector(".seg-thumb")!;
+  }
+
+  /** Measure and move the thumb. No-ops while hidden (nothing to measure yet). */
+  sync(animate: boolean) {
+    const sel = this.group.querySelector<HTMLButtonElement>('button[aria-checked="true"]');
+    if (!sel || sel.offsetWidth === 0) return;
+    this.thumb.style.width = `${sel.offsetWidth}px`;
+    const target = sel.offsetLeft;
+    if (!animate || prefersReducedMotion()) {
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+      this.x.snap(target);
+      this.apply();
+      this.thumb.style.opacity = "1";
+      return;
+    }
+    this.x.target = target;
+    if (!this.raf) {
+      this.last = performance.now();
+      this.raf = requestAnimationFrame(this.frame);
+    }
+  }
+
+  private frame = (now: number) => {
+    this.raf = 0;
+    const dt = Math.min(0.05, Math.max(0.001, (now - this.last) / 1000));
+    this.last = now;
+    this.x.step(dt);
+    this.apply();
+    if (!this.x.settled) {
+      this.raf = requestAnimationFrame(this.frame);
+    } else {
+      this.x.snap(this.x.target);
+      this.apply();
+    }
+  };
+
+  private apply() {
+    this.thumb.style.opacity = "1";
+    this.thumb.style.transform = `translateX(${this.x.value}px)`;
+  }
+}
+
+const segmenteds = new Map<HTMLElement, Segmented>([
+  [$("#ob-voice"), new Segmented($("#ob-voice"))],
+  [$("#set-voice"), new Segmented($("#set-voice"))],
+]);
+window.addEventListener("resize", () => segmenteds.forEach((s) => s.sync(false)));
+
+function setSegmented(group: HTMLElement, voice: VoiceName) {
+  group
+    .querySelectorAll<HTMLButtonElement>("button")
+    .forEach((b) => b.setAttribute("aria-checked", String(b.dataset.voice === voice)));
+  segmenteds.get(group)?.sync(true);
+}
+
+function applyPrefs(p: Prefs) {
+  prefs = p;
+  spoken = p.spoken;
+  voiceBtn.setAttribute("aria-pressed", String(p.spoken));
+  voiceBtn.title = p.spoken ? "Spoken replies: on" : "Spoken replies: off";
+  adminBtn.dataset.admin = p.admin ? "on" : "off";
+  adminBtn.title = p.admin
+    ? "Admin access unlocked — click to lock"
+    : "Admin access locked — click to unlock";
+  wakeChip.hidden = !p.wake_ready || !p.wake_word;
+  ui.offline = p.providers.length === 0;
+  ui.provider ||= p.providers[0] ?? "";
+  micBtn.disabled = !p.voice_input;
+  if (!p.voice_input) micBtn.title = "Voice input needs GROQ_API_KEY";
+  // settings popover mirrors
+  const nameEl = $<HTMLInputElement>("#set-name");
+  if (document.activeElement !== nameEl) nameEl.value = p.name;
+  setSegmented($("#set-voice"), p.voice);
+  $<HTMLInputElement>("#set-wake").checked = p.wake_word;
+  $<HTMLInputElement>("#set-wake").disabled = !p.wake_ready;
+  $<HTMLInputElement>("#set-spoken").checked = p.spoken;
+  $("#set-admin-text").textContent = p.admin ? "Admin access unlocked" : "Admin access locked";
+  $("#set-admin-btn").textContent = p.admin ? "Lock" : "Unlock";
+  $(".set-admin").classList.toggle("on", p.admin);
+  refreshState();
+}
+backend.listen<Prefs>("prefs", applyPrefs);
+
+voiceBtn.addEventListener("click", () => void savePrefs({ spoken: !spoken }));
+
+// wake chip dims while Darling is busy with voice (it isn't listening for the wake word then)
+function refreshWakeChip() {
+  wakeChip.dataset.state = ui.listening || ui.transcribing || ui.speaking ? "paused" : "on";
+}
+
+// ------------------------------------------------------------------ onboarding / admin unlock
+
+const onboard = $("#onboard");
+const obForm = $<HTMLFormElement>("#onboard-form");
+const obName = $<HTMLInputElement>("#ob-name");
+const obPass = $<HTMLInputElement>("#ob-pass");
+const obErr = $("#ob-error");
+const obGo = $<HTMLButtonElement>("#ob-go");
+let obVoice: VoiceName = "female";
+let obMode: "welcome" | "unlock" = "welcome";
+
+function openOnboarding(mode: "welcome" | "unlock") {
+  obMode = mode;
+  const p = prefs;
+  $("#ob-profile").hidden = mode === "unlock";
+  $("#ob-title").textContent =
+    mode === "welcome"
+      ? "Hi, I'm Darling."
+      : p?.name
+        ? `Welcome back, ${p.name}.`
+        : "Welcome back.";
+  $("#ob-sub").textContent =
+    mode === "welcome"
+      ? "Say “Hey Darling” whenever you need me. A few things before we start."
+      : "Unlock admin access for this session so I can install, update and change system settings for you.";
+  obName.value = p?.name ?? "";
+  obVoice = p?.voice ?? "female";
+  setSegmented($("#ob-voice"), obVoice);
+  obPass.value = "";
+  obErr.textContent = "";
+  obGo.textContent = mode === "welcome" ? "Continue" : "Unlock";
+  onboard.hidden = false;
+  segmenteds.get($("#ob-voice"))?.sync(false);
+  place(onboard, { opacity: 0 });
+  springTo(onboard, { opacity: 1, response: 0.3 });
+  const card = onboard.querySelector<HTMLElement>(".onboard")!;
+  place(card, { opacity: 0, y: 14, scale: 0.97 });
+  springTo(card, { opacity: 1, y: 0, scale: 1, response: 0.42, damping: 0.9 });
+  (mode === "welcome" ? obName : obPass).focus();
+}
+
+function closeOnboarding() {
+  const card = onboard.querySelector<HTMLElement>(".onboard")!;
+  springTo(card, {
+    opacity: 0,
+    y: 10,
+    scale: 0.97,
+    response: 0.3,
+    onDone: () => {
+      onboard.hidden = true;
+    },
+  });
+  springTo(onboard, { opacity: 0, response: 0.3 });
+  obPass.value = "";
+  input.focus();
+}
+
+$("#ob-voice").addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-voice]");
+  if (!b) return;
+  obVoice = b.dataset.voice as VoiceName;
+  setSegmented($("#ob-voice"), obVoice);
+  void backend.invoke("preview_voice", { voice: obVoice });
+});
+
+async function finishWelcome() {
+  if (obMode === "welcome")
+    await savePrefs({ name: obName.value.trim(), voice: obVoice, onboarded: true });
+}
+
+obForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  obErr.textContent = "";
+  const password = obPass.value;
+  if (!password) {
+    if (obMode === "unlock") {
+      obErr.textContent = "Enter your password, or choose Skip.";
+      obPass.focus();
+      return;
+    }
+    await finishWelcome();
+    closeOnboarding();
+    return;
+  }
+  obGo.disabled = true;
+  obGo.textContent = "Checking…";
+  try {
+    applyPrefs(await backend.invoke<Prefs>("unlock_admin", { password }));
+    await finishWelcome();
+    closeOnboarding();
+    toast("Admin access unlocked for this session.");
+  } catch (err) {
+    obErr.textContent = String(err);
+    obPass.select();
+    obForm.classList.remove("shake");
+    void obForm.offsetWidth;
+    obForm.classList.add("shake");
+  } finally {
+    obGo.disabled = false;
+    obGo.textContent = obMode === "welcome" ? "Continue" : "Unlock";
+  }
+});
+
+$("#ob-skip").addEventListener("click", async () => {
+  await finishWelcome();
+  closeOnboarding();
+});
+
+adminBtn.addEventListener("click", async () => {
+  if (prefs?.admin) {
+    applyPrefs(await backend.invoke<Prefs>("lock_admin"));
+    toast("Admin access locked.");
+  } else openOnboarding("unlock");
+});
+
+// ------------------------------------------------------------------ settings popover
+
+const settings = $("#settings");
+function toggleSettings(open = settings.hidden) {
+  if (open) {
+    if (!settings.hidden) return;
+    if (prefs) applyPrefs(prefs);
+    settings.hidden = false;
+    segmenteds.get($("#set-voice"))?.sync(false);
+    // Materializes from the gear that summoned it — and exits back the same way.
+    place(settings, { opacity: 0, y: -6, scale: 0.94 });
+    springTo(settings, { opacity: 1, y: 0, scale: 1, response: 0.34, damping: 0.9 });
+  } else {
+    if (settings.hidden) return;
+    springTo(settings, {
+      opacity: 0,
+      y: -6,
+      scale: 0.94,
+      response: 0.26,
+      onDone: () => {
+        settings.hidden = true;
+      },
+    });
+  }
+}
+$("#btn-settings").addEventListener("click", (e) => {
+  e.stopPropagation();
+  toggleSettings();
+});
+document.addEventListener("pointerdown", (e) => {
+  if (
+    !settings.hidden &&
+    !settings.contains(e.target as Node) &&
+    !(e.target as HTMLElement).closest("#btn-settings")
+  )
+    toggleSettings(false);
+});
+$<HTMLInputElement>("#set-name").addEventListener(
+  "change",
+  (e) => void savePrefs({ name: (e.target as HTMLInputElement).value.trim() }),
+);
+$("#set-voice").addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-voice]");
+  if (!b) return;
+  const voice = b.dataset.voice as VoiceName;
+  setSegmented($("#set-voice"), voice);
+  void savePrefs({ voice }).then(() => backend.invoke("preview_voice", { voice }));
+});
+$<HTMLInputElement>("#set-wake").addEventListener(
+  "change",
+  (e) => void savePrefs({ wake_word: (e.target as HTMLInputElement).checked }),
+);
+$<HTMLInputElement>("#set-spoken").addEventListener(
+  "change",
+  (e) => void savePrefs({ spoken: (e.target as HTMLInputElement).checked }),
+);
+$("#set-admin-btn").addEventListener("click", () => {
+  toggleSettings(false);
+  adminBtn.click();
+});
+
+$("#btn-clear").addEventListener("click", async () => {
+  await backend.invoke("reset_conversation");
+  feed.replaceChildren();
+  setHeard("");
+  replyEl.textContent = "";
+  toast("New session started. Memory of this conversation cleared.");
+});
+
+// ------------------------------------------------------------------ confirmations
+
+interface ConfirmReq {
+  id: number;
+  title: string;
+  detail: string;
+}
+const confirmQueue: ConfirmReq[] = [];
+const sheet = $("#confirm");
+const scrim = $("#scrim");
+const sheetHead = $("#confirm-head");
+let activeConfirm: ConfirmReq | null = null;
+const closingConfirms = new Set<number>();
+const CONFIRM_SECONDS = 90;
+
+function presentConfirm(req: ConfirmReq, keepScrim: boolean) {
+  activeConfirm = req;
+  ui.confirming = true;
+  $("#confirm-title").textContent = req.title;
+  $("#confirm-detail").textContent = req.detail;
+  sheet.hidden = false;
+  if (!keepScrim) {
+    scrim.hidden = false;
+    place(scrim, { opacity: 0 });
+    springTo(scrim, { opacity: 1, response: 0.3 });
+  }
+  place(sheet, { opacity: 0, y: 36, scale: 0.97 }, true);
+  springTo(sheet, { opacity: 1, y: 0, scale: 1, centered: true, response: 0.38, damping: 0.92 });
+  const bar = $("#confirm-timer");
+  bar.style.transition = "none";
+  bar.style.transform = "scaleX(1)";
+  void bar.offsetWidth;
+  bar.style.transition = `transform ${CONFIRM_SECONDS}s linear`;
+  bar.style.transform = "scaleX(0)";
+  $<HTMLButtonElement>("#confirm-deny").focus(); // the safe choice has focus
+  refreshState();
+}
+
+/** approved=null: the backend already resolved it (90 s timeout) — don't answer twice. */
+function dismissConfirm(
+  approved: boolean | null,
+  opts: { velocityY?: number; fromY?: number } = {},
+) {
+  const req = activeConfirm;
+  if (!req || closingConfirms.has(req.id)) return;
+  closingConfirms.add(req.id);
+  if (approved !== null) void backend.invoke("confirm_reply", { id: req.id, approved });
+  springTo(sheet, {
+    opacity: 0,
+    y: (opts.fromY ?? 0) + 72,
+    scale: 0.97,
+    centered: true,
+    response: 0.34,
+    damping: 0.9,
+    velocityY: opts.velocityY,
+    fromY: opts.fromY,
+    onDone: () => {
+      closingConfirms.delete(req.id);
+      const next = confirmQueue.shift() ?? null;
+      if (next) {
+        presentConfirm(next, true);
+        return;
+      }
+      activeConfirm = null;
+      ui.confirming = false;
+      sheet.hidden = true;
+      springTo(scrim, {
+        opacity: 0,
+        response: 0.28,
+        onDone: () => {
+          scrim.hidden = true;
+        },
+      });
+      refreshState();
+    },
+  });
+}
+
+function answer(approved: boolean) {
+  dismissConfirm(approved);
+}
+
+backend.listen<ConfirmReq>("confirm", (req) => {
+  confirmQueue.push(req);
+  if (!activeConfirm) presentConfirm(confirmQueue.shift()!, false);
+});
+backend.listen<number>("confirm_closed", (id) => {
+  const i = confirmQueue.findIndex((c) => c.id === id);
+  if (i >= 0) confirmQueue.splice(i, 1);
+  if (activeConfirm?.id === id && !closingConfirms.has(id)) dismissConfirm(null);
+});
+$("#confirm-ok").addEventListener("click", () => answer(true));
+$("#confirm-deny").addEventListener("click", () => answer(false));
+document.addEventListener("keydown", (e) => {
+  if (!activeConfirm) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    answer(false);
+  } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    answer(true);
+  }
+});
+
+// Pull the sheet down to deny it: 1:1 with the pointer (rubber-banded upward),
+// then a momentum projection decides — dismiss with your flick's velocity, or spring back.
+let sheetDrag: {
+  id: number;
+  startY: number;
+  offset: number;
+  samples: { y: number; t: number }[];
+} | null = null;
+
+sheetHead.addEventListener("pointerdown", (e) => {
+  if (!activeConfirm || closingConfirms.has(activeConfirm.id) || prefersReducedMotion()) return;
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  try {
+    sheetHead.setPointerCapture(e.pointerId);
+  } catch {
+    /* capture is best-effort */
+  }
+  cancelSpring(sheet); // grab it mid-flight: the drag starts from the on-screen position
+  sheetDrag = {
+    id: e.pointerId,
+    startY: e.clientY,
+    offset: 0,
+    samples: [{ y: e.clientY, t: performance.now() }],
+  };
+  sheet.classList.add("dragging");
+  sheetHead.classList.add("dragging");
+});
+sheetHead.addEventListener("pointermove", (e) => {
+  if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
+  const now = performance.now();
+  sheetDrag.samples.push({ y: e.clientY, t: now });
+  sheetDrag.samples = sheetDrag.samples.filter((s) => now - s.t < 120);
+  const dy = e.clientY - sheetDrag.startY;
+  sheetDrag.offset = dy >= 0 ? dy : -rubberband(-dy, sheet.offsetHeight || 320);
+  sheet.style.transform = `translateX(-50%) translateY(${sheetDrag.offset}px) scale(1)`;
+  sheet.style.opacity = String(Math.max(0.6, 1 - Math.max(0, sheetDrag.offset) / 400));
+});
+const endSheetDrag = (e: PointerEvent) => {
+  if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
+  const { offset, samples } = sheetDrag;
+  sheetDrag = null;
+  sheet.classList.remove("dragging");
+  sheetHead.classList.remove("dragging");
+  let velocity = 0;
+  if (samples.length > 1) {
+    const a = samples[0]!;
+    const b = samples[samples.length - 1]!;
+    const dt = (b.t - a.t) / 1000;
+    if (dt > 0.02) velocity = (b.y - a.y) / dt;
+  }
+  // Apple's projection: where the flick would coast to a stop (deceleration ≈ 0.998).
+  const projected = offset + (velocity / 1000) * (0.998 / (1 - 0.998));
+  if (offset > 130 || projected > 170) {
+    dismissConfirm(false, { velocityY: velocity, fromY: offset });
+  } else {
+    springTo(sheet, {
+      opacity: 1,
+      y: 0,
+      scale: 1,
+      centered: true,
+      response: 0.35,
+      damping: 0.82,
+      velocityY: velocity,
+      fromY: offset,
+    });
+  }
+};
+sheetHead.addEventListener("pointerup", endSheetDrag);
+sheetHead.addEventListener("pointercancel", endSheetDrag);
+
+// ------------------------------------------------------------------ timers
+
+const timers = new Map<string, { label: string; end: number; el: HTMLLIElement }>();
+backend.listen<{ label: string; seconds: number; state: "set" | "fired" }>("timer", (t) => {
+  const box = $("#timers");
+  const list = $("#timer-list");
+  if (t.state === "set") {
+    const el = document.createElement("li");
+    el.innerHTML = '<span></span><span class="mono"></span>';
+    el.firstElementChild!.textContent = t.label;
+    list.append(el);
+    timers.set(`${t.label}:${t.seconds}:${Date.now()}`, {
+      label: t.label,
+      end: Date.now() + t.seconds * 1000,
+      el,
+    });
+    box.hidden = false;
+  } else {
+    toast(`Timer: ${t.label}`);
+  }
+});
+setInterval(() => {
+  for (const [k, t] of timers) {
+    const left = Math.max(0, Math.round((t.end - Date.now()) / 1000));
+    const out = t.el.lastElementChild!;
+    out.textContent =
+      left >= 3600
+        ? `${Math.floor(left / 3600)}:${String(Math.floor((left % 3600) / 60)).padStart(2, "0")}:${String(left % 60).padStart(2, "0")}`
+        : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+    if (left === 0) {
+      t.el.classList.add("done");
+      setTimeout(() => {
+        t.el.remove();
+        timers.delete(k);
+        if (!timers.size) $("#timers").hidden = true;
+      }, 8000);
+      timers.set(k, { ...t, end: Infinity });
+    }
+  }
+}, 1000);
+
+// ------------------------------------------------------------------ window controls
+
+$("#btn-min").addEventListener("click", () => void backend.window("minimize"));
+$("#btn-max").addEventListener("click", () => void backend.window("toggleMaximize"));
+$("#btn-close").addEventListener("click", () => void backend.window("close"));
+
+// ------------------------------------------------------------------ boot
+
+(async () => {
+  try {
+    const p = await backend.invoke<Prefs>("get_prefs");
+    applyPrefs(p);
+    if (ui.offline)
+      finishReply("No AI provider key found. Add GROQ_API_KEY to .env, then restart.", true);
+    // First run: full welcome. Every later launch: ask for the sudo password (it is never stored).
+    if (!p.onboarded) openOnboarding("welcome");
+    else if (!p.admin) openOnboarding("unlock");
+  } catch (e) {
+    toast(`Backend unavailable: ${e}`, true);
+  }
+  refreshState();
+  void pollStats();
+  if (onboard.hidden) input.focus();
+})();

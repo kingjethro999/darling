@@ -1,0 +1,554 @@
+//! OpenAI-compatible streaming client with automatic provider fallback.
+
+use crate::config::Provider;
+use anyhow::{Context, Result, anyhow, bail};
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+    /// Provider metadata that must be echoed back (Gemini thought signatures).
+    pub extra: Option<Value>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Reply {
+    pub content: String,
+    pub tool_calls: Vec<ToolCall>,
+    pub provider: &'static str,
+}
+
+pub struct Llm {
+    http: reqwest::Client,
+    providers: Vec<Provider>,
+    cooldown: Mutex<HashMap<&'static str, Instant>>,
+}
+
+const IDLE: Duration = Duration::from_secs(40);
+const GEMINI_SKIP_SIGNATURE: &str = "skip_thought_signature_validator";
+
+/// Rough token estimate for JSON-heavy chat payloads (deliberately conservative).
+pub fn estimate_tokens(chars: usize) -> usize {
+    chars / 3
+}
+
+fn clip_content(m: &mut Value, max: usize) {
+    if let Some(s) = m.get("content").and_then(Value::as_str)
+        && s.chars().count() > max
+    {
+        let head: String = s.chars().take(max).collect();
+        m["content"] = json!(format!("{head}…[trimmed to fit context]"));
+    }
+}
+
+/// Shrinks a conversation to fit `budget` tokens without breaking tool-call pairing:
+/// 1) compact tool results from earlier turns, 2) drop the oldest whole turns,
+/// 3) progressively trim tool results in the current turn.
+pub fn fit_budget(msgs: &mut Vec<Value>, tools_chars: usize, budget: usize) {
+    let size = |m: &Vec<Value>| {
+        estimate_tokens(serde_json::to_string(m).map(|s| s.len()).unwrap_or(0) + tools_chars)
+    };
+    if size(msgs) <= budget {
+        return;
+    }
+    let last_user = msgs.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
+    for m in msgs[..last_user].iter_mut().filter(|m| m["role"] == "tool") {
+        clip_content(m, 240);
+    }
+    let start = usize::from(msgs.first().is_some_and(|m| m["role"] == "system"));
+    while size(msgs) > budget {
+        let users: Vec<usize> = (start..msgs.len())
+            .filter(|&i| msgs[i]["role"] == "user")
+            .collect();
+        let Some(&second) = users.get(1) else { break };
+        msgs.drain(start..second);
+    }
+    for limit in [3000, 1500, 700, 300] {
+        if size(msgs) <= budget {
+            break;
+        }
+        for m in msgs.iter_mut().filter(|m| m["role"] == "tool") {
+            clip_content(m, limit);
+        }
+    }
+}
+
+/// Adapts the shared history to one provider: Gemini needs a thought signature on every
+/// tool call (a documented placeholder for calls made by other models); others must not get the field.
+pub fn prepare(messages: &[Value], tools: &Value, p: &Provider) -> Vec<Value> {
+    let gemini = p.name == "gemini";
+    let mut out: Vec<Value> = messages
+        .iter()
+        .map(|m| {
+            let mut m = m.clone();
+            if let Some(calls) = m.get_mut("tool_calls").and_then(Value::as_array_mut) {
+                for c in calls.iter_mut().filter_map(Value::as_object_mut) {
+                    if gemini {
+                        c.entry("extra_content").or_insert_with(
+                            || json!({ "google": { "thought_signature": GEMINI_SKIP_SIGNATURE } }),
+                        );
+                    } else {
+                        c.remove("extra_content");
+                    }
+                }
+            }
+            m
+        })
+        .collect();
+    fit_budget(&mut out, tools.to_string().len(), p.budget);
+    out
+}
+
+/// Seconds from a rate-limit message like "Please try again in 21.255s".
+fn retry_after(msg: &str) -> Option<u64> {
+    let i = msg.find("try again in ")? + "try again in ".len();
+    let num: String = msg[i..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    num.parse::<f64>().ok().map(|s| s.ceil() as u64 + 1)
+}
+
+/// Accumulates OpenAI-style streaming deltas into a complete reply.
+#[derive(Default)]
+pub struct Accumulator {
+    pub content: String,
+    pub calls: Vec<ToolCall>,
+}
+
+impl Accumulator {
+    /// Applies one `data:` payload. Returns any visible text in it.
+    pub fn apply(&mut self, chunk: &Value) -> Result<Option<String>> {
+        if let Some(err) = chunk.get("error") {
+            bail!(
+                "provider stream error: {}",
+                err.get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&err.to_string())
+            );
+        }
+        let Some(delta) = chunk.pointer("/choices/0/delta") else {
+            return Ok(None);
+        };
+        if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+            for tc in tcs {
+                let has_id = tc
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty());
+                // Some providers omit `index`: a call with an id starts a new entry, otherwise it continues the last one.
+                let idx = match tc.get("index").and_then(Value::as_u64) {
+                    Some(x) => x as usize,
+                    None if has_id || self.calls.is_empty() => self.calls.len(),
+                    None => self.calls.len() - 1,
+                };
+                while self.calls.len() <= idx {
+                    self.calls.push(ToolCall::default());
+                }
+                let call = &mut self.calls[idx];
+                if let Some(id) = tc.get("id").and_then(Value::as_str)
+                    && !id.is_empty()
+                {
+                    call.id = id.to_string();
+                }
+                if let Some(n) = tc.pointer("/function/name").and_then(Value::as_str) {
+                    call.name.push_str(n);
+                }
+                if let Some(a) = tc.pointer("/function/arguments").and_then(Value::as_str) {
+                    call.arguments.push_str(a);
+                }
+                if let Some(x) = tc.get("extra_content") {
+                    call.extra = Some(x.clone());
+                }
+            }
+        }
+        match delta.get("content").and_then(Value::as_str) {
+            Some(t) if !t.is_empty() => {
+                self.content.push_str(t);
+                Ok(Some(t.to_string()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub fn finish(mut self) -> (String, Vec<ToolCall>) {
+        self.calls.retain(|c| !c.name.is_empty());
+        for (i, c) in self.calls.iter_mut().enumerate() {
+            if c.id.is_empty() {
+                c.id = format!("call_{i}_{}", chrono::Utc::now().timestamp_millis());
+            }
+            if c.arguments.trim().is_empty() {
+                c.arguments = "{}".into();
+            }
+        }
+        (self.content, self.calls)
+    }
+}
+
+impl Llm {
+    pub fn new(providers: Vec<Provider>) -> Self {
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(8))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(30))
+            .user_agent("darling-desktop/1.0")
+            .build()
+            .expect("http client");
+        Llm {
+            http,
+            providers,
+            cooldown: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    pub fn has_providers(&self) -> bool {
+        !self.providers.is_empty()
+    }
+
+    fn available(&self) -> Vec<&Provider> {
+        let cd = self.cooldown.lock().unwrap_or_else(|e| e.into_inner());
+        let ready: Vec<_> = self
+            .providers
+            .iter()
+            .filter(|p| cd.get(p.name).is_none_or(|t| Instant::now() >= *t))
+            .collect();
+        if ready.is_empty() {
+            self.providers.iter().collect()
+        } else {
+            ready
+        }
+    }
+
+    fn cool(&self, p: &Provider, secs: u64) {
+        self.cooldown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(p.name, Instant::now() + Duration::from_secs(secs));
+    }
+
+    /// Opens a TLS connection to the first provider so the first real request is fast.
+    pub async fn warm_up(&self) {
+        if let Some(p) = self.providers.first() {
+            let _ = self
+                .http
+                .get(format!("{}/models", p.base))
+                .bearer_auth(&p.key)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await;
+        }
+    }
+
+    /// Streams a chat completion, calling `on_text` for each visible token. Falls through
+    /// providers until one succeeds; never switches provider after text was shown.
+    pub async fn chat(
+        &self,
+        messages: &[Value],
+        tools: &Value,
+        on_text: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Reply> {
+        if self.providers.is_empty() {
+            bail!(
+                "No AI provider key found. Add GROQ_API_KEY (or GEMINI/NVIDIA/OPENROUTER) to .env"
+            );
+        }
+        let mut errors = vec![];
+        for p in self.available() {
+            let mut shown = false;
+            match self
+                .stream_once(p, messages, tools, &mut |t| {
+                    shown = true;
+                    on_text(t)
+                })
+                .await
+            {
+                Ok((content, tool_calls)) => {
+                    return Ok(Reply {
+                        content,
+                        tool_calls,
+                        provider: p.name,
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!("provider {} failed: {e:#}", p.name);
+                    let msg = format!("{e:#}");
+                    let secs = if msg.contains("429") {
+                        retry_after(&msg).unwrap_or(30).min(120)
+                    } else {
+                        10
+                    };
+                    self.cool(p, secs);
+                    if shown {
+                        return Err(e);
+                    }
+                    errors.push(format!(
+                        "{}: {}",
+                        p.name,
+                        msg.chars().take(200).collect::<String>()
+                    ));
+                }
+            }
+        }
+        Err(anyhow!("All AI providers failed — {}", errors.join(" | ")))
+    }
+
+    async fn stream_once(
+        &self,
+        p: &Provider,
+        messages: &[Value],
+        tools: &Value,
+        on_text: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<(String, Vec<ToolCall>)> {
+        let messages = prepare(messages, tools, p);
+        let mut body = json!({
+            "model": p.model,
+            "messages": messages,
+            "stream": true,
+            "temperature": 0.3,
+        });
+        if tools.as_array().is_some_and(|t| !t.is_empty()) {
+            body["tools"] = tools.clone();
+            body["tool_choice"] = json!("auto");
+        }
+        if p.model.contains("gpt-oss") {
+            body["reasoning_effort"] = json!("low");
+        }
+        let res = self
+            .http
+            .post(format!("{}/chat/completions", p.base))
+            .bearer_auth(&p.key)
+            .json(&body)
+            .timeout(Duration::from_secs(120))
+            .send()
+            .await
+            .context("request failed")?;
+        let status = res.status();
+        if !status.is_success() {
+            let text = res.text().await.unwrap_or_default();
+            bail!(
+                "HTTP {status}: {}",
+                text.chars().take(300).collect::<String>()
+            );
+        }
+        let mut stream = res.bytes_stream();
+        let mut buf: Vec<u8> = vec![];
+        let mut acc = Accumulator::default();
+        'outer: loop {
+            let next = tokio::time::timeout(IDLE, stream.next())
+                .await
+                .map_err(|_| anyhow!("stream stalled"))?;
+            let Some(chunk) = next else { break };
+            buf.extend_from_slice(&chunk.context("stream read")?);
+            while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = buf.drain(..=pos).collect();
+                let line = String::from_utf8_lossy(&line);
+                let line = line.trim();
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = data.trim();
+                if data == "[DONE]" {
+                    break 'outer;
+                }
+                let v: Value = match serde_json::from_str(data) {
+                    Ok(v) => v,
+                    Err(_) => continue, // keep-alive comments or partial vendor noise
+                };
+                if let Some(t) = acc.apply(&v)? {
+                    on_text(&t);
+                }
+            }
+        }
+        let (content, calls) = acc.finish();
+        if content.trim().is_empty() && calls.is_empty() {
+            bail!("empty response");
+        }
+        Ok((content, calls))
+    }
+
+    /// One-shot question about an image (data URL).
+    pub async fn vision(&self, question: &str, data_url: &str) -> Result<String> {
+        let mut errors = vec![];
+        for p in self.available().into_iter().filter(|p| p.vision.is_some()) {
+            let body = json!({
+                "model": p.vision,
+                "temperature": 0.2,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": format!("{question}\n\nAnswer precisely and concisely. Quote any visible text exactly.") },
+                        { "type": "image_url", "image_url": { "url": data_url } }
+                    ]
+                }]
+            });
+            let res = self
+                .http
+                .post(format!("{}/chat/completions", p.base))
+                .bearer_auth(&p.key)
+                .json(&body)
+                .timeout(Duration::from_secs(60))
+                .send()
+                .await;
+            match res {
+                Ok(r) if r.status().is_success() => {
+                    let v: Value = r.json().await?;
+                    if let Some(t) = v
+                        .pointer("/choices/0/message/content")
+                        .and_then(Value::as_str)
+                    {
+                        return Ok(t.to_string());
+                    }
+                    errors.push(format!("{}: no content", p.name));
+                }
+                Ok(r) => errors.push(format!("{}: HTTP {}", p.name, r.status())),
+                Err(e) => errors.push(format!("{}: {e}", p.name)),
+            }
+        }
+        Err(anyhow!("Vision failed — {}", errors.join(" | ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accumulates_streamed_tool_calls() {
+        let mut a = Accumulator::default();
+        for chunk in [
+            json!({"choices":[{"delta":{"content":"Hel"}}]}),
+            json!({"choices":[{"delta":{"content":"lo"}}]}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"set_volume","arguments":"{\"per"}}]}}]}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"cent\":40}"}}]}}]}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c2","function":{"name":"system_status"}}]}}]}),
+        ] {
+            a.apply(&chunk).unwrap();
+        }
+        let (text, calls) = a.finish();
+        assert_eq!(text, "Hello");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[0],
+            ToolCall {
+                id: "c1".into(),
+                name: "set_volume".into(),
+                arguments: "{\"percent\":40}".into(),
+                extra: None
+            }
+        );
+        assert_eq!(calls[1].arguments, "{}");
+    }
+
+    fn provider(name: &'static str, budget: usize) -> Provider {
+        Provider {
+            name,
+            base: String::new(),
+            key: String::new(),
+            model: "m".into(),
+            vision: None,
+            budget,
+        }
+    }
+
+    fn convo(turns: usize, tool_len: usize) -> Vec<Value> {
+        let mut v = vec![json!({"role":"system","content":"sys"})];
+        for t in 0..turns {
+            v.push(json!({"role":"user","content":format!("q{t}")}));
+            v.push(json!({"role":"assistant","content":"","tool_calls":[{"id":format!("c{t}"),"type":"function","function":{"name":"x","arguments":"{}"}}]}));
+            v.push(json!({"role":"tool","tool_call_id":format!("c{t}"),"content":"x".repeat(tool_len)}));
+            v.push(json!({"role":"assistant","content":format!("a{t}")}));
+        }
+        v
+    }
+
+    fn valid_pairs(msgs: &[Value]) -> bool {
+        // every tool message follows an assistant message that declared its id
+        let mut declared = std::collections::HashSet::new();
+        for m in msgs {
+            if let Some(calls) = m["tool_calls"].as_array() {
+                for c in calls {
+                    declared.insert(c["id"].as_str().unwrap().to_string());
+                }
+            }
+            if m["role"] == "tool" && !declared.contains(m["tool_call_id"].as_str().unwrap()) {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn fits_budget_and_keeps_pairs() {
+        let msgs = convo(12, 6000);
+        let out = prepare(&msgs, &json!([]), &provider("groq", 5_500));
+        let size = estimate_tokens(serde_json::to_string(&out).unwrap().len());
+        assert!(size <= 5_500, "still {size} tokens");
+        assert_eq!(out[0]["role"], "system");
+        assert_eq!(out.last().unwrap()["content"], "a11"); // newest turn kept
+        assert!(valid_pairs(&out));
+    }
+
+    #[test]
+    fn huge_single_turn_is_trimmed_not_dropped() {
+        let msgs = convo(1, 80_000);
+        let out = prepare(&msgs, &json!([]), &provider("groq", 5_500));
+        assert_eq!(out.len(), msgs.len());
+        assert!(estimate_tokens(serde_json::to_string(&out).unwrap().len()) <= 5_500);
+    }
+
+    #[test]
+    fn gemini_gets_signatures_others_do_not() {
+        let mut msgs = convo(1, 10);
+        msgs[2]["tool_calls"][0]["extra_content"] = json!({"google":{"thought_signature":"REAL"}});
+        msgs.push(json!({"role":"assistant","content":"","tool_calls":[{"id":"z","type":"function","function":{"name":"x","arguments":"{}"}}]}));
+        let g = prepare(&msgs, &json!([]), &provider("gemini", 60_000));
+        assert_eq!(
+            g[2]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            "REAL"
+        );
+        assert_eq!(
+            g[5]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            GEMINI_SKIP_SIGNATURE
+        );
+        let o = prepare(&msgs, &json!([]), &provider("groq", 60_000));
+        assert!(o[2]["tool_calls"][0].get("extra_content").is_none());
+    }
+
+    #[test]
+    fn parses_retry_after() {
+        assert_eq!(retry_after("Please try again in 21.255s. Need"), Some(23));
+        assert_eq!(retry_after("nothing"), None);
+    }
+
+    #[test]
+    fn captures_extra_content() {
+        let mut a = Accumulator::default();
+        a.apply(&json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"n","arguments":"{}"},"extra_content":{"google":{"thought_signature":"S"}}}]}}]})).unwrap();
+        let (_, calls) = a.finish();
+        assert_eq!(
+            calls[0].extra.as_ref().unwrap()["google"]["thought_signature"],
+            "S"
+        );
+    }
+
+    #[test]
+    fn stream_error_surfaces() {
+        let mut a = Accumulator::default();
+        assert!(
+            a.apply(&json!({"error":{"message":"rate limited"}}))
+                .is_err()
+        );
+    }
+}

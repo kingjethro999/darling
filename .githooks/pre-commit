@@ -1,0 +1,5 @@
+#!/bin/sh
+# Darling versioning: bump VERSION (and its mirrors) by one step per commit.
+# The bumper stages the versioned files itself, so the bump lands inside the
+# commit that triggered it. Rules and escape hatches: CLAUDE.md "Versioning".
+exec python3 "$(git rev-parse --show-toplevel)/scripts/version_bump.py"
