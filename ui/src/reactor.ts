@@ -86,6 +86,11 @@ export class Reactor {
 
   private frame = (now: number) => {
     const dt = Math.min(0.05, (now - this.last) / 1000);
+    if (document.hidden) {
+      this.last = now;
+      requestAnimationFrame(this.frame);
+      return;
+    }
     this.last = now;
     this.t += dt;
     const spin = this.spin.step(dt);
