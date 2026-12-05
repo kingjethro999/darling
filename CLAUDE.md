@@ -138,3 +138,20 @@ docs, and screenshots — refer to keys by name only.
 - Git tags are cut manually at milestones (`git tag v<VERSION>`); pushing a
   `v*.*.*` tag runs the Release workflow, which builds the `.deb` and
   publishes a GitHub release. The hook itself never tags.
+
+## Commit workflow (follow exactly)
+
+- Work in **granular commits**: every feature, fix, refactor, and edit gets
+  its own commit when it is complete and coherent. Never bundle unrelated
+  changes; never leave a logical change uncommitted in the tree.
+- If a piece of work contains many distinct fixes, land them as many commits
+  (one per fix where practical) so history reads as a story anyone can
+  revert hunk by hunk.
+- Message format: `<type>(<scope>): <imperative summary>` — types:
+  `feat`, `fix`, `refactor`, `style`, `perf`, `docs`, `test`, `ci`, `chore`.
+  Scopes: `ui`, `anim`, `logo`, `icons`, `core`, `shell`, `hook`, `readme`,
+  `repo`, `deps`. Example: `fix(anim): mic ring uses transform, not shadow`.
+- Each commit should leave the tree buildable (`cargo test` / `tsc` not
+  broken) — for CSS/docs-only commits, at least type-check if TS changed.
+- After a run of commits, sanity-check: `git log --oneline | head`,
+  `cat VERSION`, `python3 scripts/version_bump.py --check`, `git status`.
