@@ -66,6 +66,10 @@ svg {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+::selection {
+  background: rgba(116, 226, 255, 0.32);
+  color: var(--text);
+}
 .mono {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
