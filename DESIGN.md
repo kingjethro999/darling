@@ -30,3 +30,19 @@ Rules: one accent hue for state; amber only ever means "needs your decision"
 or "hot"; red only failure/offline. No gradient fills — light (glow) is the
 only effect beyond flat color. Secondary text is tinted from the accent hue,
 never neutral gray.
+
+## Typography
+
+System stack (`system-ui, -apple-system, 'Segoe UI', Inter, Ubuntu`) with
+optical sizing — the platform face ships the tracking tables; don't fight it.
+Mono (`JetBrains Mono` fallback chain) only for data: clock, readouts,
+numbers — always tabular.
+
+| Role | Size | Tracking | Notes |
+| --- | --- | --- | --- |
+| Reply | 21px / 1.42 | -0.012em | The voice of the assistant; selectable text |
+| Sheet title | 19px / 1.3 | -0.015em | 600-weight headings; onboarding h1 26px at -0.02em |
+| Body | 14px / 1.45 | 0 | Panels, feed |
+| Labels | 10.5-11px uppercase | +0.12em to +0.32em | Eyebrow labels only (never above a heading — see craft floor) |
+
+Headings carry their own weight; there are no kicker elements above them.
