@@ -358,6 +358,9 @@ pub fn is_hallucination(t: &str) -> bool {
 // ---------------------------------------------------------------- speech
 
 /// Splits streamed text into speakable sentences as soon as each one completes.
+/// Currently unused by the app path: replies are spoken in a single request
+/// (free-tier quota — see src-tauri `run_ask`). Kept tested for a future
+/// streaming mode.
 /// The first chunk is cut as early as possible (fast first audio); later chunks are
 /// grouped to ~90+ characters so the voice service gets fewer, larger requests.
 #[derive(Default)]
