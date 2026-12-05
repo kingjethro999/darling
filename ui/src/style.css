@@ -1125,6 +1125,10 @@ kbd {
   .composer { width: calc(100vw - 24px); }
 }
 
+.sheet pre::-webkit-scrollbar, .onboard::-webkit-scrollbar, .feed::-webkit-scrollbar { width: 8px; }
+.sheet pre::-webkit-scrollbar-thumb, .onboard::-webkit-scrollbar-thumb, .feed::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
+.sheet pre::-webkit-scrollbar-track, .onboard::-webkit-scrollbar-track, .feed::-webkit-scrollbar-track { background: transparent; }
+
 @media (max-width: 1180px) {
   .app {
     grid-template-columns: 250px minmax(0, 1fr) 270px;
