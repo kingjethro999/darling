@@ -11,7 +11,7 @@ A native Linux desktop assistant with a HUD interface and real control over the 
 ## What it does
 
 - **Wake word and voice.** "Hey Darling" is detected on-device (openWakeWord models running on ONNX Runtime; no audio leaves the machine until you've said it). Whatever you say right after the wake phrase is kept, and listening stops when you stop talking. Ctrl+Alt+Space also starts listening.
-- **Speaks back.** Replies are spoken sentence by sentence while they're still being written, using Fish Audio through OpenRouter. There are three voices (female, male, friendly). Switch in Settings, or just say "switch to the male voice".
+- **Speaks back.** Replies are spoken aloud as soon as they are complete — one voice request per reply, to stay within the free cloud-voice quota — using Fish Audio through OpenRouter, with the system voice (`spd-say`) as an automatic fallback. There are three voices (female, male, friendly). Switch in Settings, or just say "switch to the male voice".
 - **Controls the desktop.** It can open, focus, close and arrange apps and windows; set volume, brightness and mute; control media players; manage Wi-Fi, Bluetooth, timers, notifications and the clipboard; type text and press keys; open files and URLs; lock, suspend or reboot.
 - **Admin tasks.** It can install packages, run updates and change system settings with sudo. You unlock it with your password, and every command still needs your approval.
 - **Sees and searches.** It can read your screen through a screenshot sent to a vision model, and search the web through Tavily.
