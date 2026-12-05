@@ -86,6 +86,8 @@ Closing the window hides it to the tray. Quit from the tray menu.
 ```
 crates/jarvis-core   brain, tools, safety, sudo, voice, wake word, screen capture — no UI, fully testable
 src-tauri            window, tray, hotkeys, wake loop, IPC bridge
-ui                   HUD (TypeScript, canvas reactor, no framework)
-assets               app icon + wake-word models
+ui                   HUD (TypeScript, canvas reactor, spring motion — no framework)
+assets               logo (SVG + exported icons), wake-word models
+scripts/             version bumper used by the commit hook (+ tests)
+.githooks/           committed git hooks (activate via scripts/setup-hooks.sh)
 ```
