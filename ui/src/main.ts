@@ -694,6 +694,12 @@ const history: string[] = [];
 let historyIdx = -1;
 let spoken = true;
 
+const sendBtn = $<HTMLButtonElement>("#btn-send");
+function syncSend() {
+  sendBtn.disabled = !input.value.trim();
+}
+input.addEventListener("input", syncSend);
+
 $<HTMLFormElement>("#ask-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const text = input.value.trim();
@@ -701,6 +707,7 @@ $<HTMLFormElement>("#ask-form").addEventListener("submit", async (ev) => {
   history.push(text);
   historyIdx = -1;
   input.value = "";
+  sendBtn.disabled = true;
   setHeard(text);
   addFeed("user", text, "", "ok");
   try {
@@ -715,10 +722,12 @@ input.addEventListener("keydown", (e) => {
     e.preventDefault();
     historyIdx = historyIdx < 0 ? history.length - 1 : Math.max(0, historyIdx - 1);
     input.value = history[historyIdx] ?? "";
+    syncSend();
   } else if (e.key === "ArrowDown" && historyIdx >= 0) {
     e.preventDefault();
     historyIdx = historyIdx + 1 >= history.length ? -1 : historyIdx + 1;
     input.value = historyIdx < 0 ? "" : (history[historyIdx] ?? "");
+    syncSend();
   }
 });
 
