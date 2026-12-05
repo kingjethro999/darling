@@ -1110,7 +1110,8 @@ kbd {
   .popover,
   .onboard,
   .topbar,
-  .command {
+  .command,
+  .composer {
     backdrop-filter: none;
   }
 }
