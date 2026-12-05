@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" width="120" alt="Darling logo" /></p>
+
 # Darling
 
 A native Linux desktop assistant with a HUD interface and real control over the machine. Say **"Hey Darling"** from anywhere. Built with Tauri 2: a Rust backend in the system WebKit view, so it starts fast and uses little memory.
