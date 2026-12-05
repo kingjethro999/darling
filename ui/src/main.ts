@@ -1195,6 +1195,7 @@ sheetHead.addEventListener("pointermove", (e) => {
   sheetDrag.samples.push({ y: e.clientY, t: now });
   sheetDrag.samples = sheetDrag.samples.filter((s) => now - s.t < 120);
   const dy = e.clientY - sheetDrag.startY;
+  if (Math.abs(dy) < 8) return;
   sheetDrag.offset = dy >= 0 ? dy : -rubberband(-dy, sheet.offsetHeight || 320);
   sheet.style.transform = `translateX(-50%) translateY(${sheetDrag.offset}px) scale(1)`;
   sheet.style.opacity = String(Math.max(0.6, 1 - Math.max(0, sheetDrag.offset) / 400));
