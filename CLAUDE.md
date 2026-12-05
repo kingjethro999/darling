@@ -58,3 +58,21 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   `run`/`run_cmd` with hard timeouts.
 - `fastpath.rs` — regex intents (volume/brightness/media/mute/lock/
   screenshot/open-app when unambiguous) executed locally, no model call.
+
+## Shell (`src-tauri/src/lib.rs`)
+
+- `AppState` owns Config, Llm, Sudo, Agent (mutex), Speaker, confirmations.
+- `TauriHost` implements `tools::Host`: confirmations become HUD sheets via
+  oneshot channels (90 s timeout = deny), timers speak when they fire.
+- Commands: `ask`, `cancel`, `confirm_reply`, `stats`, `set_volume`,
+  `set_brightness`, `reset_conversation`, `get_prefs`, `save_prefs`,
+  `preview_voice`, `unlock_admin`, `lock_admin`, `voice_start`, `voice_stop`.
+- Events to the HUD: `agent`, `prefs`, `confirm`, `confirm_closed`, `voice`,
+  `voice_level`, `speech`, `notice`, `timer`.
+- Hotkeys: Ctrl+Alt+Space (talk), Ctrl+Alt+D (show/hide). Closing the window
+  hides to tray; quiet from the tray.
+- Wake loop pauses while listening/speaking (never hears itself); on detect
+  the same mic stream feeds capture with the 2 s ring buffer as prefix.
+- Replies are spoken once per finished reply (free-tier TTS quota), not
+  per sentence — `voice::Sentences` exists and is tested but intentionally
+  unused in the app path.
