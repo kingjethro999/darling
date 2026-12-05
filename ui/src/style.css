@@ -250,6 +250,7 @@ svg {
 }
 .panel.left {
   grid-area: left;
+  justify-content: space-between;
 }
 .panel.right {
   grid-area: right;
