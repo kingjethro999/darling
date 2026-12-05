@@ -21,3 +21,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Repository scaffolding: MIT license, `CONTRIBUTING.md`, `CLAUDE.md`,
   `DESIGN.md`, `PRODUCT.md`, `SECURITY.md`, issue/PR templates.
 
+### Fixed
+
+- Layout: left panel distributes its sections instead of leaving a void;
+  settings popover anchors to the gear and surfaces are near-solid;
+  authorization sheet and toast clear the composer.
+- Motion/performance: mic level ring is a transform (not a paint-heavy
+  shadow), reply words fade without blur, slider fill is transform-driven,
+  reactor pauses while hidden, slider cancel reverts the value, sheet drag
+  needs intent before it engages.
+- Accessibility: tertiary text contrast raised to >=4.5:1, slider/dialog
+  labels and roles completed, segmented control arrow-key navigation,
+  focus-trapped authorization sheet, themed selection/scrollbars.
+- Removed unreferenced duplicate wake-word model copies from
+  `crates/jarvis-core/src/`.
