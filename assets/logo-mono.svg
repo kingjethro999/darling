@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Single-colour variant for small sizes and diagrams: same geometry,
+       every shape in one solid off-white. Use on dark surfaces only. -->
+  <g fill="none" stroke-linecap="round" stroke-width="34" stroke="#EAF9FF">
+    <path d="M256 80 A176 176 0 0 1 429.3 286.6"/>
+    <path d="M408.4 344 A176 176 0 0 1 142.7 390.9"/>
+    <path d="M103.6 344 A176 176 0 0 1 195.8 90.6"/>
+  </g>
+  <circle cx="362" cy="181" r="16" fill="#EAF9FF"/>
+  <circle cx="256" cy="256" r="94" fill="#EAF9FF"/>
+  <circle cx="256" cy="256" r="34" fill="#0A1620"/>
+</svg>
