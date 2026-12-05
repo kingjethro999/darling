@@ -288,6 +288,7 @@ class Slider {
   private dragging = false;
   private hovered = false;
   private pointerId = -1;
+  private startValue = 0;
   private overshoot = 0;
   private samples: { x: number; t: number }[] = [];
   private inflight = false;
@@ -332,6 +333,7 @@ class Slider {
       this.pointerId = e.pointerId;
       this.cancelReturn();
       this.dragging = true;
+      this.startValue = this.value;
       this.samples = [{ x: e.clientX, t: performance.now() }];
       el.classList.add("dragging");
       this.fromPointer(e.clientX);
@@ -352,7 +354,15 @@ class Slider {
       this.send(this.value, true);
     };
     el.addEventListener("pointerup", end);
-    el.addEventListener("pointercancel", end);
+    el.addEventListener("pointercancel", (e) => {
+      if (!this.dragging || e.pointerId !== this.pointerId) return;
+      this.dragging = false;
+      this.pointerId = -1;
+      el.classList.remove("dragging");
+      this.settleOvershoot();
+      this.render(this.startValue);
+      this.send(this.startValue, true);
+    });
     el.addEventListener("keydown", (e) => {
       const step =
         e.key === "ArrowRight" || e.key === "ArrowUp"
