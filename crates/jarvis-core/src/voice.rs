@@ -421,7 +421,7 @@ pub fn speakable(s: &str) -> String {
     let t = no_urls.join(" ");
     let t: String = t
         .chars()
-        .filter(|c| !matches!(c, '*' | '#' | '`' | '_' | '|' | '>' | '[' | ']'))
+        .filter(|c| !matches!(c, '*' | '#' | '`' | '_' | '|' | '>'))
         .collect();
     t.trim()
         .trim_start_matches(['-', '•', ' '])
@@ -444,26 +444,30 @@ pub struct Speaker {
     current: Arc<tokio::sync::Mutex<Option<Child>>>,
     mode: Arc<Mutex<TtsMode>>,
     voice: Arc<Mutex<Voice>>,
-    /// Caps concurrent voice requests (the free TTS tier rate-limits bursts).
+    /// Caps concurrent synthesis requests (free voice tiers rate-limit bursts).
     limit: Arc<tokio::sync::Semaphore>,
-    /// Set when the cloud voice hit its daily quota: (until, notice already shown).
-    cloud_blocked: Arc<Mutex<Option<std::time::SystemTime>>>,
-    on_notice: Arc<dyn Fn(String) + Send + Sync>,
-    http: reqwest::Client,
-    key: Option<String>,
-    model: String,
+    tts: Arc<crate::tts::Tts>,
 }
 
 impl Speaker {
     /// `on_speaking` is called with true when audio starts and false when the queue drains.
     /// Must be called inside a Tokio runtime.
-    /// `on_notice` receives one-off user-facing messages (e.g. the cloud voice quota ran out).
+    /// `on_notice` receives one-off user-facing messages (e.g. a voice's daily quota ran out).
     pub fn new(
         cfg: &Config,
         http: reqwest::Client,
         on_speaking: impl Fn(bool) + Send + Sync + 'static,
         on_notice: impl Fn(String) + Send + Sync + 'static,
     ) -> Self {
+        let tts = Arc::new(crate::tts::Tts::new(
+            http,
+            cfg.openrouter_key.clone(),
+            cfg.tts_model.clone(),
+            cfg.gemini_key.clone(),
+            cfg.gemini_tts_model.clone(),
+            crate::tts::find_piper(&cfg.data_dir),
+            Arc::new(on_notice),
+        ));
         let rt = tokio::runtime::Handle::current();
         let (tx, mut rx) = mpsc::unbounded_channel::<Item>();
         let generation = Arc::new(AtomicU64::new(0));
@@ -539,11 +543,7 @@ impl Speaker {
             mode: Arc::new(Mutex::new(cfg.tts_mode)),
             voice: Arc::new(Mutex::new(cfg.prefs().voice)),
             limit: Arc::new(tokio::sync::Semaphore::new(2)),
-            cloud_blocked: Arc::default(),
-            on_notice: Arc::new(on_notice),
-            http,
-            key: cfg.openrouter_key.clone(),
-            model: cfg.tts_model.clone(),
+            tts,
         }
     }
 
@@ -566,57 +566,32 @@ impl Speaker {
         *self.voice.lock().unwrap_or_else(|e| e.into_inner()) = v;
     }
 
-    fn cloud_available(&self) -> bool {
-        let mut b = self.cloud_blocked.lock().unwrap_or_else(|e| e.into_inner());
-        match *b {
-            Some(until) if std::time::SystemTime::now() < until => false,
-            Some(_) => {
-                *b = None;
-                true
-            }
-            None => true,
-        }
+    /// Engines this install can speak with, best first.
+    pub fn engines(&self) -> Vec<crate::tts::Engine> {
+        self.tts.engines()
     }
 
-    /// Queues text to speak. Cloud audio is fetched immediately so it overlaps with playback;
-    /// if the cloud voice is unavailable the system voice speaks instead.
+    /// Queues text to speak. Synthesis starts immediately so it overlaps with playback. The
+    /// engine chain (Fish → Edge → Gemini → Piper) picks the best voice available right now;
+    /// the system voice speaks only if every engine failed.
     pub fn say(&self, text: &str) {
         let mode = self.mode();
         let text = speakable(text);
-        if mode == TtsMode::Off || text.is_empty() {
+        if mode == TtsMode::Off || crate::tts::strip_tags(&text).is_empty() {
             return;
         }
-        let audio = match (mode, &self.key) {
-            (TtsMode::Cloud, Some(key)) if self.cloud_available() => {
-                let (http, key, model, text, voice, limit) = (
-                    self.http.clone(),
-                    key.clone(),
-                    self.model.clone(),
-                    text.clone(),
-                    self.voice(),
-                    self.limit.clone(),
-                );
-                let (blocked, notice) = (self.cloud_blocked.clone(), self.on_notice.clone());
-                Some(self.rt.spawn(async move {
-                    let _permit = limit.acquire_owned().await.ok()?;
-                    match fetch_tts(&http, &key, &model, voice, &text).await {
-                        Ok(a) => Some(a),
-                        Err(TtsError::DailyLimit(until)) => {
-                            let first = blocked.lock().unwrap_or_else(|e| e.into_inner()).replace(until).is_none();
-                            if first {
-                                notice("Cloud voice limit reached for today. Using the system voice until it resets.".into());
-                            }
-                            None
-                        }
-                        Err(TtsError::Other(e)) => {
-                            tracing::warn!("tts: {e}");
-                            None
-                        }
-                    }
-                }))
-            }
-            _ => None,
-        };
+        let audio = (mode == TtsMode::Cloud).then(|| {
+            let (tts, text, voice, limit) = (
+                self.tts.clone(),
+                text.clone(),
+                self.voice(),
+                self.limit.clone(),
+            );
+            self.rt.spawn(async move {
+                let _permit = limit.acquire_owned().await.ok()?;
+                tts.synthesize(&text, voice).await.map(|a| a.bytes)
+            })
+        });
         let system_voice = if self.voice() == Voice::Male {
             "male1"
         } else {
@@ -624,7 +599,7 @@ impl Speaker {
         };
         let _ = self.tx.send(Item {
             generation: self.generation.load(Ordering::SeqCst),
-            text,
+            text: crate::tts::strip_tags(&text),
             system_voice,
             audio,
         });
@@ -640,89 +615,6 @@ impl Speaker {
             }
         });
     }
-}
-
-enum TtsError {
-    /// The provider's daily quota is used up; retry after this time.
-    DailyLimit(std::time::SystemTime),
-    Other(String),
-}
-
-/// When a daily-quota 429 resets: the `X-RateLimit-Reset` header (epoch ms), else 6 hours.
-fn daily_reset(headers: &reqwest::header::HeaderMap, body: &str) -> Option<std::time::SystemTime> {
-    if !body.contains("per-day") && !body.contains("per_day") && !body.contains("daily") {
-        return None;
-    }
-    let from_header = headers
-        .get("x-ratelimit-reset")
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| {
-            body.split("\"X-RateLimit-Reset\":\"")
-                .nth(1)
-                .and_then(|r| r.split('"').next())
-        })
-        .and_then(|v| v.parse::<u64>().ok())
-        .map(|ms| std::time::UNIX_EPOCH + Duration::from_millis(ms));
-    Some(
-        from_header.unwrap_or_else(|| std::time::SystemTime::now() + Duration::from_secs(6 * 3600)),
-    )
-}
-
-async fn fetch_tts(
-    http: &reqwest::Client,
-    key: &str,
-    model: &str,
-    voice: Voice,
-    text: &str,
-) -> std::result::Result<Vec<u8>, TtsError> {
-    let mut body = serde_json::json!({ "model": model, "input": text, "response_format": "mp3" });
-    if model.starts_with("fish-audio/") {
-        body["provider"] = serde_json::json!({ "only": ["fish-audio"] });
-        body["voice"] = serde_json::json!(voice.fish_id());
-    }
-    let mut last = String::new();
-    for attempt in 0..3u64 {
-        if attempt > 0 {
-            tokio::time::sleep(Duration::from_millis(700 * attempt)).await;
-        }
-        let res = match http
-            .post("https://openrouter.ai/api/v1/audio/speech")
-            .bearer_auth(key)
-            .json(&body)
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                last = e.to_string();
-                continue;
-            }
-        };
-        let status = res.status();
-        if status.as_u16() == 429 {
-            let headers = res.headers().clone();
-            let text = res.text().await.unwrap_or_default();
-            if let Some(until) = daily_reset(&headers, &text) {
-                return Err(TtsError::DailyLimit(until)); // retrying can't help
-            }
-            last = format!("HTTP {status}");
-            continue;
-        }
-        if status.is_server_error() {
-            last = format!("HTTP {status}");
-            continue;
-        }
-        if !status.is_success() {
-            return Err(TtsError::Other(format!("HTTP {status}")));
-        }
-        match res.bytes().await {
-            Ok(b) if b.len() >= 512 => return Ok(b.to_vec()),
-            Ok(_) => return Err(TtsError::Other("audio too short".into())),
-            Err(e) => last = e.to_string(),
-        }
-    }
-    Err(TtsError::Other(format!("gave up after retries: {last}")))
 }
 
 #[cfg(test)]
@@ -787,23 +679,6 @@ mod tests {
             }
         }
         assert!(ended);
-    }
-
-    #[test]
-    fn detects_daily_quota() {
-        let body = r#"{"error":{"message":"Rate limit exceeded: free-models-per-day.","metadata":{"headers":{"X-RateLimit-Reset":"1796515200000"}}}}"#;
-        let until = daily_reset(&reqwest::header::HeaderMap::new(), body).unwrap();
-        assert_eq!(
-            until,
-            std::time::UNIX_EPOCH + Duration::from_millis(1_796_515_200_000)
-        );
-        assert!(
-            daily_reset(
-                &reqwest::header::HeaderMap::new(),
-                "Rate limit exceeded: too many requests"
-            )
-            .is_none()
-        );
     }
 
     #[test]
