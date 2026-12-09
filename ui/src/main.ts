@@ -2,6 +2,7 @@ import { Reactor, type ReactorState } from "./reactor";
 import { Spring } from "./spring";
 import { cancelSpring, place, prefersReducedMotion, springTo } from "./springs";
 import { backend } from "./backend";
+import { connectedCount, keysOpen, openKeys } from "./keys";
 
 // ------------------------------------------------------------------ types
 
@@ -832,7 +833,7 @@ document.addEventListener("keydown", (e) => {
     toggleSettings(false);
     return;
   }
-  if (!onboard.hidden) return;
+  if (!onboard.hidden || keysOpen()) return;
   if (
     e.key === "Escape" &&
     !ui.confirming &&
@@ -981,7 +982,8 @@ function applyPrefs(p: Prefs) {
   ui.offline = p.providers.length === 0;
   ui.provider ||= p.providers[0] ?? "";
   micBtn.disabled = !p.voice_input;
-  if (!p.voice_input) micBtn.title = "Voice input needs GROQ_API_KEY";
+  if (!p.voice_input)
+    micBtn.title = "Voice input needs a Groq key — Settings › AI keys";
   // settings popover mirrors
   const nameEl = $<HTMLInputElement>("#set-name");
   if (document.activeElement !== nameEl) nameEl.value = p.name;
@@ -1149,6 +1151,7 @@ function toggleSettings(open = settings.hidden) {
     settings.hidden = false;
     segmenteds.get($("#set-voice"))?.sync(false);
     segmenteds.get($("#set-wake-sens"))?.sync(false);
+    void syncKeysSummary();
     // Materializes from the gear that summoned it — and exits back the same way.
     place(settings, { opacity: 0, y: -6, scale: 0.94 });
     springTo(settings, {
@@ -1171,6 +1174,16 @@ function toggleSettings(open = settings.hidden) {
     });
   }
 }
+async function syncKeysSummary() {
+  const n = await connectedCount();
+  $("#set-keys-text").textContent =
+    n === 0 ? "None connected" : `${n} connected`;
+  $(".set-keys").classList.toggle("on", n > 0);
+}
+$("#set-keys-btn").addEventListener("click", () => {
+  toggleSettings(false);
+  void openKeys("manage");
+});
 $("#btn-settings").addEventListener("click", (e) => {
   e.stopPropagation();
   toggleSettings();
@@ -1488,11 +1501,14 @@ $("#btn-close").addEventListener("click", () => void backend.window("close"));
   try {
     const p = await backend.invoke<Prefs>("get_prefs");
     applyPrefs(p);
-    if (ui.offline)
+    // No brain connected yet: show where to get free keys before anything else.
+    if (ui.offline) {
       finishReply(
-        "No AI provider key found. Add GROQ_API_KEY to .env, then restart.",
+        "I need an AI key to think. They're free — open Settings › AI keys.",
         true,
       );
+      await openKeys("setup");
+    }
     // First run: full welcome. Every later launch: ask for the sudo password (it is never stored).
     if (!p.onboarded) openOnboarding("welcome");
     else if (!p.admin) openOnboarding("unlock");
