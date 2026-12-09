@@ -234,14 +234,16 @@ impl Config {
                 budget: 60_000,
             });
         }
-        if let (Some(key), Some(model)) = (get("NVIDIA_API_KEY"), get("NVIDIA_MODEL")) {
+        if let Some(key) = get("NVIDIA_API_KEY") {
+            let model = get("NVIDIA_MODEL")
+                .unwrap_or_else(|| "nvidia/nemotron-3.5-super-vl-120b-a12b".into());
             providers.push(Provider {
                 name: "nvidia",
                 base: get("NVIDIA_BASE_URL")
                     .unwrap_or_else(|| "https://integrate.api.nvidia.com/v1".into()),
                 key,
+                vision: get("NVIDIA_VISION_MODEL").or_else(|| Some(model.clone())),
                 model,
-                vision: get("NVIDIA_VISION_MODEL"),
                 budget: 30_000,
             });
         }
