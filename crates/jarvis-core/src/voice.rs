@@ -24,11 +24,18 @@ const FRAME: usize = 320; // 20 ms
 // ---------------------------------------------------------------- capture
 
 /// Adaptive voice-activity detector working on 20 ms frames.
+///
+/// Speech must clear a high bar to start but only a lower one to continue (hysteresis), so soft
+/// syllables and trailing words don't count as silence. The background floor learns only from
+/// genuinely quiet frames, so speaking softly never raises it. End-of-speech waits 1.5 s of
+/// silence, and 2.2 s while the utterance is still short — people pause to think mid-request.
 pub struct Vad {
     floor: f32,
     frames: usize,
     speech_run: usize,
     silence_run: usize,
+    speech_frames: usize,
+    in_speech: bool,
     pub heard_speech: bool,
 }
 
@@ -45,6 +52,8 @@ impl Default for Vad {
             frames: 0,
             speech_run: 0,
             silence_run: 0,
+            speech_frames: 0,
+            in_speech: false,
             heard_speech: false,
         }
     }
@@ -53,7 +62,9 @@ impl Default for Vad {
 impl Vad {
     const CALIBRATE: usize = 12; // 240 ms
     const START_FRAMES: usize = 4; // 80 ms of speech to start
-    const END_FRAMES: usize = 45; // 900 ms of silence to stop
+    const END_FRAMES: usize = 75; // 1.5 s of silence ends a normal utterance
+    const END_FRAMES_SHORT: usize = 110; // 2.2 s while fewer than ~1.2 s have been spoken
+    const SHORT_UTTERANCE: usize = 60;
     const NO_SPEECH_FRAMES: usize = 400; // 8 s
 
     /// A detector that already knows the background level (e.g. measured by the wake-word
@@ -78,21 +89,37 @@ impl Vad {
             return (0.0, VadState::Continue);
         }
         let floor = self.floor.max(80.0);
-        let speaking = rms > floor * 1.9 && rms > floor + 350.0;
+        let starts = rms > floor * 1.9 && rms > floor + 350.0;
+        let continues = rms > floor * 1.35 && rms > floor + 180.0;
+        let speaking = if self.in_speech { continues } else { starts };
         if speaking {
             self.speech_run += 1;
             self.silence_run = 0;
             if self.speech_run >= Self::START_FRAMES {
                 self.heard_speech = true;
+                self.in_speech = true;
+            }
+            if self.in_speech {
+                self.speech_frames += 1;
             }
         } else {
             self.speech_run = 0;
             self.silence_run += 1;
-            // Track slow changes in background noise only while not speaking.
-            self.floor = self.floor * 0.97 + rms * 0.03;
+            if self.silence_run > 10 {
+                self.in_speech = false;
+            }
+            // Learn the background only from frames that are actually quiet.
+            if rms < floor * 1.3 {
+                self.floor = self.floor * 0.98 + rms * 0.02;
+            }
         }
         let level = ((rms / floor - 1.0) / 5.0).clamp(0.0, 1.0);
-        let state = if self.heard_speech && self.silence_run >= Self::END_FRAMES {
+        let end_after = if self.speech_frames < Self::SHORT_UTTERANCE {
+            Self::END_FRAMES_SHORT
+        } else {
+            Self::END_FRAMES
+        };
+        let state = if self.heard_speech && self.silence_run >= end_after {
             VadState::EndOfSpeech
         } else if !self.heard_speech && self.frames >= Self::NO_SPEECH_FRAMES {
             VadState::NoSpeech
@@ -667,18 +694,68 @@ mod tests {
         for _ in 0..20 {
             v.push(300.0);
         }
-        for _ in 0..20 {
+        for _ in 0..80 {
             v.push(4000.0);
         }
         assert!(v.heard_speech);
-        let mut ended = false;
-        for _ in 0..60 {
+        let mut ended_at = None;
+        for i in 1..=200 {
             if matches!(v.push(300.0).1, VadState::EndOfSpeech) {
-                ended = true;
+                ended_at = Some(i);
                 break;
             }
         }
-        assert!(ended);
+        assert_eq!(
+            ended_at,
+            Some(Vad::END_FRAMES),
+            "ends after 1.5 s of silence"
+        );
+    }
+
+    #[test]
+    fn vad_survives_a_thinking_pause() {
+        let mut v = Vad::default();
+        for _ in 0..20 {
+            v.push(300.0);
+        }
+        for _ in 0..30 {
+            v.push(4000.0); // "Hey Darling, open…"
+        }
+        for _ in 0..90 {
+            // a 1.8 s pause while thinking — a short utterance gets the longer window
+            assert!(matches!(v.push(300.0).1, VadState::Continue));
+        }
+        for _ in 0..40 {
+            v.push(4000.0); // "…the downloads folder"
+        }
+        assert!(matches!(v.push(300.0).1, VadState::Continue));
+    }
+
+    #[test]
+    fn vad_keeps_soft_trailing_speech() {
+        let mut v = Vad::default();
+        for _ in 0..20 {
+            v.push(300.0);
+        }
+        for _ in 0..40 {
+            v.push(4000.0);
+        }
+        // Softer syllables (2x floor) would not *start* speech but must continue it.
+        for _ in 0..200 {
+            assert!(matches!(v.push(650.0).1, VadState::Continue));
+        }
+    }
+
+    #[test]
+    fn vad_floor_ignores_speech_level() {
+        let mut v = Vad::default();
+        for _ in 0..20 {
+            v.push(300.0);
+        }
+        for _ in 0..300 {
+            v.push(4000.0);
+        }
+        assert!(v.floor < 400.0, "floor drifted to {}", v.floor);
     }
 
     #[test]
