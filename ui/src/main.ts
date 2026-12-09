@@ -272,7 +272,6 @@ function applyStats(s: Stats) {
     ringsAnimating = true;
     requestAnimationFrame(animateRings);
   }
-  $("#host").textContent = s.host;
   $("#ro-mem").textContent =
     `${s.ram_used_gb.toFixed(1)} / ${s.ram_total_gb.toFixed(1)} GB`;
   $("#ro-disk").textContent = `${Math.round(s.disk_free_gb)} GB`;
