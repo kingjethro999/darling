@@ -2,12 +2,12 @@
 
 use jarvis_core::{
     agent::{Agent, Event},
-    config::{Config, Prefs, TtsMode, Voice},
+    config::{Config, Prefs, TtsMode, Voice, WakeSensitivity},
     llm::Llm,
     sudo::Sudo,
     sys,
     tools::{BoxFut, Host, Tools},
-    voice::{self, Mic, Speaker, Vad},
+    voice::{self, Answer, Mic, Speaker, Vad},
     wakeword::WakeWord,
 };
 use serde::{Deserialize, Serialize};
@@ -60,6 +60,11 @@ impl Host for TauriHost {
         let (tx, rx) = oneshot::channel();
         lock(&self.confirms.pending).insert(id, tx);
         show_main(&self.app);
+        // In a voice conversation, ask out loud; the follow-up window hears the answer.
+        let st = self.app.state::<AppState>();
+        if st.conversation.load(Ordering::SeqCst) {
+            st.speaker.say(&format!("{title} Say yes or no."));
+        }
         let _ = self
             .app
             .emit("confirm", ConfirmRequest { id, title, detail });
@@ -136,6 +141,12 @@ struct AppState {
     speaking: Arc<AtomicBool>,
     wake_ready: AtomicBool,
     earcon: Option<PathBuf>,
+    /// Soft single tone for follow-up windows (quieter than the wake chime).
+    follow_earcon: Option<PathBuf>,
+    /// The last exchange was spoken, so replies open a follow-up window.
+    conversation: AtomicBool,
+    /// A request said after a spoken answer ("yes, and text my wife…"), run after this turn.
+    queued: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -151,6 +162,18 @@ impl AppState {
         }
         self.deny_all_pending();
         self.speaker.stop();
+        lock(&self.queued).take();
+    }
+
+    /// The most recent authorization still waiting for an answer.
+    fn pending_confirm(&self) -> Option<u64> {
+        lock(&self.confirms.pending).keys().max().copied()
+    }
+
+    fn answer_confirm(&self, id: u64, approved: bool) {
+        if let Some(tx) = lock(&self.confirms.pending).remove(&id) {
+            let _ = tx.send(approved);
+        }
     }
 
     fn apply_speech_prefs(&self, p: &Prefs) {
@@ -188,16 +211,17 @@ fn toggle_main(app: &AppHandle) {
 /// Runs a request through the agent, streaming events to the HUD and, when `spoken`,
 /// speaking the finished reply in one voice request (the free cloud-voice quota
 /// allows roughly fifty requests a day, so per-sentence requests would burn it).
-fn run_ask(app: &AppHandle, text: String, spoken: bool) {
+/// `by_voice` marks a spoken request: its reply opens a follow-up window so the user can
+/// answer without the wake word. A typed request ends the conversation.
+fn run_ask(app: &AppHandle, text: String, spoken: bool, by_voice: bool) {
     let st = app.state::<AppState>();
     st.cancel();
+    st.conversation.store(by_voice, Ordering::SeqCst);
     let app2 = app.clone();
     let agent = st.agent.clone();
     let handle = tauri::async_runtime::spawn(async move {
         let st = app2.state::<AppState>();
         let mut agent = agent.lock().await;
-        // One voice request per reply: the free cloud voice allows ~50 requests a day,
-        // and replies are 1–3 sentences, so per-sentence requests would burn it quickly.
         let emit = |e: Event| {
             if spoken {
                 match &e {
@@ -210,9 +234,43 @@ fn run_ask(app: &AppHandle, text: String, spoken: bool) {
             }
             let _ = app2.emit("agent", &e);
         };
-        agent.ask(&text, &emit).await;
+        let mut next = Some(text);
+        while let Some(request) = next.take() {
+            agent.ask(&request, &emit).await;
+            // "Yes, and text my wife…": the part after the answer runs as the next request.
+            next = lock(&st.queued).take();
+            if let Some(q) = &next {
+                let _ = app2.emit("voice", json!({ "state": "heard", "text": q }));
+            }
+        }
+        // Spoken replies open the follow-up window when the voice finishes (see the speaker
+        // callback); with speech off there is no such moment, so open it now.
+        if st.speaker.mode() == TtsMode::Off || !spoken {
+            follow_up(&app2);
+        }
     });
     *lock(&st.task) = Some(handle);
+}
+
+/// Opens a short listening window after Darling replies in a voice conversation, so the user
+/// can answer or continue without saying "Hey Darling" again.
+fn follow_up(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let waiting = st.pending_confirm().is_some();
+    if !st.cfg.prefs().follow_up || !(st.conversation.load(Ordering::SeqCst) || waiting) {
+        return;
+    }
+    if st.busy_voice.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    play(&st.follow_earcon, 0.35);
+    spawn_voice_session(
+        app.clone(),
+        None,
+        Vad::follow_up(6.0),
+        vec![],
+        Source::FollowUp,
+    );
 }
 
 // ------------------------------------------------------------------ prefs view
@@ -222,6 +280,9 @@ struct PrefsView {
     name: String,
     voice: Voice,
     wake_word: bool,
+    wake_sensitivity: WakeSensitivity,
+    autopilot: bool,
+    follow_up: bool,
     spoken: bool,
     onboarded: bool,
     admin: bool,
@@ -235,6 +296,9 @@ fn view(st: &AppState, p: &Prefs) -> PrefsView {
         name: p.name.clone(),
         voice: p.voice,
         wake_word: p.wake_word,
+        wake_sensitivity: p.wake_sensitivity,
+        autopilot: p.autopilot,
+        follow_up: p.follow_up,
         spoken: p.spoken,
         onboarded: p.onboarded,
         admin: st.sudo.unlocked(),
@@ -254,6 +318,9 @@ struct PrefsPatch {
     name: Option<String>,
     voice: Option<Voice>,
     wake_word: Option<bool>,
+    wake_sensitivity: Option<WakeSensitivity>,
+    autopilot: Option<bool>,
+    follow_up: Option<bool>,
     spoken: Option<bool>,
     onboarded: Option<bool>,
 }
@@ -266,7 +333,7 @@ fn ask(app: AppHandle, text: String, spoken: bool) -> Result<(), String> {
     if text.is_empty() {
         return Err("Empty request".into());
     }
-    run_ask(&app, text, spoken);
+    run_ask(&app, text, spoken, false);
     Ok(())
 }
 
@@ -324,6 +391,15 @@ fn save_prefs(app: AppHandle, patch: PrefsPatch) -> Result<PrefsView, String> {
             }
             if let Some(w) = patch.wake_word {
                 p.wake_word = w;
+            }
+            if let Some(w) = patch.wake_sensitivity {
+                p.wake_sensitivity = w;
+            }
+            if let Some(a) = patch.autopilot {
+                p.autopilot = a;
+            }
+            if let Some(f) = patch.follow_up {
+                p.follow_up = f;
             }
             if let Some(s) = patch.spoken {
                 p.spoken = s;
@@ -384,15 +460,29 @@ fn voice_stop(state: tauri::State<'_, AppState>) {
 
 // ------------------------------------------------------------------ voice
 
-fn play_earcon(st: &AppState) {
-    if let Some(path) = &st.earcon {
+fn play(sound: &Option<PathBuf>, volume: f32) {
+    if let Some(path) = sound {
         let _ = std::process::Command::new("pw-play")
-            .arg("--volume=0.6")
+            .arg(format!("--volume={volume}"))
             .arg(path)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn();
     }
+}
+
+/// One soft high tone: "your turn" after a reply.
+fn follow_earcon_wav() -> Vec<u8> {
+    let rate = voice::RATE as f32;
+    let n = (rate * 0.09) as usize;
+    let s: Vec<i16> = (0..n)
+        .map(|i| {
+            let t = i as f32 / rate;
+            let env = (i as f32 / (rate * 0.005)).min(1.0) * (1.0 - i as f32 / n as f32).powf(2.0);
+            ((t * 1318.5 * std::f32::consts::TAU).sin() * env * 5000.0) as i16
+        })
+        .collect();
+    voice::wav(&s)
 }
 
 /// A soft rising two-tone chime (Apple-style "I'm listening"), 16 kHz mono WAV.
@@ -414,27 +504,44 @@ fn earcon_wav() -> Vec<u8> {
     voice::wav(&s)
 }
 
+/// What opened a listening session.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// "Hey Darling".
+    Wake,
+    /// The mic button or Ctrl+Alt+Space.
+    Manual,
+    /// The window that stays open after a spoken reply.
+    FollowUp,
+}
+
 /// Manual listening (button / hotkey): fresh mic, calibrating VAD. Safe to call from any thread.
 fn start_listening(app: &AppHandle) {
     let st = app.state::<AppState>();
     if st.busy_voice.swap(true, Ordering::SeqCst) {
         return;
     }
-    play_earcon(&st);
-    spawn_voice_session(app.clone(), None, Vad::default(), vec![], false);
+    play(&st.earcon, 0.6);
+    spawn_voice_session(app.clone(), None, Vad::default(), vec![], Source::Manual);
 }
 
-/// Captures one utterance on `mic`, transcribes it and runs it. `busy_voice` must already be set.
-/// `mic` is the wake listener's open stream, or None to open a fresh one.
+/// Captures one utterance on `mic`, transcribes it and acts on it. `busy_voice` must already be
+/// set. `mic` is the wake listener's open stream, or None to open a fresh one.
 fn spawn_voice_session(
     app: AppHandle,
     mic: Option<Mic>,
     vad: Vad,
     prefix: Vec<i16>,
-    from_wake: bool,
+    source: Source,
 ) {
     let st = app.state::<AppState>();
-    st.cancel(); // barge-in: stop talking and abandon the current request
+    // Barge-in: stop talking. Abandon the running request only if it isn't waiting on an
+    // answer from the user — then the user is speaking to answer it.
+    if st.pending_confirm().is_some() {
+        st.speaker.stop();
+    } else if source != Source::FollowUp {
+        st.cancel();
+    }
     let (tx, rx) = oneshot::channel();
     *lock(&st.recording) = Some(tx);
     tauri::async_runtime::spawn(async move {
@@ -451,7 +558,14 @@ fn spawn_voice_session(
                 return;
             }
         };
-        let _ = app.emit("voice", json!({ "state": "listening", "wake": from_wake }));
+        let _ = app.emit(
+            "voice",
+            json!({
+                "state": "listening",
+                "wake": source == Source::Wake,
+                "follow_up": source == Source::FollowUp,
+            }),
+        );
         let level_app = app.clone();
         let last = Mutex::new(std::time::Instant::now());
         let cap = voice::capture(&mut mic, rx, vad, prefix, true, move |level| {
@@ -465,6 +579,7 @@ fn spawn_voice_session(
         mic.close().await;
         lock(&st.recording).take();
         let result = match cap {
+            Ok(cap) if source == Source::FollowUp && !cap.heard_speech => Ok(String::new()),
             Ok(cap) => {
                 let _ = app.emit("voice", json!({ "state": "transcribing" }));
                 voice::transcribe(st.llm.http(), &st.cfg, &cap)
@@ -477,11 +592,22 @@ fn spawn_voice_session(
         match result {
             Ok(text) if !text.is_empty() => {
                 let _ = app.emit("voice", json!({ "state": "heard", "text": text }));
-                let spoken = st.cfg.prefs().spoken;
-                run_ask(&app, text, spoken || from_wake);
+                if let Some(id) = st.pending_confirm() {
+                    answer_by_voice(&app, id, &text);
+                } else {
+                    let spoken = st.cfg.prefs().spoken;
+                    run_ask(&app, text, spoken || source != Source::Manual, true);
+                }
+            }
+            // The follow-up window heard nothing: the conversation is over, quietly.
+            Ok(_) if source == Source::FollowUp => {
+                if st.pending_confirm().is_none() {
+                    st.conversation.store(false, Ordering::SeqCst);
+                }
+                let _ = app.emit("voice", json!({ "state": "idle" }));
             }
             // "Hey Darling" on its own: give one follow-up turn without needing the wake word again.
-            Ok(_) if from_wake => {
+            Ok(_) if source == Source::Wake => {
                 let _ = app.emit("voice", json!({ "state": "idle" }));
                 start_listening(&app);
             }
@@ -492,10 +618,32 @@ fn spawn_voice_session(
                 );
             }
             Err(e) => {
+                st.conversation.store(false, Ordering::SeqCst);
                 let _ = app.emit("voice", json!({ "state": "idle", "error": e }));
             }
         }
     });
+}
+
+/// A spoken reply while an authorization is waiting: yes/no answers it (anything said after the
+/// answer runs next); a longer, different request replaces it; anything else is asked again.
+fn answer_by_voice(app: &AppHandle, id: u64, text: &str) {
+    let st = app.state::<AppState>();
+    match voice::parse_answer(text) {
+        Answer::Yes(rest) => {
+            *lock(&st.queued) = rest;
+            st.answer_confirm(id, true);
+        }
+        Answer::No(rest) => {
+            *lock(&st.queued) = rest;
+            st.answer_confirm(id, false);
+        }
+        Answer::Unclear if text.split_whitespace().count() >= 4 => {
+            let spoken = st.cfg.prefs().spoken;
+            run_ask(app, text.to_string(), spoken, true);
+        }
+        Answer::Unclear => st.speaker.say("Sorry, was that a yes or a no?"),
+    }
 }
 
 fn toggle_listening(app: &AppHandle) {
@@ -602,9 +750,15 @@ fn spawn_wake_loop(app: AppHandle) {
             let floor = sorted.get(sorted.len() / 5).copied().unwrap_or(500.0);
             ww.suppress(25);
             show_main(&app);
-            play_earcon(&st);
+            play(&st.earcon, 0.6);
             let prefix: Vec<i16> = ring.iter().copied().collect();
-            spawn_voice_session(app.clone(), Some(mic), Vad::with_floor(floor), prefix, true);
+            spawn_voice_session(
+                app.clone(),
+                Some(mic),
+                Vad::with_floor(floor),
+                prefix,
+                Source::Wake,
+            );
         }
     });
 }
@@ -682,6 +836,7 @@ pub fn run() {
             });
             let speaking = Arc::new(AtomicBool::new(false));
             let (speak_app, speak_flag) = (handle.clone(), speaking.clone());
+            let follow_app = handle.clone();
             let notice_app = handle.clone();
             let speaker = Speaker::new(
                 &cfg,
@@ -689,6 +844,14 @@ pub fn run() {
                 move |on| {
                     speak_flag.store(on, Ordering::SeqCst);
                     let _ = speak_app.emit("speech", on);
+                    if !on {
+                        // The reply finished: give the user the floor without the wake word.
+                        let app = follow_app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                            follow_up(&app);
+                        });
+                    }
                 },
                 move |msg| {
                     let _ = notice_app.emit("notice", msg);
@@ -697,7 +860,11 @@ pub fn run() {
             let earcon = dirs::runtime_dir()
                 .unwrap_or_else(std::env::temp_dir)
                 .join("darling/listen.wav");
+            let follow_earcon = earcon.with_file_name("follow.wav");
             let earcon = std::fs::write(&earcon, earcon_wav()).ok().map(|_| earcon);
+            let follow_earcon = std::fs::write(&follow_earcon, follow_earcon_wav())
+                .ok()
+                .map(|_| follow_earcon);
             app.manage(AppState {
                 cfg: cfg.clone(),
                 llm: llm.clone(),
@@ -711,6 +878,9 @@ pub fn run() {
                 speaking,
                 wake_ready: AtomicBool::new(false),
                 earcon,
+                follow_earcon,
+                conversation: AtomicBool::new(false),
+                queued: Mutex::new(None),
             });
             let st = handle.state::<AppState>();
             st.apply_speech_prefs(&cfg.prefs());
