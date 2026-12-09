@@ -12,3 +12,4 @@ src-tauri/gen/
 coverage/
 .impeccable/review/
 __pycache__/
+curl.txt
