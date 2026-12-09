@@ -482,6 +482,39 @@ fn remove_key(env: String) -> Result<(), String> {
     keys::save(&env, None).map_err(|e| e.to_string())
 }
 
+/// Opens a provider's free-key page in the default browser. Only catalog URLs, never arbitrary ones.
+#[tauri::command]
+fn open_key_page(env: String) -> Result<(), String> {
+    let url = keys::spec(&env).ok_or("Unknown key.")?.url;
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", url]);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|mut child| {
+            // Reap the launcher so it doesn't linger as a zombie.
+            std::thread::spawn(move || child.wait());
+        })
+        .map_err(|e| format!("Couldn't open the browser: {e}"))
+}
+
 /// Restarts Darling so newly saved keys load.
 #[tauri::command]
 fn restart_app(app: AppHandle) {
@@ -1007,6 +1040,7 @@ pub fn run() {
             save_key,
             remove_key,
             restart_app,
+            open_key_page,
             voice_stop
         ])
         .run(tauri::generate_context!())
