@@ -9,7 +9,9 @@ import { Spring } from "./spring";
  * Exit paths reuse the same springs backwards, keeping enter/exit spatially symmetric.
  */
 
-export const reducedMotionQuery = matchMedia("(prefers-reduced-motion: reduce)");
+export const reducedMotionQuery = matchMedia(
+  "(prefers-reduced-motion: reduce)",
+);
 export const prefersReducedMotion = () => reducedMotionQuery.matches;
 
 export interface SpringValues {

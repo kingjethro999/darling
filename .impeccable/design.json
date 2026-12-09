@@ -36,5 +36,10 @@
     "segmented": { "damping": 0.9, "response": 0.38 },
     "reducedMotion": "160ms opacity cross-fade, no travel"
   },
-  "radii": { "panel": "14px", "sheet": "18px", "composer": "28px", "control": "9-12px" }
+  "radii": {
+    "panel": "14px",
+    "sheet": "18px",
+    "composer": "28px",
+    "control": "9-12px"
+  }
 }

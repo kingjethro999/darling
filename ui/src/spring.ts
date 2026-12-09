@@ -39,6 +39,9 @@ export class Spring {
   }
 
   get settled(): boolean {
-    return Math.abs(this.value - this.target) < 1e-3 && Math.abs(this.velocity) < 1e-3;
+    return (
+      Math.abs(this.value - this.target) < 1e-3 &&
+      Math.abs(this.velocity) < 1e-3
+    );
   }
 }

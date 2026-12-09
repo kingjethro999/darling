@@ -1,10 +1,6 @@
 ## What changed
 
-
-
 ## Why
-
-
 
 ## Screenshots (UI changes)
 

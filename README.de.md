@@ -24,16 +24,16 @@ Ein nativer Linux-Desktop-Assistent mit HUD-Oberfläche und echter Kontrolle üb
 
 ## Wie es Fehler vermeidet
 
-| Ebene               | Was sie tut                                                                                                                                                                                                                                                                                              |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Verifizierte Tools  | Jede Aktion liest den Systemzustand zurück, zum Beispiel die Lautstärke nach dem Setzen oder ob das Fenster tatsächlich erschien. Das Modell darf Erfolg nur behaupten, wenn das Ergebnis `ok: true` sagt.                                                                                              |
-| Autorisierungsblatt | Admin-Befehle (sudo), das Schließen von Fenstern, das Schreiben von Dateien, das Beenden von Prozessen, nicht-nur-lesende Shell-Befehle, das Ausschalten von Funkgeräten und Energieaktionen brauchen Ihre Zustimmung. Das Blatt verweigert nach 90 Sekunden ohne Antwort.                                      |
-| Harte Blockaden     | Befehle wie `rm -rf /`, `mkfs`, `dd` auf Datenträger, Fork-Bomben und `curl \| sh` werden nie ausgeführt, auch nicht mit sudo, auch nicht bei Zustimmung.                                                                                                                                               |
+| Ebene               | Was sie tut                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Verifizierte Tools  | Jede Aktion liest den Systemzustand zurück, zum Beispiel die Lautstärke nach dem Setzen oder ob das Fenster tatsächlich erschien. Das Modell darf Erfolg nur behaupten, wenn das Ergebnis `ok: true` sagt.                                                                                                                                                         |
+| Autorisierungsblatt | Admin-Befehle (sudo), das Schließen von Fenstern, das Schreiben von Dateien, das Beenden von Prozessen, nicht-nur-lesende Shell-Befehle, das Ausschalten von Funkgeräten und Energieaktionen brauchen Ihre Zustimmung. Das Blatt verweigert nach 90 Sekunden ohne Antwort.                                                                                         |
+| Harte Blockaden     | Befehle wie `rm -rf /`, `mkfs`, `dd` auf Datenträger, Fork-Bomben und `curl \| sh` werden nie ausgeführt, auch nicht mit sudo, auch nicht bei Zustimmung.                                                                                                                                                                                                          |
 | Sudo-Passwort       | Wird beim Start von Darling gefragt und mit `sudo -v` geprüft. Es bleibt nur im Speicher (beim Freigeben genullt) und wird über einen privaten Askpass-Helfer an `sudo` übergeben. Es wird nie auf Platte geschrieben, nie auf eine Kommandozeile gelegt und nie an die KI gesendet. Es wird vergessen, wenn Darling beendet wird oder Sie auf den Schild klicken. |
-| Sensible Pfade      | Das Lesen von `.ssh`, `.env`, Schlüsselbunden oder Browserprofilen braucht Zustimmung, weil der Inhalt an den KI-Anbieter ginge.                                                                                                                                                                          |
-| Lokaler Fast-Path   | Eindeutige Befehle wie „volume 30", „mute", „next song", „open firefox" oder „lock" laufen lokal in etwa 100 ms, ganz ohne Modell.                                                                                                                                                                        |
-| Provider-Fallback   | Versucht zuerst Groq, dann Gemini, NVIDIA und OpenRouter. Er wechselt den Provider nur, bevor Text gezeigt wurde.                                                                                                                                                                                          |
-| Audit-Log           | Jede Aktion wird in `~/.local/share/darling/actions.log` aufgezeichnet.                                                                                                                                                                                                                                    |
+| Sensible Pfade      | Das Lesen von `.ssh`, `.env`, Schlüsselbunden oder Browserprofilen braucht Zustimmung, weil der Inhalt an den KI-Anbieter ginge.                                                                                                                                                                                                                                   |
+| Lokaler Fast-Path   | Eindeutige Befehle wie „volume 30", „mute", „next song", „open firefox" oder „lock" laufen lokal in etwa 100 ms, ganz ohne Modell.                                                                                                                                                                                                                                 |
+| Provider-Fallback   | Versucht zuerst Groq, dann Gemini, NVIDIA und OpenRouter. Er wechselt den Provider nur, bevor Text gezeigt wurde.                                                                                                                                                                                                                                                  |
+| Audit-Log           | Jede Aktion wird in `~/.local/share/darling/actions.log` aufgezeichnet.                                                                                                                                                                                                                                                                                            |
 
 ## Einrichtung
 
@@ -45,12 +45,12 @@ sudo apt install libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev lib
 
 Schlüssel werden aus `.env` in diesem Ordner gelesen oder aus `~/.config/darling/.env` bei einer installierten Version:
 
-| Variable                                                 | Verwendet für                                                      |
-| -------------------------------------------------------- | ------------------------------------------------------------------ |
-| `GROQ_API_KEY`, `GROQ_MODEL`                             | Hauptgehirn und Sprachtranskription (für Stimme erforderlich)     |
-| `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `OPENROUTER_API_KEY` | Fallback-Gehirne; OpenRouter stellt auch die Stimme bereit        |
-| `TAVILY_API_KEY`                                         | Websuche                                                         |
-| `DARLING_TTS`                                            | `cloud` (Standard), `system` (spd-say) oder `off`                |
+| Variable                                                 | Verwendet für                                                 |
+| -------------------------------------------------------- | ------------------------------------------------------------- |
+| `GROQ_API_KEY`, `GROQ_MODEL`                             | Hauptgehirn und Sprachtranskription (für Stimme erforderlich) |
+| `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `OPENROUTER_API_KEY` | Fallback-Gehirne; OpenRouter stellt auch die Stimme bereit    |
+| `TAVILY_API_KEY`                                         | Websuche                                                      |
+| `DARLING_TTS`                                            | `cloud` (Standard), `system` (spd-say) oder `off`             |
 
 Ihr Name, Ihre Stimme und Ihre Schalter werden in `~/.config/darling/prefs.json` gespeichert. Das Passwort wird dort oder sonstwo nie gespeichert.
 
@@ -70,16 +70,16 @@ cargo run -p jarvis-core --example smoke -- "what's my battery?"   # Gehirn + To
 
 ## Tasten
 
-| Taste            | Aktion                                        |
-| ---------------- | --------------------------------------------- |
-| „Hey Darling"    | Sprechen, freihändig                          |
-| Strg+Alt+Leertaste | Sprechen (erneut drücken zum frühen Stopp)  |
-| Strg+Alt+D       | Darling ein- oder ausblenden                  |
-| Enter / Senden   | Getippte Nachricht senden                     |
-| `/`              | Kommandozeile fokussieren                     |
-| Esc              | Sprechen stoppen oder aktuelle Anfrage abbrechen |
-| ↑ / ↓            | Vorherige Befehle                             |
-| Strg+Enter / Esc | Autorisierung genehmigen / ablehnen           |
+| Taste              | Aktion                                           |
+| ------------------ | ------------------------------------------------ |
+| „Hey Darling"      | Sprechen, freihändig                             |
+| Strg+Alt+Leertaste | Sprechen (erneut drücken zum frühen Stopp)       |
+| Strg+Alt+D         | Darling ein- oder ausblenden                     |
+| Enter / Senden     | Getippte Nachricht senden                        |
+| `/`                | Kommandozeile fokussieren                        |
+| Esc                | Sprechen stoppen oder aktuelle Anfrage abbrechen |
+| ↑ / ↓              | Vorherige Befehle                                |
+| Strg+Enter / Esc   | Autorisierung genehmigen / ablehnen              |
 
 Das Schließen des Fensters versteckt es in der Ablage. Beenden Sie Darling über das Ablagemenü.
 

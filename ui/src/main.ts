@@ -30,8 +30,21 @@ type AgentEvent =
   | { kind: "start"; turn: number }
   | { kind: "token"; turn: number; text: string }
   | { kind: "retract"; turn: number }
-  | { kind: "tool_start"; turn: number; id: string; name: string; args: Record<string, unknown> }
-  | { kind: "tool_end"; turn: number; id: string; name: string; ok: boolean; summary: string }
+  | {
+      kind: "tool_start";
+      turn: number;
+      id: string;
+      name: string;
+      args: Record<string, unknown>;
+    }
+  | {
+      kind: "tool_end";
+      turn: number;
+      id: string;
+      name: string;
+      ok: boolean;
+      summary: string;
+    }
   | { kind: "done"; turn: number; text: string; provider: string }
   | { kind: "error"; turn: number; message: string }
   | { kind: "cancelled" };
@@ -136,7 +149,11 @@ function refreshState() {
   stateLabel.dataset.state = s;
   if (statusText.textContent !== pill) statusText.textContent = pill;
   statusEl.dataset.state = pillState;
-  micBtn.dataset.state = ui.listening ? "listening" : ui.transcribing ? "transcribing" : "";
+  micBtn.dataset.state = ui.listening
+    ? "listening"
+    : ui.transcribing
+      ? "transcribing"
+      : "";
   micBtn.setAttribute("aria-pressed", String(ui.listening));
   refreshWakeChip();
 }
@@ -152,7 +169,13 @@ function toast(msg: string, error = false) {
   const entering = t.hidden;
   t.hidden = false;
   if (entering) place(t, { opacity: 0, y: 10 }, true);
-  springTo(t, { opacity: 1, y: 0, centered: true, response: 0.38, damping: 0.9 });
+  springTo(t, {
+    opacity: 1,
+    y: 0,
+    centered: true,
+    response: 0.38,
+    damping: 0.9,
+  });
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(
     () => {
@@ -192,7 +215,12 @@ setInterval(tickClock, 1000);
 const CIRC = 2 * Math.PI * 32;
 const rings = new Map<
   string,
-  { el: HTMLElement; spring: Spring; label: HTMLElement; circle: SVGCircleElement }
+  {
+    el: HTMLElement;
+    spring: Spring;
+    label: HTMLElement;
+    circle: SVGCircleElement;
+  }
 >();
 document.querySelectorAll<HTMLElement>(".ring").forEach((el) => {
   rings.set(el.dataset.key!, {
@@ -205,12 +233,16 @@ document.querySelectorAll<HTMLElement>(".ring").forEach((el) => {
 
 let ringsLast = 0;
 function animateRings(now = performance.now()) {
-  const dt = ringsLast ? Math.min(0.05, Math.max(0.001, (now - ringsLast) / 1000)) : 1 / 60;
+  const dt = ringsLast
+    ? Math.min(0.05, Math.max(0.001, (now - ringsLast) / 1000))
+    : 1 / 60;
   ringsLast = now;
   let moving = false;
   for (const r of rings.values()) {
     const v = r.spring.step(dt);
-    r.circle.style.strokeDashoffset = String(CIRC * (1 - Math.max(0, Math.min(100, v)) / 100));
+    r.circle.style.strokeDashoffset = String(
+      CIRC * (1 - Math.max(0, Math.min(100, v)) / 100),
+    );
     r.label.textContent = String(Math.round(Math.max(0, v)));
     if (!r.spring.settled) moving = true;
   }
@@ -241,7 +273,8 @@ function applyStats(s: Stats) {
     requestAnimationFrame(animateRings);
   }
   $("#host").textContent = s.host;
-  $("#ro-mem").textContent = `${s.ram_used_gb.toFixed(1)} / ${s.ram_total_gb.toFixed(1)} GB`;
+  $("#ro-mem").textContent =
+    `${s.ram_used_gb.toFixed(1)} / ${s.ram_total_gb.toFixed(1)} GB`;
   $("#ro-disk").textContent = `${Math.round(s.disk_free_gb)} GB`;
   $("#ro-net").textContent = `↓ ${fmtRate(s.down_kbs)}  ↑ ${fmtRate(s.up_kbs)}`;
   $("#ro-load").textContent = `${s.load.toFixed(2)} · ${s.cores} cores`;
@@ -252,10 +285,14 @@ function applyStats(s: Stats) {
       : `${Math.floor(h)}h ${Math.round((h % 1) * 60)}m`;
   const bat = $("#battery");
   if (s.battery) {
-    const status = s.battery.status === "Not charging" ? "Plugged in" : s.battery.status;
+    const status =
+      s.battery.status === "Not charging" ? "Plugged in" : s.battery.status;
     $("#bat-text").textContent = `${s.battery.percent}% · ${status}`;
     $("#bat-fill").style.transform = `scaleX(${s.battery.percent / 100})`;
-    bat.classList.toggle("low", s.battery.percent <= 20 && s.battery.status !== "Charging");
+    bat.classList.toggle(
+      "low",
+      s.battery.percent <= 20 && s.battery.status !== "Charging",
+    );
   } else {
     $("#bat-text").textContent = "AC power";
     $("#bat-fill").style.transform = "scaleX(1)";
@@ -280,8 +317,14 @@ async function pollStats() {
 // ------------------------------------------------------------------ sliders (direct manipulation)
 
 /** Progressive resistance past a boundary: the further you drag, the less the knob follows. */
-function rubberband(overshoot: number, dimension: number, constant = 0.55): number {
-  return (overshoot * dimension * constant) / (dimension + constant * overshoot);
+function rubberband(
+  overshoot: number,
+  dimension: number,
+  constant = 0.55,
+): number {
+  return (
+    (overshoot * dimension * constant) / (dimension + constant * overshoot)
+  );
 }
 
 class Slider {
@@ -463,14 +506,17 @@ class Slider {
 
   /** Backend readback; ignored while the user is dragging so the knob never fights the finger. */
   show(v: number, label?: string) {
-    if (!this.dragging && !this.inflight && this.queued === null) this.render(v, label);
+    if (!this.dragging && !this.inflight && this.queued === null)
+      this.render(v, label);
   }
 
   /** Live values are coalesced to ~70 ms so a drag stays responsive without flooding the backend. */
   private send(v: number, immediate = false) {
     this.queued = v;
     if (this.inflight) return;
-    const wait = immediate ? 0 : Math.max(0, 70 - (performance.now() - this.lastSent));
+    const wait = immediate
+      ? 0
+      : Math.max(0, 70 - (performance.now() - this.lastSent));
     if (wait === 0) {
       void this.flush();
     } else {
@@ -498,7 +544,11 @@ class Slider {
 
 const sliders = {
   volume: new Slider($('.slider[data-kind="volume"]'), "set_volume", 0),
-  brightness: new Slider($('.slider[data-kind="brightness"]'), "set_brightness", 1),
+  brightness: new Slider(
+    $('.slider[data-kind="brightness"]'),
+    "set_brightness",
+    1,
+  ),
 };
 
 // ------------------------------------------------------------------ activity feed
@@ -535,7 +585,11 @@ const TOOL_LABELS: Record<string, string> = {
 };
 
 const now = () =>
-  new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  new Date().toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 
 function argHint(name: string, a: Record<string, unknown>): string {
   const v =
@@ -557,7 +611,9 @@ function argHint(name: string, a: Record<string, unknown>): string {
             ? "mute"
             : "unmute"
           : "");
-  return name === "type_text" ? `${String(a.text ?? "").length} characters` : String(v ?? "");
+  return name === "type_text"
+    ? `${String(a.text ?? "").length} characters`
+    : String(v ?? "");
 }
 
 function addFeed(
@@ -568,7 +624,8 @@ function addFeed(
   id?: string,
 ) {
   // Only follow the bottom if the user is already there — never steal their scroll position.
-  const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
+  const nearBottom =
+    feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
   const li = document.createElement("li");
   li.dataset.kind = kind;
   li.dataset.state = state;
@@ -579,9 +636,13 @@ function addFeed(
   li.querySelector(".detail")!.textContent = detail;
   li.querySelector("time")!.textContent = now();
   feed.append(li);
-  while (feed.children.length > (nearBottom ? 120 : 240)) feed.firstElementChild?.remove();
+  while (feed.children.length > (nearBottom ? 120 : 240))
+    feed.firstElementChild?.remove();
   if (nearBottom)
-    feed.scrollTo({ top: feed.scrollHeight, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    feed.scrollTo({
+      top: feed.scrollHeight,
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+    });
   return li;
 }
 
@@ -598,7 +659,8 @@ function startReply() {
 }
 
 function appendReply(text: string) {
-  const nearBottom = replyEl.scrollHeight - replyEl.scrollTop - replyEl.clientHeight < 40;
+  const nearBottom =
+    replyEl.scrollHeight - replyEl.scrollTop - replyEl.clientHeight < 40;
   const span = document.createElement("span");
   span.className = "word";
   span.textContent = text;
@@ -639,11 +701,20 @@ backend.listen<AgentEvent>("agent", (e) => {
       replyEl.textContent = "";
       break;
     case "tool_start":
-      addFeed("tool", TOOL_LABELS[e.name] ?? e.name, argHint(e.name, e.args), "run", e.id);
+      addFeed(
+        "tool",
+        TOOL_LABELS[e.name] ?? e.name,
+        argHint(e.name, e.args),
+        "run",
+        e.id,
+      );
       break;
     case "tool_end": {
-      const li = feed.querySelector<HTMLElement>(`li[data-id="${CSS.escape(e.id)}"]`);
-      const state = e.summary === "Declined" ? "declined" : e.ok ? "ok" : "fail";
+      const li = feed.querySelector<HTMLElement>(
+        `li[data-id="${CSS.escape(e.id)}"]`,
+      );
+      const state =
+        e.summary === "Declined" ? "declined" : e.ok ? "ok" : "fail";
       if (li) {
         li.dataset.state = state;
         const d = li.querySelector(".detail")!;
@@ -653,7 +724,8 @@ backend.listen<AgentEvent>("agent", (e) => {
     }
     case "done":
       ui.busy = ui.streaming = false;
-      if (e.provider) ui.provider = e.provider === "local" ? ui.provider : e.provider;
+      if (e.provider)
+        ui.provider = e.provider === "local" ? ui.provider : e.provider;
       finishReply(e.text);
       if (e.text) addFeed("reply", e.text, "", "ok");
       break;
@@ -674,21 +746,24 @@ backend.listen<string>("notice", (msg) => toast(msg));
 
 // ------------------------------------------------------------------ voice
 
-backend.listen<{ state: string; text?: string; note?: string; error?: string }>("voice", (v) => {
-  ui.listening = v.state === "listening";
-  ui.transcribing = v.state === "transcribing";
-  if (v.state === "listening") {
-    setHeard("");
-    reactor.setLevel(0);
-  }
-  if (v.state === "heard" && v.text) {
-    setHeard(v.text);
-    addFeed("user", v.text, "", "ok");
-  }
-  if (v.note) toast(v.note);
-  if (v.error) toast(v.error, true);
-  refreshState();
-});
+backend.listen<{ state: string; text?: string; note?: string; error?: string }>(
+  "voice",
+  (v) => {
+    ui.listening = v.state === "listening";
+    ui.transcribing = v.state === "transcribing";
+    if (v.state === "listening") {
+      setHeard("");
+      reactor.setLevel(0);
+    }
+    if (v.state === "heard" && v.text) {
+      setHeard(v.text);
+      addFeed("user", v.text, "", "ok");
+    }
+    if (v.note) toast(v.note);
+    if (v.error) toast(v.error, true);
+    refreshState();
+  },
+);
 
 backend.listen<number>("voice_level", (lvl) => {
   reactor.setLevel(lvl);
@@ -731,7 +806,8 @@ $<HTMLFormElement>("#ask-form").addEventListener("submit", async (ev) => {
 input.addEventListener("keydown", (e) => {
   if (e.key === "ArrowUp" && history.length) {
     e.preventDefault();
-    historyIdx = historyIdx < 0 ? history.length - 1 : Math.max(0, historyIdx - 1);
+    historyIdx =
+      historyIdx < 0 ? history.length - 1 : Math.max(0, historyIdx - 1);
     input.value = history[historyIdx] ?? "";
     syncSend();
   } else if (e.key === "ArrowDown" && historyIdx >= 0) {
@@ -748,11 +824,19 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (!onboard.hidden) return;
-  if (e.key === "Escape" && !ui.confirming && (ui.busy || ui.speaking || ui.listening)) {
+  if (
+    e.key === "Escape" &&
+    !ui.confirming &&
+    (ui.busy || ui.speaking || ui.listening)
+  ) {
     e.preventDefault();
     if (ui.listening) void backend.invoke("voice_stop");
     else void backend.invoke("cancel");
-  } else if (e.key === "/" && document.activeElement !== input && !ui.confirming) {
+  } else if (
+    e.key === "/" &&
+    document.activeElement !== input &&
+    !ui.confirming
+  ) {
     e.preventDefault();
     input.focus();
   }
@@ -766,7 +850,9 @@ const adminBtn = $<HTMLButtonElement>("#btn-admin");
 const wakeChip = $("#wake-chip");
 
 async function savePrefs(
-  patch: Partial<Pick<Prefs, "name" | "voice" | "wake_word" | "spoken" | "onboarded">>,
+  patch: Partial<
+    Pick<Prefs, "name" | "voice" | "wake_word" | "spoken" | "onboarded">
+  >,
 ) {
   try {
     applyPrefs(await backend.invoke<Prefs>("save_prefs", { patch }));
@@ -787,11 +873,16 @@ class Segmented {
     group.addEventListener("keydown", (e) => {
       if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
       const buttons = [...group.querySelectorAll<HTMLButtonElement>("button")];
-      const i = buttons.findIndex((b) => b.getAttribute("aria-checked") === "true");
+      const i = buttons.findIndex(
+        (b) => b.getAttribute("aria-checked") === "true",
+      );
       if (i < 0) return;
       e.preventDefault();
       const next =
-        buttons[(i + (e.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length]!;
+        buttons[
+          (i + (e.key === "ArrowRight" ? 1 : -1) + buttons.length) %
+            buttons.length
+        ]!;
       next.click();
       next.focus();
     });
@@ -799,7 +890,9 @@ class Segmented {
 
   /** Measure and move the thumb. No-ops while hidden (nothing to measure yet). */
   sync(animate: boolean) {
-    const sel = this.group.querySelector<HTMLButtonElement>('button[aria-checked="true"]');
+    const sel = this.group.querySelector<HTMLButtonElement>(
+      'button[aria-checked="true"]',
+    );
     if (!sel || sel.offsetWidth === 0) return;
     this.thumb.style.width = `${sel.offsetWidth}px`;
     const target = sel.offsetLeft;
@@ -842,12 +935,16 @@ const segmenteds = new Map<HTMLElement, Segmented>([
   [$("#ob-voice"), new Segmented($("#ob-voice"))],
   [$("#set-voice"), new Segmented($("#set-voice"))],
 ]);
-window.addEventListener("resize", () => segmenteds.forEach((s) => s.sync(false)));
+window.addEventListener("resize", () =>
+  segmenteds.forEach((s) => s.sync(false)),
+);
 
 function setSegmented(group: HTMLElement, voice: VoiceName) {
   group
     .querySelectorAll<HTMLButtonElement>("button")
-    .forEach((b) => b.setAttribute("aria-checked", String(b.dataset.voice === voice)));
+    .forEach((b) =>
+      b.setAttribute("aria-checked", String(b.dataset.voice === voice)),
+    );
   segmenteds.get(group)?.sync(true);
 }
 
@@ -872,7 +969,9 @@ function applyPrefs(p: Prefs) {
   $<HTMLInputElement>("#set-wake").checked = p.wake_word;
   $<HTMLInputElement>("#set-wake").disabled = !p.wake_ready;
   $<HTMLInputElement>("#set-spoken").checked = p.spoken;
-  $("#set-admin-text").textContent = p.admin ? "Admin access unlocked" : "Admin access locked";
+  $("#set-admin-text").textContent = p.admin
+    ? "Admin access unlocked"
+    : "Admin access locked";
   $("#set-admin-btn").textContent = p.admin ? "Lock" : "Unlock";
   $(".set-admin").classList.toggle("on", p.admin);
   refreshState();
@@ -883,7 +982,8 @@ voiceBtn.addEventListener("click", () => void savePrefs({ spoken: !spoken }));
 
 // wake chip dims while Darling is busy with voice (it isn't listening for the wake word then)
 function refreshWakeChip() {
-  wakeChip.dataset.state = ui.listening || ui.transcribing || ui.speaking ? "paused" : "on";
+  wakeChip.dataset.state =
+    ui.listening || ui.transcribing || ui.speaking ? "paused" : "on";
 }
 
 // ------------------------------------------------------------------ onboarding / admin unlock
@@ -944,7 +1044,9 @@ function closeOnboarding() {
 }
 
 $("#ob-voice").addEventListener("click", (e) => {
-  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-voice]");
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>(
+    "button[data-voice]",
+  );
   if (!b) return;
   obVoice = b.dataset.voice as VoiceName;
   setSegmented($("#ob-voice"), obVoice);
@@ -953,7 +1055,11 @@ $("#ob-voice").addEventListener("click", (e) => {
 
 async function finishWelcome() {
   if (obMode === "welcome")
-    await savePrefs({ name: obName.value.trim(), voice: obVoice, onboarded: true });
+    await savePrefs({
+      name: obName.value.trim(),
+      voice: obVoice,
+      onboarded: true,
+    });
 }
 
 obForm.addEventListener("submit", async (e) => {
@@ -1012,7 +1118,13 @@ function toggleSettings(open = settings.hidden) {
     segmenteds.get($("#set-voice"))?.sync(false);
     // Materializes from the gear that summoned it — and exits back the same way.
     place(settings, { opacity: 0, y: -6, scale: 0.94 });
-    springTo(settings, { opacity: 1, y: 0, scale: 1, response: 0.34, damping: 0.9 });
+    springTo(settings, {
+      opacity: 1,
+      y: 0,
+      scale: 1,
+      response: 0.34,
+      damping: 0.9,
+    });
   } else {
     if (settings.hidden) return;
     springTo(settings, {
@@ -1043,11 +1155,15 @@ $<HTMLInputElement>("#set-name").addEventListener(
   (e) => void savePrefs({ name: (e.target as HTMLInputElement).value.trim() }),
 );
 $("#set-voice").addEventListener("click", (e) => {
-  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-voice]");
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>(
+    "button[data-voice]",
+  );
   if (!b) return;
   const voice = b.dataset.voice as VoiceName;
   setSegmented($("#set-voice"), voice);
-  void savePrefs({ voice }).then(() => backend.invoke("preview_voice", { voice }));
+  void savePrefs({ voice }).then(() =>
+    backend.invoke("preview_voice", { voice }),
+  );
 });
 $<HTMLInputElement>("#set-wake").addEventListener(
   "change",
@@ -1097,7 +1213,14 @@ function presentConfirm(req: ConfirmReq, keepScrim: boolean) {
     springTo(scrim, { opacity: 1, response: 0.3 });
   }
   place(sheet, { opacity: 0, y: 36, scale: 0.97 }, true);
-  springTo(sheet, { opacity: 1, y: 0, scale: 1, centered: true, response: 0.38, damping: 0.92 });
+  springTo(sheet, {
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    centered: true,
+    response: 0.38,
+    damping: 0.92,
+  });
   const bar = $("#confirm-timer");
   bar.style.transition = "none";
   bar.style.transform = "scaleX(1)";
@@ -1116,7 +1239,8 @@ function dismissConfirm(
   const req = activeConfirm;
   if (!req || closingConfirms.has(req.id)) return;
   closingConfirms.add(req.id);
-  if (approved !== null) void backend.invoke("confirm_reply", { id: req.id, approved });
+  if (approved !== null)
+    void backend.invoke("confirm_reply", { id: req.id, approved });
   springTo(sheet, {
     opacity: 0,
     y: (opts.fromY ?? 0) + 72,
@@ -1159,7 +1283,8 @@ backend.listen<ConfirmReq>("confirm", (req) => {
 backend.listen<number>("confirm_closed", (id) => {
   const i = confirmQueue.findIndex((c) => c.id === id);
   if (i >= 0) confirmQueue.splice(i, 1);
-  if (activeConfirm?.id === id && !closingConfirms.has(id)) dismissConfirm(null);
+  if (activeConfirm?.id === id && !closingConfirms.has(id))
+    dismissConfirm(null);
 });
 $("#confirm-ok").addEventListener("click", () => answer(true));
 $("#confirm-deny").addEventListener("click", () => answer(false));
@@ -1184,7 +1309,12 @@ let sheetDrag: {
 } | null = null;
 
 sheetHead.addEventListener("pointerdown", (e) => {
-  if (!activeConfirm || closingConfirms.has(activeConfirm.id) || prefersReducedMotion()) return;
+  if (
+    !activeConfirm ||
+    closingConfirms.has(activeConfirm.id) ||
+    prefersReducedMotion()
+  )
+    return;
   if (e.pointerType === "mouse" && e.button !== 0) return;
   try {
     sheetHead.setPointerCapture(e.pointerId);
@@ -1210,7 +1340,9 @@ sheetHead.addEventListener("pointermove", (e) => {
   if (Math.abs(dy) < 8) return;
   sheetDrag.offset = dy >= 0 ? dy : -rubberband(-dy, sheet.offsetHeight || 320);
   sheet.style.transform = `translateX(-50%) translateY(${sheetDrag.offset}px) scale(1)`;
-  sheet.style.opacity = String(Math.max(0.6, 1 - Math.max(0, sheetDrag.offset) / 400));
+  sheet.style.opacity = String(
+    Math.max(0.6, 1 - Math.max(0, sheetDrag.offset) / 400),
+  );
 });
 const endSheetDrag = (e: PointerEvent) => {
   if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
@@ -1248,25 +1380,31 @@ sheetHead.addEventListener("pointercancel", endSheetDrag);
 // ------------------------------------------------------------------ timers
 
 let timerSeq = 0;
-const timers = new Map<string, { label: string; end: number; el: HTMLLIElement }>();
-backend.listen<{ label: string; seconds: number; state: "set" | "fired" }>("timer", (t) => {
-  const box = $("#timers");
-  const list = $("#timer-list");
-  if (t.state === "set") {
-    const el = document.createElement("li");
-    el.innerHTML = '<span></span><span class="mono"></span>';
-    el.firstElementChild!.textContent = t.label;
-    list.append(el);
-    timers.set(`timer-${++timerSeq}`, {
-      label: t.label,
-      end: Date.now() + t.seconds * 1000,
-      el,
-    });
-    box.hidden = false;
-  } else {
-    toast(`Timer: ${t.label}`);
-  }
-});
+const timers = new Map<
+  string,
+  { label: string; end: number; el: HTMLLIElement }
+>();
+backend.listen<{ label: string; seconds: number; state: "set" | "fired" }>(
+  "timer",
+  (t) => {
+    const box = $("#timers");
+    const list = $("#timer-list");
+    if (t.state === "set") {
+      const el = document.createElement("li");
+      el.innerHTML = '<span></span><span class="mono"></span>';
+      el.firstElementChild!.textContent = t.label;
+      list.append(el);
+      timers.set(`timer-${++timerSeq}`, {
+        label: t.label,
+        end: Date.now() + t.seconds * 1000,
+        el,
+      });
+      box.hidden = false;
+    } else {
+      toast(`Timer: ${t.label}`);
+    }
+  },
+);
 setInterval(() => {
   for (const [k, t] of timers) {
     const left = Math.max(0, Math.round((t.end - Date.now()) / 1000));
@@ -1290,7 +1428,10 @@ setInterval(() => {
 // ------------------------------------------------------------------ window controls
 
 $("#btn-min").addEventListener("click", () => void backend.window("minimize"));
-$("#btn-max").addEventListener("click", () => void backend.window("toggleMaximize"));
+$("#btn-max").addEventListener(
+  "click",
+  () => void backend.window("toggleMaximize"),
+);
 $("#btn-close").addEventListener("click", () => void backend.window("close"));
 
 // ------------------------------------------------------------------ boot
@@ -1300,7 +1441,10 @@ $("#btn-close").addEventListener("click", () => void backend.window("close"));
     const p = await backend.invoke<Prefs>("get_prefs");
     applyPrefs(p);
     if (ui.offline)
-      finishReply("No AI provider key found. Add GROQ_API_KEY to .env, then restart.", true);
+      finishReply(
+        "No AI provider key found. Add GROQ_API_KEY to .env, then restart.",
+        true,
+      );
     // First run: full welcome. Every later launch: ask for the sudo password (it is never stored).
     if (!p.onboarded) openOnboarding("welcome");
     else if (!p.admin) openOnboarding("unlock");

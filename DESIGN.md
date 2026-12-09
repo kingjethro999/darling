@@ -14,17 +14,17 @@ cyan is reserved for state and action, not decoration.
 
 ## Color tokens
 
-| Token | Value | Role |
-| --- | --- | --- |
-| `--bg` | `#04070a` | App ground |
-| `--surface` | `rgba(12,20,26,.72)` | Panels over the precision grid |
-| `--surface-solid` | `#0b1318` | Composer, mic base |
-| `--raised` | `rgba(16,27,34,.97)` | Sheets/popovers over other surfaces |
-| `--line` / `--line-strong` | `rgba(130,220,255,.11/.26→)` | Hairlines, panel corners |
+| Token                              | Value                             | Role                                                   |
+| ---------------------------------- | --------------------------------- | ------------------------------------------------------ |
+| `--bg`                             | `#04070a`                         | App ground                                             |
+| `--surface`                        | `rgba(12,20,26,.72)`              | Panels over the precision grid                         |
+| `--surface-solid`                  | `#0b1318`                         | Composer, mic base                                     |
+| `--raised`                         | `rgba(16,27,34,.97)`              | Sheets/popovers over other surfaces                    |
+| `--line` / `--line-strong`         | `rgba(130,220,255,.11/.26→)`      | Hairlines, panel corners                               |
 | `--text` / `--text-2` / `--text-3` | `#e4f3f9` / `#93aab6` / `#7d95a3` | Primary / secondary / tertiary (>=4.5:1 for body text) |
-| `--accent` | `#74e2ff` | Darling awake/acting; `--accent-ink #032029` on it |
-| `--amber` | `#ffb84d` | Authorization / hot / low states |
-| `--red` | `#ff5f66` | Failures, offline |
+| `--accent`                         | `#74e2ff`                         | Darling awake/acting; `--accent-ink #032029` on it     |
+| `--amber`                          | `#ffb84d`                         | Authorization / hot / low states                       |
+| `--red`                            | `#ff5f66`                         | Failures, offline                                      |
 
 Rules: one accent hue for state; amber only ever means "needs your decision"
 or "hot"; red only failure/offline. No gradient fills — light (glow) is the
@@ -38,12 +38,12 @@ optical sizing — the platform face ships the tracking tables; don't fight it.
 Mono (`JetBrains Mono` fallback chain) only for data: clock, readouts,
 numbers — always tabular.
 
-| Role | Size | Tracking | Notes |
-| --- | --- | --- | --- |
-| Reply | 21px / 1.42 | -0.012em | The voice of the assistant; selectable text |
-| Sheet title | 19px / 1.3 | -0.015em | 600-weight headings; onboarding h1 26px at -0.02em |
-| Body | 14px / 1.45 | 0 | Panels, feed |
-| Labels | 10.5-11px uppercase | +0.12em to +0.32em | Eyebrow labels only (never above a heading — see craft floor) |
+| Role        | Size                | Tracking           | Notes                                                         |
+| ----------- | ------------------- | ------------------ | ------------------------------------------------------------- |
+| Reply       | 21px / 1.42         | -0.012em           | The voice of the assistant; selectable text                   |
+| Sheet title | 19px / 1.3          | -0.015em           | 600-weight headings; onboarding h1 26px at -0.02em            |
+| Body        | 14px / 1.45         | 0                  | Panels, feed                                                  |
+| Labels      | 10.5-11px uppercase | +0.12em to +0.32em | Eyebrow labels only (never above a heading — see craft floor) |
 
 Headings carry their own weight; there are no kicker elements above them.
 
@@ -56,13 +56,13 @@ grabbed or reversed mid-flight. CSS `@keyframes` entrances are reserved for
 one-shot, non-interactive arrivals (panel load-in, feed items) — never for
 surfaces the user can summon or dismiss.
 
-| Surface | Damping | Response | Notes |
-| --- | --- | --- | --- |
-| Default UI | 1.0 | 0.35-0.42 | Critically damped, no overshoot |
-| Sheet/popover/toast | 0.9-0.92 | 0.3-0.38 | Authority without bounce |
-| Drag release / flick home | 0.82 | 0.32-0.35 | Bounce only when the gesture carried momentum |
-| Segmented thumb | 0.9 | 0.38 | Glides between segments |
-| Reactor params | 1.0 (level 0.7) | 0.12-0.9 | Canvas state |
+| Surface                   | Damping         | Response  | Notes                                         |
+| ------------------------- | --------------- | --------- | --------------------------------------------- |
+| Default UI                | 1.0             | 0.35-0.42 | Critically damped, no overshoot               |
+| Sheet/popover/toast       | 0.9-0.92        | 0.3-0.38  | Authority without bounce                      |
+| Drag release / flick home | 0.82            | 0.32-0.35 | Bounce only when the gesture carried momentum |
+| Segmented thumb           | 0.9             | 0.38      | Glides between segments                       |
+| Reactor params            | 1.0 (level 0.7) | 0.12-0.9  | Canvas state                                  |
 
 Reduced motion: springs become 160ms opacity cross-fades (no travel, no
 scale); the authorization countdown is exempt (it is information). Animating

@@ -17,7 +17,12 @@
         <div class="status" id="status" data-tauri-drag-region>
           <span class="status-dot"></span><span id="status-text">Starting</span>
         </div>
-        <div class="wake-chip" id="wake-chip" hidden title="Say “Hey Darling” anytime">
+        <div
+          class="wake-chip"
+          id="wake-chip"
+          hidden
+          title="Say “Hey Darling” anytime"
+        >
           <span></span>Hey Darling
         </div>
         <div class="clock" data-tauri-drag-region>
@@ -40,7 +45,12 @@
               <path class="lock-open" d="M9 12.5l2 2 4-4" />
             </svg>
           </button>
-          <button class="icon-btn" id="btn-settings" aria-label="Settings" title="Settings">
+          <button
+            class="icon-btn"
+            id="btn-settings"
+            aria-label="Settings"
+            title="Settings"
+          >
             <svg viewBox="0 0 24 24">
               <circle cx="12" cy="12" r="3" />
               <path
@@ -54,16 +64,24 @@
             <svg viewBox="0 0 16 16"><path d="M3 8h10" /></svg>
           </button>
           <button class="icon-btn" id="btn-max" aria-label="Maximize">
-            <svg viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" /></svg>
+            <svg viewBox="0 0 16 16">
+              <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" />
+            </svg>
           </button>
-          <button class="icon-btn danger" id="btn-close" aria-label="Hide to tray">
+          <button
+            class="icon-btn danger"
+            id="btn-close"
+            aria-label="Hide to tray"
+          >
             <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
           </button>
         </div>
       </header>
 
       <aside class="panel left" aria-label="System telemetry">
-        <h2 class="panel-title">Telemetry <span class="muted mono" id="host"></span></h2>
+        <h2 class="panel-title">
+          Telemetry <span class="muted mono" id="host"></span>
+        </h2>
         <div class="rings">
           <figure class="ring" data-key="cpu">
             <svg viewBox="0 0 80 80">
@@ -111,20 +129,23 @@
         </dl>
         <div class="battery" id="battery">
           <div class="row">
-            <span class="label">Power</span><span class="mono" id="bat-text">—</span>
+            <span class="label">Power</span
+            ><span class="mono" id="bat-text">—</span>
           </div>
           <div class="bar"><i id="bat-fill"></i></div>
         </div>
         <div class="controls">
           <label class="slider" data-kind="volume" aria-label="Volume">
             <div class="row">
-              <span class="label">Volume</span><span class="mono" data-out>—</span>
+              <span class="label">Volume</span
+              ><span class="mono" data-out>—</span>
             </div>
             <div class="track-ui"><i class="fill"></i><i class="knob"></i></div>
           </label>
           <label class="slider" data-kind="brightness" aria-label="Brightness">
             <div class="row">
-              <span class="label">Brightness</span><span class="mono" data-out>—</span>
+              <span class="label">Brightness</span
+              ><span class="mono" data-out>—</span>
             </div>
             <div class="track-ui"><i class="fill"></i><i class="knob"></i></div>
           </label>
@@ -155,41 +176,52 @@
 
       <footer class="command">
         <div class="composer">
-        <button
-          class="mic"
-          id="btn-mic"
-          aria-label="Talk (Ctrl+Alt+Space)"
-          aria-keyshortcuts="Control+Alt+Space"
-          title="Talk — Ctrl+Alt+Space"
-        >
-          <svg viewBox="0 0 24 24">
-            <rect x="9" y="3" width="6" height="11" rx="3" />
-            <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
-          </svg>
-        </button>
-        <form class="ask" id="ask-form" autocomplete="off">
-          <input
-            id="ask-input"
-            type="text"
-            enterkeyhint="send"
-            aria-label="Ask Darling"
-            placeholder="Message Darling, or say “Hey Darling”…"
-            spellcheck="false"
-          />
-          <button class="btn-send" id="btn-send" type="submit" aria-label="Send" disabled><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg></button>
-        </form>
-        <button
-          class="icon-btn voice-toggle"
-          id="btn-voice"
-          aria-pressed="true"
-          title="Spoken replies"
-        >
-          <svg viewBox="0 0 24 24">
-            <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
-            <path class="wave" d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" />
-          </svg>
-        </button>
-      </div>
+          <button
+            class="mic"
+            id="btn-mic"
+            aria-label="Talk (Ctrl+Alt+Space)"
+            aria-keyshortcuts="Control+Alt+Space"
+            title="Talk — Ctrl+Alt+Space"
+          >
+            <svg viewBox="0 0 24 24">
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
+            </svg>
+          </button>
+          <form class="ask" id="ask-form" autocomplete="off">
+            <input
+              id="ask-input"
+              type="text"
+              enterkeyhint="send"
+              aria-label="Ask Darling"
+              placeholder="Message Darling, or say “Hey Darling”…"
+              spellcheck="false"
+            />
+            <button
+              class="btn-send"
+              id="btn-send"
+              type="submit"
+              aria-label="Send"
+              disabled
+            >
+              <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+            </button>
+          </form>
+          <button
+            class="icon-btn voice-toggle"
+            id="btn-voice"
+            aria-pressed="true"
+            title="Spoken replies"
+          >
+            <svg viewBox="0 0 24 24">
+              <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
+              <path
+                class="wave"
+                d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"
+              />
+            </svg>
+          </button>
+        </div>
       </footer>
     </div>
 
@@ -211,7 +243,9 @@
       <div class="countdown"><i id="confirm-timer"></i></div>
       <div class="sheet-actions">
         <button class="btn" id="confirm-deny">Deny <kbd>Esc</kbd></button>
-        <button class="btn primary" id="confirm-ok">Authorize <kbd>Ctrl ⏎</kbd></button>
+        <button class="btn primary" id="confirm-ok">
+          Authorize <kbd>Ctrl ⏎</kbd>
+        </button>
       </div>
     </div>
 
@@ -219,7 +253,12 @@
 
     <!-- First run + every launch: who you are, how Darling sounds, admin access -->
     <div class="onboard-scrim" id="onboard" hidden>
-      <form class="onboard" id="onboard-form" autocomplete="off" aria-labelledby="ob-title">
+      <form
+        class="onboard"
+        id="onboard-form"
+        autocomplete="off"
+        aria-labelledby="ob-title"
+      >
         <img class="onboard-logo" src="logo.svg" alt="" aria-hidden="true" />
         <h1 id="ob-title">Hi, I'm Darling.</h1>
         <p class="ob-sub" id="ob-sub">
@@ -242,9 +281,13 @@
             <span class="label">My voice</span>
             <div class="segmented" id="ob-voice" role="radiogroup">
               <i class="seg-thumb" aria-hidden="true"></i>
-              <button type="button" role="radio" data-voice="female">Female</button>
+              <button type="button" role="radio" data-voice="female">
+                Female
+              </button>
               <button type="button" role="radio" data-voice="male">Male</button>
-              <button type="button" role="radio" data-voice="friendly">Friendly</button>
+              <button type="button" role="radio" data-voice="friendly">
+                Friendly
+              </button>
             </div>
             <span class="hint-text">Tap a voice to hear it.</span>
           </div>
@@ -261,25 +304,37 @@
             />
           </label>
           <ul class="assurances">
-            <li>Kept in memory only. Never saved to disk, never sent to the AI.</li>
             <li>
-              I never run anything on my own. Every admin command shows you exactly what will run
-              and waits for your approval.
+              Kept in memory only. Never saved to disk, never sent to the AI.
             </li>
-            <li>Forgotten when Darling quits. Lock it any time with the shield.</li>
+            <li>
+              I never run anything on my own. Every admin command shows you
+              exactly what will run and waits for your approval.
+            </li>
+            <li>
+              Forgotten when Darling quits. Lock it any time with the shield.
+            </li>
           </ul>
           <p class="ob-error" id="ob-error" role="alert"></p>
         </section>
 
         <div class="ob-actions">
-          <button type="button" class="btn ghost" id="ob-skip">Skip admin</button>
+          <button type="button" class="btn ghost" id="ob-skip">
+            Skip admin
+          </button>
           <button type="submit" class="btn accent" id="ob-go">Continue</button>
         </div>
       </form>
     </div>
 
     <!-- Settings popover -->
-    <div class="popover" id="settings" role="dialog" aria-label="Settings" hidden>
+    <div
+      class="popover"
+      id="settings"
+      role="dialog"
+      aria-label="Settings"
+      hidden
+    >
       <h2 class="panel-title">Settings</h2>
       <label class="field"
         ><span class="label">Name</span
@@ -291,20 +346,28 @@
           <i class="seg-thumb" aria-hidden="true"></i>
           <button type="button" role="radio" data-voice="female">Female</button>
           <button type="button" role="radio" data-voice="male">Male</button>
-          <button type="button" role="radio" data-voice="friendly">Friendly</button>
+          <button type="button" role="radio" data-voice="friendly">
+            Friendly
+          </button>
         </div>
       </div>
       <label class="switch"
-        ><span>“Hey Darling” wake word</span><input type="checkbox" id="set-wake" /><i></i
+        ><span>“Hey Darling” wake word</span
+        ><input type="checkbox" id="set-wake" /><i></i
       ></label>
       <label class="switch"
-        ><span>Spoken replies</span><input type="checkbox" id="set-spoken" /><i></i
+        ><span>Spoken replies</span
+        ><input type="checkbox" id="set-spoken" /><i></i
       ></label>
       <div class="set-admin">
         <span id="set-admin-text">Admin access locked</span
-        ><button type="button" class="text-btn" id="set-admin-btn">Unlock</button>
+        ><button type="button" class="text-btn" id="set-admin-btn">
+          Unlock
+        </button>
       </div>
-      <p class="hint-text">Ctrl+Alt+Space to talk · Ctrl+Alt+D to show or hide</p>
+      <p class="hint-text">
+        Ctrl+Alt+Space to talk · Ctrl+Alt+D to show or hide
+      </p>
     </div>
     <script type="module" src="./src/main.ts"></script>
   </body>

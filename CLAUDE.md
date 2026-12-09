@@ -6,18 +6,18 @@ with spoken replies and an authorization sheet for anything risky.
 
 ## Commands
 
-| Task | Command |
-| --- | --- |
-| Dev (HUD hot-reload) | `npm run dev` |
-| HUD only in browser | `npm run ui:dev` (port 1420, mock backend) |
-| Release build (.deb) | `npm run build` |
-| Tests + type-check | `npm test` |
-| Rust only | `cargo test --workspace` |
-| Format check | `cargo fmt --check` |
+| Task                      | Command                                                  |
+| ------------------------- | -------------------------------------------------------- |
+| Dev (HUD hot-reload)      | `npm run dev`                                            |
+| HUD only in browser       | `npm run ui:dev` (port 1420, mock backend)               |
+| Release build (.deb)      | `npm run build`                                          |
+| Tests + type-check        | `npm test`                                               |
+| Rust only                 | `cargo test --workspace`                                 |
+| Format check              | `cargo fmt --check`                                      |
 | Brain/tools smoke (no UI) | `cargo run -p jarvis-core --example smoke -- "question"` |
-| Version-sync check | `python3 scripts/version_bump.py --check` |
-| Bump-logic tests | `python3 scripts/test_version_bump.py` |
-| Activate hooks (once) | `./scripts/setup-hooks.sh` |
+| Version-sync check        | `python3 scripts/version_bump.py --check`                |
+| Bump-logic tests          | `python3 scripts/test_version_bump.py`                   |
+| Activate hooks (once)     | `./scripts/setup-hooks.sh`                               |
 
 ## Layout
 

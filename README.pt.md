@@ -24,16 +24,16 @@ Um assistente de desktop nativo para Linux, com interface HUD e controle real so
 
 ## Como ele evita erros
 
-| Camada               | O que faz                                                                                                                                                                                                                                                                 |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Ferramentas verificadas | Cada ação lê o estado do sistema de volta; por exemplo, o volume depois de definido ou se a janela realmente apareceu. O modelo não pode afirmar sucesso a menos que o resultado diga `ok: true`.                                                                              |
-| Folha de autorização | Comandos de administrador (sudo), fechar janelas, escrever arquivos, encerrar processos, comandos de shell que não são somente leitura, desligar rádios e ações de energia precisam da sua aprovação. A folha nega após 90 segundos sem resposta.                                   |
-| Bloqueios absolutos  | Comandos como `rm -rf /`, `mkfs`, `dd` para discos, bombas de fork e `curl \| sh` nunca são executados, nem com sudo, nem mesmo aprovados.                                                                                                                                   |
-| Senha do sudo        | Pedida quando o Darling inicia e verificada com `sudo -v`. Ela é mantida apenas em memória (zerada ao ser liberada) e passada ao `sudo` por um auxiliar askpass privado. Nunca é escrita em disco, nunca vai em uma linha de comando e nunca é enviada à IA. É esquecida quando o Darling sai ou quando você clica no escudo. |
-| Caminhos sensíveis   | Ler `.ssh`, `.env`, chaveiros ou perfis de navegador precisa de aprovação, porque o conteúdo iria para o provedor de IA.                                                                                                                                                      |
-| Caminho rápido local | Comandos inequívocos como "volume 30", "mute", "next song", "open firefox" ou "lock" rodam localmente em cerca de 100 ms, sem modelo envolvido.                                                                                                                            |
-| Fallback de provedor | Tenta o Groq primeiro, depois Gemini, NVIDIA e OpenRouter. Ele só troca de provedor antes que qualquer texto seja exibido.                                                                                                                                                    |
-| Log de auditoria     | Cada ação é registrada em `~/.local/share/darling/actions.log`.                                                                                                                                                                                                                    |
+| Camada                  | O que faz                                                                                                                                                                                                                                                                                                                     |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ferramentas verificadas | Cada ação lê o estado do sistema de volta; por exemplo, o volume depois de definido ou se a janela realmente apareceu. O modelo não pode afirmar sucesso a menos que o resultado diga `ok: true`.                                                                                                                             |
+| Folha de autorização    | Comandos de administrador (sudo), fechar janelas, escrever arquivos, encerrar processos, comandos de shell que não são somente leitura, desligar rádios e ações de energia precisam da sua aprovação. A folha nega após 90 segundos sem resposta.                                                                             |
+| Bloqueios absolutos     | Comandos como `rm -rf /`, `mkfs`, `dd` para discos, bombas de fork e `curl \| sh` nunca são executados, nem com sudo, nem mesmo aprovados.                                                                                                                                                                                    |
+| Senha do sudo           | Pedida quando o Darling inicia e verificada com `sudo -v`. Ela é mantida apenas em memória (zerada ao ser liberada) e passada ao `sudo` por um auxiliar askpass privado. Nunca é escrita em disco, nunca vai em uma linha de comando e nunca é enviada à IA. É esquecida quando o Darling sai ou quando você clica no escudo. |
+| Caminhos sensíveis      | Ler `.ssh`, `.env`, chaveiros ou perfis de navegador precisa de aprovação, porque o conteúdo iria para o provedor de IA.                                                                                                                                                                                                      |
+| Caminho rápido local    | Comandos inequívocos como "volume 30", "mute", "next song", "open firefox" ou "lock" rodam localmente em cerca de 100 ms, sem modelo envolvido.                                                                                                                                                                               |
+| Fallback de provedor    | Tenta o Groq primeiro, depois Gemini, NVIDIA e OpenRouter. Ele só troca de provedor antes que qualquer texto seja exibido.                                                                                                                                                                                                    |
+| Log de auditoria        | Cada ação é registrada em `~/.local/share/darling/actions.log`.                                                                                                                                                                                                                                                               |
 
 ## Configuração
 
@@ -45,12 +45,12 @@ sudo apt install libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev lib
 
 As chaves são lidas de `.env` nesta pasta, ou de `~/.config/darling/.env` em uma instalação empacotada:
 
-| Variável                                                 | Usada para                                                         |
-| -------------------------------------------------------- | ------------------------------------------------------------------ |
-| `GROQ_API_KEY`, `GROQ_MODEL`                             | Cérebro principal e transcrição de voz (necessário para voz)      |
-| `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `OPENROUTER_API_KEY` | Cérebros de fallback; OpenRouter também fornece a voz             |
-| `TAVILY_API_KEY`                                         | Busca na web                                                       |
-| `DARLING_TTS`                                            | `cloud` (padrão), `system` (spd-say) ou `off`                      |
+| Variável                                                 | Usada para                                                   |
+| -------------------------------------------------------- | ------------------------------------------------------------ |
+| `GROQ_API_KEY`, `GROQ_MODEL`                             | Cérebro principal e transcrição de voz (necessário para voz) |
+| `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `OPENROUTER_API_KEY` | Cérebros de fallback; OpenRouter também fornece a voz        |
+| `TAVILY_API_KEY`                                         | Busca na web                                                 |
+| `DARLING_TTS`                                            | `cloud` (padrão), `system` (spd-say) ou `off`                |
 
 Seu nome, voz e alternâncias são salvos em `~/.config/darling/prefs.json`. A senha nunca é salva lá nem em qualquer outro lugar.
 
@@ -70,16 +70,16 @@ cargo run -p jarvis-core --example smoke -- "what's my battery?"   # cérebro + 
 
 ## Teclas
 
-| Tecla            | Ação                                              |
-| ---------------- | ------------------------------------------------- |
-| "Hey Darling"    | Falar, com as mãos livres                         |
-| Ctrl+Alt+Espaço  | Falar (pressione de novo para parar antes)        |
-| Ctrl+Alt+D       | Mostrar ou ocultar o Darling                      |
-| Enter / enviar   | Enviar a mensagem digitada                        |
-| `/`              | Focar a barra de comandos                         |
-| Esc              | Parar de falar ou cancelar a solicitação atual     |
-| ↑ / ↓            | Comandos anteriores                               |
-| Ctrl+Enter / Esc | Aprovar / negar uma autorização                   |
+| Tecla            | Ação                                           |
+| ---------------- | ---------------------------------------------- |
+| "Hey Darling"    | Falar, com as mãos livres                      |
+| Ctrl+Alt+Espaço  | Falar (pressione de novo para parar antes)     |
+| Ctrl+Alt+D       | Mostrar ou ocultar o Darling                   |
+| Enter / enviar   | Enviar a mensagem digitada                     |
+| `/`              | Focar a barra de comandos                      |
+| Esc              | Parar de falar ou cancelar a solicitação atual |
+| ↑ / ↓            | Comandos anteriores                            |
+| Ctrl+Enter / Esc | Aprovar / negar uma autorização                |
 
 Fechar a janela a esconde na bandeja. Saia pelo menu da bandeja.
 

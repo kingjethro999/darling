@@ -27,7 +27,8 @@ const tauri: Backend = {
 /** Browser-only stand-in so the HUD can be previewed with `npm run ui:dev`. Never used in the app. */
 function preview(): Backend {
   const handlers = new Map<string, Handler<unknown>[]>();
-  const emit = (event: string, payload: unknown) => handlers.get(event)?.forEach((h) => h(payload));
+  const emit = (event: string, payload: unknown) =>
+    handlers.get(event)?.forEach((h) => h(payload));
   let turn = 0;
   const prefs = {
     name: "",
@@ -110,17 +111,29 @@ function preview(): Backend {
             /(?<= )/,
           );
         words.forEach((w, i) =>
-          setTimeout(() => emit("agent", { kind: "token", turn: t, text: w }), 600 + i * 45),
+          setTimeout(
+            () => emit("agent", { kind: "token", turn: t, text: w }),
+            600 + i * 45,
+          ),
         );
         setTimeout(
-          () => emit("agent", { kind: "done", turn: t, text: words.join(""), provider: "groq" }),
+          () =>
+            emit("agent", {
+              kind: "done",
+              turn: t,
+              text: words.join(""),
+              provider: "groq",
+            }),
           700 + words.length * 45,
         );
       }
       return undefined as T;
     },
     listen(event, fn) {
-      handlers.set(event, [...(handlers.get(event) ?? []), fn as Handler<unknown>]);
+      handlers.set(event, [
+        ...(handlers.get(event) ?? []),
+        fn as Handler<unknown>,
+      ]);
     },
     async window() {},
   };

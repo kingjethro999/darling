@@ -1,6 +1,7 @@
 import { Spring } from "./spring";
 
-export type ReactorState = "idle" | "listening" | "thinking" | "speaking" | "alert" | "offline";
+export type ReactorState =
+  "idle" | "listening" | "thinking" | "speaking" | "alert" | "offline";
 
 const ACCENT: [number, number, number] = [116, 226, 255];
 const AMBER: [number, number, number] = [255, 184, 77];
@@ -39,9 +40,13 @@ export class Reactor {
   private angle = 0;
   private last = performance.now();
   private t = 0;
-  private readonly reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  private readonly reduced = matchMedia("(prefers-reduced-motion: reduce)")
+    .matches;
   private size = 0;
-  private readonly noise = Array.from({ length: 72 }, (_, i) => 0.55 + 0.45 * Math.sin(i * 2.399));
+  private readonly noise = Array.from(
+    { length: 72 },
+    (_, i) => 0.55 + 0.45 * Math.sin(i * 2.399),
+  );
 
   constructor(private canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext("2d");
@@ -101,7 +106,8 @@ export class Reactor {
     if (this.state === "speaking")
       this.level.target = this.reduced
         ? 0.4
-        : 0.35 + 0.3 * Math.abs(Math.sin(this.t * 7.3) * Math.sin(this.t * 3.1));
+        : 0.35 +
+          0.3 * Math.abs(Math.sin(this.t * 7.3) * Math.sin(this.t * 3.1));
     else if (this.state !== "listening") this.level.target = 0;
     const level = this.level.step(dt);
     const rgb = `${this.color.r.step(dt) | 0},${this.color.g.step(dt) | 0},${this.color.b.step(dt) | 0}`;
@@ -110,7 +116,13 @@ export class Reactor {
     requestAnimationFrame(this.frame);
   };
 
-  private draw(rgb: string, glow: number, bars: number, sweep: number, level: number) {
+  private draw(
+    rgb: string,
+    glow: number,
+    bars: number,
+    sweep: number,
+    level: number,
+  ) {
     const { ctx, size } = this;
     const c = size / 2;
     const R = size * 0.46;
@@ -188,7 +200,10 @@ export class Reactor {
       const a = (i / n) * Math.PI * 2 - Math.PI / 2;
       const wobble = this.reduced
         ? 0.65
-        : 0.5 + 0.5 * Math.sin(this.t * 5 + i * 0.7) * Math.sin(this.t * 2.3 + i * 1.3);
+        : 0.5 +
+          0.5 *
+            Math.sin(this.t * 5 + i * 0.7) *
+            Math.sin(this.t * 2.3 + i * 1.3);
       const amp = bars * (0.08 + level * 0.92 * (this.noise[i] ?? 1) * wobble);
       const len = R * 0.03 + R * 0.17 * amp;
       ctx.strokeStyle = col(0.25 + 0.6 * amp);

@@ -24,16 +24,16 @@ Un assistant de bureau natif pour Linux, avec une interface HUD et un vrai contr
 
 ## Comment il évite les erreurs
 
-| Couche              | Ce qu'elle fait                                                                                                                                                                                                                                                                 |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Outils vérifiés     | Chaque action relit l'état du système ; par exemple le volume après réglage ou si la fenêtre est réellement apparue. Le modèle ne peut prétendre au succès que si le résultat indique `ok: true`.                                                                                |
-| Feuille d'autorisation | Les commandes d'administration (sudo), la fermeture de fenêtres, l'écriture de fichiers, l'arrêt de processus, les commandes shell non-l lecture seule, l'extinction des radios et les actions d'alimentation nécessitent votre approbation. La feuille refuse après 90 secondes sans réponse. |
-| Blocages absolus    | Des commandes comme `rm -rf /`, `mkfs`, `dd` vers des disques, les bombes fork et `curl \| sh` ne sont jamais exécutées, même avec sudo, même si approuvées.                                                                                                                   |
-| Mot de passe sudo   | Demandé au démarrage de Darling et vérifié avec `sudo -v`. Il n'est conservé qu'en mémoire (mis à zéro à la libération) et transmis à `sudo` via un aide askpass privé. Il n'est jamais écrit sur disque, jamais placé sur une ligne de commande, et jamais envoyé à l'IA. Il est oublié quand Darling se ferme ou quand vous cliquez le bouclier. |
-| Chemins sensibles   | Lire `.ssh`, `.env`, les trousseaux ou les profils de navigateur nécessite une approbation, car le contenu serait envoyé au fournisseur d'IA.                                                                                                                                  |
-| Voie rapide locale  | Des commandes sans ambiguïté comme « volume 30 », « mute », « next song », « open firefox » ou « lock » s'exécutent en local en environ 100 ms, sans modèle.                                                                                                                     |
-| Bascule de fournisseur | Il essaie d'abord Groq, puis Gemini, NVIDIA et OpenRouter. Il ne change de fournisseur qu'avant l'affichage de tout texte.                                                                                                                                                         |
-| Journal d'audit     | Chaque action est enregistrée dans `~/.local/share/darling/actions.log`.                                                                                                                                                                                                               |
+| Couche                 | Ce qu'elle fait                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Outils vérifiés        | Chaque action relit l'état du système ; par exemple le volume après réglage ou si la fenêtre est réellement apparue. Le modèle ne peut prétendre au succès que si le résultat indique `ok: true`.                                                                                                                                                  |
+| Feuille d'autorisation | Les commandes d'administration (sudo), la fermeture de fenêtres, l'écriture de fichiers, l'arrêt de processus, les commandes shell non-l lecture seule, l'extinction des radios et les actions d'alimentation nécessitent votre approbation. La feuille refuse après 90 secondes sans réponse.                                                     |
+| Blocages absolus       | Des commandes comme `rm -rf /`, `mkfs`, `dd` vers des disques, les bombes fork et `curl \| sh` ne sont jamais exécutées, même avec sudo, même si approuvées.                                                                                                                                                                                       |
+| Mot de passe sudo      | Demandé au démarrage de Darling et vérifié avec `sudo -v`. Il n'est conservé qu'en mémoire (mis à zéro à la libération) et transmis à `sudo` via un aide askpass privé. Il n'est jamais écrit sur disque, jamais placé sur une ligne de commande, et jamais envoyé à l'IA. Il est oublié quand Darling se ferme ou quand vous cliquez le bouclier. |
+| Chemins sensibles      | Lire `.ssh`, `.env`, les trousseaux ou les profils de navigateur nécessite une approbation, car le contenu serait envoyé au fournisseur d'IA.                                                                                                                                                                                                      |
+| Voie rapide locale     | Des commandes sans ambiguïté comme « volume 30 », « mute », « next song », « open firefox » ou « lock » s'exécutent en local en environ 100 ms, sans modèle.                                                                                                                                                                                       |
+| Bascule de fournisseur | Il essaie d'abord Groq, puis Gemini, NVIDIA et OpenRouter. Il ne change de fournisseur qu'avant l'affichage de tout texte.                                                                                                                                                                                                                         |
+| Journal d'audit        | Chaque action est enregistrée dans `~/.local/share/darling/actions.log`.                                                                                                                                                                                                                                                                           |
 
 ## Installation
 
@@ -45,12 +45,12 @@ sudo apt install libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev lib
 
 Les clés sont lues depuis `.env` dans ce dossier, ou depuis `~/.config/darling/.env` pour une installation packagée :
 
-| Variable                                                 | Utilisée pour                                                      |
-| -------------------------------------------------------- | ------------------------------------------------------------------ |
-| `GROQ_API_KEY`, `GROQ_MODEL`                             | Cerveau principal et transcription vocale (requis pour la voix)   |
-| `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `OPENROUTER_API_KEY` | Cerveaux de secours ; OpenRouter fournit aussi la voix            |
-| `TAVILY_API_KEY`                                         | Recherche web                                                    |
-| `DARLING_TTS`                                            | `cloud` (par défaut), `system` (spd-say) ou `off`                |
+| Variable                                                 | Utilisée pour                                                   |
+| -------------------------------------------------------- | --------------------------------------------------------------- |
+| `GROQ_API_KEY`, `GROQ_MODEL`                             | Cerveau principal et transcription vocale (requis pour la voix) |
+| `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `OPENROUTER_API_KEY` | Cerveaux de secours ; OpenRouter fournit aussi la voix          |
+| `TAVILY_API_KEY`                                         | Recherche web                                                   |
+| `DARLING_TTS`                                            | `cloud` (par défaut), `system` (spd-say) ou `off`               |
 
 Votre nom, votre voix et vos bascules sont sauvegardés dans `~/.config/darling/prefs.json`. Le mot de passe n'y est jamais enregistré, ni ailleurs.
 
@@ -70,15 +70,15 @@ cargo run -p jarvis-core --example smoke -- "what's my battery?"   # cerveau + o
 
 ## Touches
 
-| Touche           | Action                                            |
-| ---------------- | ------------------------------------------------- |
-| « Hey Darling »  | Parler, mains libres                              |
-| Ctrl+Alt+Espace  | Parler (réappuyer pour arrêter plus tôt)          |
-| Ctrl+Alt+D       | Afficher ou masquer Darling                       |
-| Entrée / envoi   | Envoyer le message saisi                          |
-| `/`              | Concentrer la barre de commande                   |
-| Échap            | Arrêter la voix ou annuler la requête en cours    |
-| ↑ / ↓            | Commandes précédentes                             |
+| Touche              | Action                                         |
+| ------------------- | ---------------------------------------------- |
+| « Hey Darling »     | Parler, mains libres                           |
+| Ctrl+Alt+Espace     | Parler (réappuyer pour arrêter plus tôt)       |
+| Ctrl+Alt+D          | Afficher ou masquer Darling                    |
+| Entrée / envoi      | Envoyer le message saisi                       |
+| `/`                 | Concentrer la barre de commande                |
+| Échap               | Arrêter la voix ou annuler la requête en cours |
+| ↑ / ↓               | Commandes précédentes                          |
 | Ctrl+Entrée / Échap | Approuver / refuser une autorisation           |
 
 Fermer la fenêtre la masque dans la zone de notification. Quittez depuis le menu de la zone de notification.
