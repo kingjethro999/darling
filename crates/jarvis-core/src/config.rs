@@ -153,6 +153,8 @@ pub struct Config {
     /// `DARLING_WAKE_THRESHOLD` (0.3–0.99), which overrides the sensitivity setting.
     wake_threshold_override: Option<f32>,
     pub data_dir: PathBuf,
+    /// Which provider keys are set (masked; the values themselves are never kept here).
+    pub keys: Vec<crate::keys::KeyStatus>,
     pub prefs_path: PathBuf,
     prefs: RwLock<Prefs>,
 }
@@ -289,6 +291,7 @@ impl Config {
             wake_threshold_override: get("DARLING_WAKE_THRESHOLD")
                 .and_then(|v| v.parse::<f32>().ok())
                 .map(|t| t.clamp(0.3, 0.99)),
+            keys: crate::keys::status(&vars),
             data_dir,
             prefs_path,
             prefs: RwLock::new(prefs),

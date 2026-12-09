@@ -4,6 +4,7 @@ pub mod agent;
 pub mod apps;
 pub mod config;
 pub mod fastpath;
+pub mod keys;
 pub mod llm;
 pub mod safety;
 pub mod screen;
