@@ -49,10 +49,14 @@ type AgentEvent =
   | { kind: "error"; turn: number; message: string }
   | { kind: "cancelled" };
 type VoiceName = "female" | "male" | "friendly";
+type WakeSensitivity = "low" | "medium" | "high";
 interface Prefs {
   name: string;
   voice: VoiceName;
   wake_word: boolean;
+  wake_sensitivity: WakeSensitivity;
+  autopilot: boolean;
+  follow_up: boolean;
   spoken: boolean;
   onboarded: boolean;
   admin: boolean;
@@ -71,6 +75,8 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string) => {
 
 const ui = {
   listening: false,
+  /** Listening in the window after a reply (no wake word needed). */
+  followUp: false,
   transcribing: false,
   busy: false,
   streaming: false,
@@ -109,7 +115,7 @@ function refreshState() {
     pillState = "alert";
   } else if (ui.listening) {
     s = "listening";
-    label = "Listening";
+    label = ui.followUp ? "Your turn" : "Listening";
     pill = "Listening";
     pillState = "busy";
   } else if (ui.transcribing) {
@@ -745,24 +751,28 @@ backend.listen<string>("notice", (msg) => toast(msg));
 
 // ------------------------------------------------------------------ voice
 
-backend.listen<{ state: string; text?: string; note?: string; error?: string }>(
-  "voice",
-  (v) => {
-    ui.listening = v.state === "listening";
-    ui.transcribing = v.state === "transcribing";
-    if (v.state === "listening") {
-      setHeard("");
-      reactor.setLevel(0);
-    }
-    if (v.state === "heard" && v.text) {
-      setHeard(v.text);
-      addFeed("user", v.text, "", "ok");
-    }
-    if (v.note) toast(v.note);
-    if (v.error) toast(v.error, true);
-    refreshState();
-  },
-);
+backend.listen<{
+  state: string;
+  text?: string;
+  note?: string;
+  error?: string;
+  follow_up?: boolean;
+}>("voice", (v) => {
+  ui.listening = v.state === "listening";
+  ui.followUp = ui.listening && v.follow_up === true;
+  ui.transcribing = v.state === "transcribing";
+  if (v.state === "listening") {
+    setHeard("");
+    reactor.setLevel(0);
+  }
+  if (v.state === "heard" && v.text) {
+    setHeard(v.text);
+    addFeed("user", v.text, "", "ok");
+  }
+  if (v.note) toast(v.note);
+  if (v.error) toast(v.error, true);
+  refreshState();
+});
 
 backend.listen<number>("voice_level", (lvl) => {
   reactor.setLevel(lvl);
@@ -850,7 +860,17 @@ const wakeChip = $("#wake-chip");
 
 async function savePrefs(
   patch: Partial<
-    Pick<Prefs, "name" | "voice" | "wake_word" | "spoken" | "onboarded">
+    Pick<
+      Prefs,
+      | "name"
+      | "voice"
+      | "wake_word"
+      | "wake_sensitivity"
+      | "autopilot"
+      | "follow_up"
+      | "spoken"
+      | "onboarded"
+    >
   >,
 ) {
   try {
@@ -933,6 +953,7 @@ class Segmented {
 const segmenteds = new Map<HTMLElement, Segmented>([
   [$("#ob-voice"), new Segmented($("#ob-voice"))],
   [$("#set-voice"), new Segmented($("#set-voice"))],
+  [$("#set-wake-sens"), new Segmented($("#set-wake-sens"))],
 ]);
 window.addEventListener("resize", () =>
   segmenteds.forEach((s) => s.sync(false)),
@@ -968,6 +989,18 @@ function applyPrefs(p: Prefs) {
   $<HTMLInputElement>("#set-wake").checked = p.wake_word;
   $<HTMLInputElement>("#set-wake").disabled = !p.wake_ready;
   $<HTMLInputElement>("#set-spoken").checked = p.spoken;
+  $<HTMLInputElement>("#set-follow").checked = p.follow_up;
+  $<HTMLInputElement>("#set-autopilot").checked = p.autopilot;
+  const sens = $("#set-wake-sens");
+  sens
+    .querySelectorAll<HTMLButtonElement>("button")
+    .forEach((b) =>
+      b.setAttribute(
+        "aria-checked",
+        String(b.dataset.sens === p.wake_sensitivity),
+      ),
+    );
+  segmenteds.get(sens)?.sync(true);
   $("#set-admin-text").textContent = p.admin
     ? "Admin access unlocked"
     : "Admin access locked";
@@ -1115,6 +1148,7 @@ function toggleSettings(open = settings.hidden) {
     if (prefs) applyPrefs(prefs);
     settings.hidden = false;
     segmenteds.get($("#set-voice"))?.sync(false);
+    segmenteds.get($("#set-wake-sens"))?.sync(false);
     // Materializes from the gear that summoned it — and exits back the same way.
     place(settings, { opacity: 0, y: -6, scale: 0.94 });
     springTo(settings, {
@@ -1172,6 +1206,21 @@ $<HTMLInputElement>("#set-spoken").addEventListener(
   "change",
   (e) => void savePrefs({ spoken: (e.target as HTMLInputElement).checked }),
 );
+$<HTMLInputElement>("#set-follow").addEventListener(
+  "change",
+  (e) => void savePrefs({ follow_up: (e.target as HTMLInputElement).checked }),
+);
+$<HTMLInputElement>("#set-autopilot").addEventListener(
+  "change",
+  (e) => void savePrefs({ autopilot: (e.target as HTMLInputElement).checked }),
+);
+$("#set-wake-sens").addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>(
+    "button[data-sens]",
+  );
+  if (!b) return;
+  void savePrefs({ wake_sensitivity: b.dataset.sens as WakeSensitivity });
+});
 $("#set-admin-btn").addEventListener("click", () => {
   toggleSettings(false);
   adminBtn.click();

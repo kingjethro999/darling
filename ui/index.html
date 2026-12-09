@@ -355,9 +355,26 @@
         ><span>“Hey Darling” wake word</span
         ><input type="checkbox" id="set-wake" /><i></i
       ></label>
+      <div class="field">
+        <span class="label">Wake sensitivity</span>
+        <div class="segmented" id="set-wake-sens" role="radiogroup">
+          <i class="seg-thumb" aria-hidden="true"></i>
+          <button type="button" role="radio" data-sens="low">Low</button>
+          <button type="button" role="radio" data-sens="medium">Medium</button>
+          <button type="button" role="radio" data-sens="high">High</button>
+        </div>
+      </div>
       <label class="switch"
         ><span>Spoken replies</span
         ><input type="checkbox" id="set-spoken" /><i></i
+      ></label>
+      <label class="switch"
+        ><span>Keep listening after I reply</span
+        ><input type="checkbox" id="set-follow" /><i></i
+      ></label>
+      <label class="switch"
+        ><span>Autopilot when admin is unlocked</span
+        ><input type="checkbox" id="set-autopilot" /><i></i
       ></label>
       <div class="set-admin">
         <span id="set-admin-text">Admin access locked</span
