@@ -3,6 +3,7 @@
 use jarvis_core::{
     agent::{Agent, Event},
     config::{Config, Prefs, TtsMode, Voice, WakeSensitivity},
+    keys,
     llm::Llm,
     sudo::Sudo,
     sys,
@@ -444,6 +445,47 @@ fn lock_admin(app: AppHandle) -> PrefsView {
     let v = view(&st, &st.cfg.prefs());
     let _ = app.emit("prefs", &v);
     v
+}
+
+/// Provider keys: what each is for, where to get it, whether it is set (masked).
+#[tauri::command]
+fn keys_status(state: tauri::State<'_, AppState>) -> Vec<keys::KeyStatus> {
+    keys::status(&std::collections::HashMap::new())
+        .into_iter()
+        .map(|mut k| {
+            if let Some(loaded) = state.cfg.keys.iter().find(|s| s.spec.env == k.spec.env) {
+                k.set = loaded.set;
+                k.hint = loaded.hint.clone();
+            }
+            k
+        })
+        .collect()
+}
+
+/// Verifies a key with its provider (free endpoints only) and saves it to the user's key file.
+/// Returns whether the provider confirmed it. Takes effect after a restart.
+#[tauri::command]
+async fn save_key(
+    state: tauri::State<'_, AppState>,
+    env: String,
+    value: String,
+) -> Result<bool, String> {
+    let verified = keys::verify(state.llm.http(), &env, &value)
+        .await
+        .map_err(|e| e.to_string())?;
+    keys::save(&env, Some(&value)).map_err(|e| e.to_string())?;
+    Ok(verified)
+}
+
+#[tauri::command]
+fn remove_key(env: String) -> Result<(), String> {
+    keys::save(&env, None).map_err(|e| e.to_string())
+}
+
+/// Restarts Darling so newly saved keys load.
+#[tauri::command]
+fn restart_app(app: AppHandle) {
+    app.request_restart();
 }
 
 #[tauri::command]
@@ -961,6 +1003,10 @@ pub fn run() {
             unlock_admin,
             lock_admin,
             voice_start,
+            keys_status,
+            save_key,
+            remove_key,
+            restart_app,
             voice_stop
         ])
         .run(tauri::generate_context!())
