@@ -10,9 +10,7 @@ pub const CHUNK: usize = 1280;
 const MEL_CONTEXT: usize = CHUNK + 480; // 3 extra STFT hops of overlap → 8 mel frames per chunk
 const MEL_WINDOW: usize = 76; // mel frames per embedding
 const EMB_WINDOW: usize = 16; // embeddings per classification
-/// Default detection threshold. Measured on clean TTS clips: "Hey Darling" peaks at 0.89–0.95 across
-/// six voices, while the worst look-alike ("Hey Charlie, …") peaks at 0.69. 0.75 sits in that gap.
-pub const THRESHOLD: f32 = 0.75;
+// The runtime detection threshold is a user setting (`config::WakeSensitivity`).
 
 pub struct WakeWord {
     mel: Session,
@@ -160,6 +158,12 @@ impl WakeWord {
 mod tests {
     use super::*;
 
+    /// Measured on clean TTS clips: "Hey Darling" peaks at 0.89–0.95 across six voices, the worst
+    /// look-alike ("Hey Charlie, …") at 0.69. A real, noisy laptop mic scores lower, which is why
+    /// the runtime threshold is a setting; this guards the model's separation, not any one setting.
+    const POSITIVE_FLOOR: f32 = 0.85;
+    const NEGATIVE_CEILING: f32 = 0.70;
+
     fn assets() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets")
     }
@@ -202,10 +206,10 @@ mod tests {
             let s = max_score(&mut ww, &samples);
             println!("{name}: {s:.4}");
             if name.contains("positive") {
-                assert!(s > THRESHOLD, "{name} should trigger ({s})");
+                assert!(s > POSITIVE_FLOOR, "{name} should trigger ({s})");
                 checked.0 += 1;
             } else if name.contains("negative") {
-                assert!(s < THRESHOLD, "{name} should not trigger ({s})");
+                assert!(s < NEGATIVE_CEILING, "{name} should not trigger ({s})");
                 checked.1 += 1;
             }
         }

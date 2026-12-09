@@ -58,6 +58,27 @@ impl Voice {
     }
 }
 
+/// How eagerly "Hey Darling" triggers. Higher sensitivity catches quiet or noisy-mic speech
+/// at the cost of occasional false wakes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WakeSensitivity {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl WakeSensitivity {
+    pub fn threshold(self) -> f32 {
+        match self {
+            WakeSensitivity::Low => 0.75,
+            WakeSensitivity::Medium => 0.6,
+            WakeSensitivity::High => 0.45,
+        }
+    }
+}
+
 /// Preferences the user sets in the app. Never contains secrets.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -66,6 +87,7 @@ pub struct Prefs {
     pub name: String,
     pub voice: Voice,
     pub wake_word: bool,
+    pub wake_sensitivity: WakeSensitivity,
     pub spoken: bool,
     pub onboarded: bool,
 }
@@ -76,6 +98,7 @@ impl Default for Prefs {
             name: String::new(),
             voice: Voice::Female,
             wake_word: true,
+            wake_sensitivity: WakeSensitivity::Medium,
             spoken: true,
             onboarded: false,
         }
@@ -121,8 +144,8 @@ pub struct Config {
     /// Gemini native-audio model used as a fallback voice.
     pub gemini_tts_model: String,
     pub tavily_key: Option<String>,
-    /// Wake-word score needed to trigger (0.3–0.99).
-    pub wake_threshold: f32,
+    /// `DARLING_WAKE_THRESHOLD` (0.3–0.99), which overrides the sensitivity setting.
+    wake_threshold_override: Option<f32>,
     pub data_dir: PathBuf,
     pub prefs_path: PathBuf,
     prefs: RwLock<Prefs>,
@@ -255,14 +278,19 @@ impl Config {
             gemini_tts_model: get("DARLING_GEMINI_TTS_MODEL")
                 .unwrap_or_else(|| "gemini-2.5-flash-preview-tts".into()),
             tavily_key: get("TAVILY_API_KEY"),
-            wake_threshold: get("DARLING_WAKE_THRESHOLD")
+            wake_threshold_override: get("DARLING_WAKE_THRESHOLD")
                 .and_then(|v| v.parse::<f32>().ok())
-                .unwrap_or(crate::wakeword::THRESHOLD)
-                .clamp(0.3, 0.99),
+                .map(|t| t.clamp(0.3, 0.99)),
             data_dir,
             prefs_path,
             prefs: RwLock::new(prefs),
         }
+    }
+
+    /// Wake-word score needed to trigger: the env override, else the user's sensitivity.
+    pub fn wake_threshold(&self) -> f32 {
+        self.wake_threshold_override
+            .unwrap_or_else(|| self.prefs().wake_sensitivity.threshold())
     }
 
     pub fn prefs(&self) -> RwLockReadGuard<'_, Prefs> {

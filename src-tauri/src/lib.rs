@@ -588,7 +588,7 @@ fn spawn_wake_loop(app: AppHandle) {
                         break false;
                     }
                 };
-                if score > st.cfg.wake_threshold {
+                if score > st.cfg.wake_threshold() {
                     break true;
                 }
             };
