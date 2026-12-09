@@ -47,6 +47,65 @@ static SENSITIVE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
+/// Commands whose effect can't be undone: deleting, overwriting, uninstalling, rewriting history,
+/// recursive permission changes, account changes, power-off. With autopilot on, these are the
+/// only shell commands Darling still asks about.
+static IRREVERSIBLE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r"(?i)(^|[\s;&|(])(rm|rmdir|unlink|shred|truncate|srm|wipe)\s",
+        r"(?i)\bfind\b.*\s-(delete|exec\s+rm)\b",
+        r"(?i)\bdd\b.*\bof=",
+        r"(?i)\bgit\s+(reset\s+--hard|clean\s+-\S*f|push\s+(\S+\s+)*(-f|--force)|branch\s+-D|checkout\s+--\s|stash\s+(drop|clear))",
+        r"(?i)\b(apt|apt-get|aptitude)\s+(\S+\s+)*(remove|purge|autoremove)\b",
+        r"(?i)\b(snap\s+remove|flatpak\s+(uninstall|remove)|pip3?\s+uninstall|npm\s+(uninstall|rm)\s+(-g|--global)|cargo\s+uninstall|dpkg\s+(-r|-P|--remove|--purge))\b",
+        r"(?i)\bdocker\s+(rm|rmi|system\s+prune|volume\s+(rm|prune)|image\s+prune)\b",
+        r"(?i)\b(drop\s+(table|database|schema)|truncate\s+table)\b",
+        r"(?i)\b(chmod|chown|chgrp)\s+(-\S*R|--recursive)\b",
+        r"(?i)\b(userdel|groupdel|passwd|deluser|crontab\s+-r)\b",
+        r"(?i)\b(shutdown|reboot|poweroff|halt)\b|\bsystemctl\s+(poweroff|reboot|halt)\b",
+        r"(?i)\bmv\s+(\S+\s+)*-\S*f",
+    ]
+    .iter()
+    .map(|p| Regex::new(p).expect("valid regex"))
+    .collect()
+});
+
+pub fn is_irreversible_shell(command: &str) -> bool {
+    overwrites_file(command) || IRREVERSIBLE.iter().any(|r| r.is_match(command))
+}
+
+/// A `>` redirect that truncates a file: not `>>` (append), not a numbered or `&` stream
+/// redirect into another stream (`2>&1`, `>&2`), not `/dev/null`, and not inside quotes.
+fn overwrites_file(command: &str) -> bool {
+    let chars: Vec<char> = command.chars().collect();
+    let (mut single, mut double) = (false, false);
+    for (i, &c) in chars.iter().enumerate() {
+        match c {
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '>' if !single && !double => {
+                let prev = i.checked_sub(1).map(|j| chars[j]);
+                let next = chars.get(i + 1).copied();
+                if prev == Some('>') || next == Some('>') || next == Some('&') {
+                    continue; // `>>` append or `>&` stream duplication
+                }
+                let target: String = chars[i + 1..]
+                    .iter()
+                    .skip_while(|c| c.is_whitespace())
+                    .take_while(|c| !c.is_whitespace())
+                    .collect();
+                if target.is_empty() || target == "/dev/null" {
+                    continue;
+                }
+                // `2> errors.log` / `&> out.log` redirect a stream but still truncate the file.
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 pub fn is_blocked(command: &str) -> bool {
     BLOCKED.iter().any(|r| r.is_match(command))
 }
@@ -105,6 +164,53 @@ pub fn audit(data_dir: &std::path::Path, entry: serde_json::Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classifies_irreversible_commands() {
+        for c in [
+            "rm -rf ~/Desktop/app/node_modules",
+            "sudo rm /etc/thing.conf",
+            "cd x && rm -r build",
+            "find . -name '*.log' -delete",
+            "echo hi > notes.txt",
+            "make 2> errors.log",
+            "git reset --hard HEAD~1",
+            "git push --force origin main",
+            "sudo apt-get purge -y nginx",
+            "sudo apt remove vlc",
+            "pip uninstall requests",
+            "docker system prune -a",
+            "sudo chmod -R 777 ./site",
+            "sudo reboot",
+            "mv -f a b",
+            "dd if=a.iso of=b.img",
+        ] {
+            assert!(is_irreversible_shell(c), "should ask: {c}");
+        }
+    }
+
+    #[test]
+    fn reversible_commands_run_on_autopilot() {
+        for c in [
+            "sudo apt-get install -y ffmpeg",
+            "sudo apt update && sudo apt upgrade -y",
+            "npm run build",
+            "cargo build --release",
+            "echo hi >> notes.txt",
+            "make 2>> errors.log",
+            "cargo build 2>&1 | tail",
+            "echo \"a > b\"",
+            "ls > /dev/null",
+            "mkdir -p ~/projects/new",
+            "git commit -m 'x'",
+            "systemctl --user restart pipewire",
+            "cp a.txt b.txt",
+            "grep -rn TODO src",
+            "firefox &",
+        ] {
+            assert!(!is_irreversible_shell(c), "should not ask: {c}");
+        }
+    }
 
     #[test]
     fn blocks_catastrophic_commands() {
