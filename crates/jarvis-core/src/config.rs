@@ -117,6 +117,9 @@ pub struct Config {
     pub openrouter_key: Option<String>,
     pub tts_model: String,
     pub tts_mode: TtsMode,
+    pub gemini_key: Option<String>,
+    /// Gemini native-audio model used as a fallback voice.
+    pub gemini_tts_model: String,
     pub tavily_key: Option<String>,
     /// Wake-word score needed to trigger (0.3–0.99).
     pub wake_threshold: f32,
@@ -248,6 +251,9 @@ impl Config {
             openrouter_key,
             tts_model: get("DARLING_TTS_MODEL").unwrap_or_else(|| "fish-audio/s3-pro:free".into()),
             tts_mode,
+            gemini_key: get("GEMINI_API_KEY"),
+            gemini_tts_model: get("DARLING_GEMINI_TTS_MODEL")
+                .unwrap_or_else(|| "gemini-2.5-flash-preview-tts".into()),
             tavily_key: get("TAVILY_API_KEY"),
             wake_threshold: get("DARLING_WAKE_THRESHOLD")
                 .and_then(|v| v.parse::<f32>().ok())

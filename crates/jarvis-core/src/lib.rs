@@ -10,5 +10,6 @@ pub mod screen;
 pub mod sudo;
 pub mod sys;
 pub mod tools;
+pub mod tts;
 pub mod voice;
 pub mod wakeword;
