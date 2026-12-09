@@ -1512,14 +1512,179 @@ kbd {
     0 24px 60px rgba(0, 0, 0, 0.55);
   transform-origin: calc(100% - 24px) 0;
 }
-.set-admin {
+.set-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   font-size: 13.5px;
   padding-top: 14px;
   border-top: 1px solid var(--line);
 }
+.set-row + .set-row {
+  padding-top: 0;
+  border-top: 0;
+  margin-top: -4px;
+}
+.set-row-title {
+  display: block;
+}
+.set-row-sub {
+  display: block;
+  font-size: 12px;
+  color: var(--text-3);
+  margin-top: 1px;
+}
+.set-keys:not(.on) .set-row-sub {
+  color: var(--amber);
+}
 .set-admin.on #set-admin-text {
   color: var(--accent);
+}
+
+/* ------------------------------------------------------------- AI keys sheet */
+
+.onboard.keys {
+  width: min(560px, calc(100vw - 48px));
+  gap: 18px;
+}
+.keys-head {
+  display: grid;
+  gap: 8px;
+}
+.keys-head h1 {
+  margin-top: 0;
+}
+.keys-head .ob-sub {
+  margin-top: 0;
+  line-height: 1.5;
+}
+.key-list {
+  list-style: none;
+  display: grid;
+}
+.key-group {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  padding: 14px 0 6px;
+}
+.key-group:first-child {
+  padding-top: 0;
+}
+.key-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.key-group + .key-row {
+  border-top: 0;
+}
+.key-info {
+  min-width: 0;
+}
+.key-name {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+.key-status {
+  font: 500 11.5px var(--mono);
+  color: var(--text-3);
+}
+.key-status[data-on="true"] {
+  color: var(--accent);
+}
+.key-status[data-on="true"]::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 6px var(--accent);
+  vertical-align: 1px;
+}
+.key-purpose {
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.45;
+  margin-top: 2px;
+}
+.key-side {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.key-side .btn {
+  height: 32px;
+  padding: 0 14px;
+}
+.key-remove:hover {
+  color: var(--red);
+  background: rgba(255, 95, 102, 0.12);
+}
+.key-form {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  margin-top: 8px;
+}
+.key-form[hidden] {
+  display: none;
+}
+.key-form input {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid var(--line);
+  color: var(--text);
+  caret-color: var(--accent);
+  font: 400 13.5px var(--mono);
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+  transition:
+    border-color 140ms,
+    box-shadow 180ms;
+}
+.key-form input:focus {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 4px rgba(116, 226, 255, 0.07);
+}
+.key-form input::placeholder {
+  font-family: var(--sans);
+  color: var(--text-3);
+}
+.key-form .btn {
+  height: 38px;
+}
+.key-msg {
+  grid-column: 1 / -1;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.key-msg:empty {
+  display: none;
+}
+.key-msg[data-tone="error"] {
+  color: var(--amber);
+}
+.key-msg[data-tone="ok"] {
+  color: var(--accent);
+}
+.keys-note {
+  line-height: 1.5;
 }

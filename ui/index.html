@@ -327,6 +327,33 @@
       </form>
     </div>
 
+    <!-- AI keys: first run when no brain is connected, and from Settings -->
+    <div class="onboard-scrim" id="keys" hidden>
+      <section
+        class="onboard keys"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="keys-title"
+        aria-describedby="keys-sub"
+      >
+        <header class="keys-head">
+          <h1 id="keys-title">Connect your AI</h1>
+          <p class="ob-sub" id="keys-sub"></p>
+        </header>
+        <ul class="key-list" id="key-list"></ul>
+        <p class="hint-text keys-note">
+          Keys are saved on this computer only, readable by your user account,
+          and sent only to the provider they belong to.
+        </p>
+        <div class="ob-actions">
+          <button type="button" class="btn ghost" id="keys-later">Later</button>
+          <button type="button" class="btn accent" id="keys-restart" hidden>
+            Restart to apply
+          </button>
+        </div>
+      </section>
+    </div>
+
     <!-- Settings popover -->
     <div
       class="popover"

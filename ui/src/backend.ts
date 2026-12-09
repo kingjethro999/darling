@@ -24,6 +24,54 @@ const tauri: Backend = {
   },
 };
 
+const previewKeys = () =>
+  [
+    [
+      "GROQ_API_KEY",
+      "Groq",
+      "Fast main brain and voice transcription. Free tier.",
+      "essential",
+      "gsk_",
+    ],
+    [
+      "GEMINI_API_KEY",
+      "Google Gemini",
+      "Long-context brain (1M tokens), screen reading and a backup voice. Free tier.",
+      "recommended",
+      "AIza",
+    ],
+    [
+      "OPENROUTER_API_KEY",
+      "OpenRouter",
+      "The Fish Audio voice and free open models as a fallback brain.",
+      "recommended",
+      "sk-or-",
+    ],
+    [
+      "TAVILY_API_KEY",
+      "Tavily",
+      "Web search with sourced answers. 1,000 free searches a month.",
+      "recommended",
+      "tvly-",
+    ],
+    [
+      "NVIDIA_API_KEY",
+      "NVIDIA NIM",
+      "Deep-reasoning backup brain (Nemotron). Free credits.",
+      "optional",
+      "nvapi-",
+    ],
+  ].map(([env, name, purpose, tier, prefix]) => ({
+    env,
+    name,
+    purpose,
+    tier,
+    prefix,
+    url: "https://example.invalid",
+    set: env === "GROQ_API_KEY",
+    hint: env === "GROQ_API_KEY" ? "…x9Qa" : null,
+  }));
+
 /** Browser-only stand-in so the HUD can be previewed with `npm run ui:dev`. Never used in the app. */
 function preview(): Backend {
   const handlers = new Map<string, Handler<unknown>[]>();
@@ -80,6 +128,14 @@ function preview(): Backend {
         if (args?.password !== "preview") throw "Incorrect password.";
         prefs.admin = true;
         return { ...prefs } as T;
+      }
+      if (cmd === "keys_status") return previewKeys() as T;
+      if (cmd === "save_key") {
+        await new Promise((r) => setTimeout(r, 700));
+        const v = String(args?.value ?? "");
+        if (args?.env === "GROQ_API_KEY" && !v.startsWith("gsk_"))
+          throw 'Groq keys start with "gsk_". Check you copied the whole key.';
+        return (args?.env === "GROQ_API_KEY") as T;
       }
       if (cmd === "set_volume") vol = Number(args?.percent);
       if (cmd === "set_brightness") bri = Number(args?.percent);
