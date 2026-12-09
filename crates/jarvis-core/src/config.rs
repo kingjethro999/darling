@@ -88,6 +88,8 @@ pub struct Prefs {
     pub voice: Voice,
     pub wake_word: bool,
     pub wake_sensitivity: WakeSensitivity,
+    /// With admin access unlocked, run reversible actions without asking.
+    pub autopilot: bool,
     pub spoken: bool,
     pub onboarded: bool,
 }
@@ -99,6 +101,7 @@ impl Default for Prefs {
             voice: Voice::Female,
             wake_word: true,
             wake_sensitivity: WakeSensitivity::Medium,
+            autopilot: true,
             spoken: true,
             onboarded: false,
         }

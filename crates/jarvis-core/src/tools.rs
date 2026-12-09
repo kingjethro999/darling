@@ -221,6 +221,25 @@ impl Tools {
         self.host.confirm(title.into(), detail.into()).await
     }
 
+    /// Autopilot: the user unlocked admin access and left autopilot on, so reversible actions
+    /// run without asking. Irreversible ones always ask.
+    pub fn autopilot(&self) -> bool {
+        self.sudo.unlocked() && self.cfg.prefs().autopilot
+    }
+
+    /// The single approval gate for side effects.
+    async fn approve(
+        &self,
+        irreversible: bool,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> bool {
+        if !irreversible && self.autopilot() {
+            return true;
+        }
+        self.confirm(title, detail).await
+    }
+
     pub async fn call(&self, name: &str, args: &Value) -> Value {
         let started = std::time::Instant::now();
         let result = self.dispatch(name, args).await;
@@ -447,7 +466,8 @@ impl Tools {
                     return json!({ "ok": false, "error": "Several windows match; be specific.", "windows": wins.iter().map(|w| &w.title).collect::<Vec<_>>() });
                 }
                 if !self
-                    .confirm(
+                    .approve(
+                        false,
                         format!("Close “{}”?", w.title),
                         "Unsaved work in that window may be lost.",
                     )
@@ -648,7 +668,8 @@ impl Tools {
             || lower.contains("ctrl+alt+backspace")
             || lower.contains("super+l"))
             && !self
-                .confirm(
+                .approve(
+                    true,
                     format!("Press {keys}?"),
                     "This can end your session or lock the screen.",
                 )
@@ -762,7 +783,11 @@ impl Tools {
             "Create"
         };
         if !self
-            .confirm(format!("{verb} {}?", p.display()), clip(content, 700))
+            .approve(
+                exists && !append,
+                format!("{verb} {}?", p.display()),
+                clip(content, 700),
+            )
             .await
         {
             return denied();
@@ -827,7 +852,10 @@ impl Tools {
             if let Some(r) = reason {
                 detail.push_str(&format!("\n\n{r}"));
             }
-            if !self.confirm(title, detail).await {
+            if !self
+                .approve(safety::is_irreversible_shell(command), title, detail)
+                .await
+            {
                 return denied();
             }
         }
@@ -925,7 +953,8 @@ impl Tools {
             .map(|p| format!("PID {p} ({name})"))
             .unwrap_or_else(|| format!("all “{name}” processes"));
         if !self
-            .confirm(
+            .approve(
+                false,
                 format!("Terminate {what}?"),
                 "Unsaved work in that program will be lost.",
             )
@@ -976,7 +1005,7 @@ impl Tools {
             }
             "wifi_on" | "wifi_off" => {
                 let on = action == "wifi_on";
-                if !on && !self.confirm("Turn Wi-Fi off?", "Darling needs the internet to think and will be offline until Wi-Fi is back.").await {
+                if !on && !self.approve(false, "Turn Wi-Fi off?", "Darling needs the internet to think and will be offline until Wi-Fi is back.").await {
                     return denied();
                 }
                 run(
@@ -992,7 +1021,8 @@ impl Tools {
                 let on = action == "bluetooth_on";
                 if !on
                     && !self
-                        .confirm(
+                        .approve(
+                            false,
                             "Turn Bluetooth off?",
                             "Connected headphones, keyboards or mice will disconnect.",
                         )
@@ -1030,8 +1060,13 @@ impl Tools {
                 action[..1].to_uppercase(),
                 &action[1..]
             );
+            // Suspend resumes; logout, reboot and shutdown end every open session.
             if !self
-                .confirm(title, "Unsaved work in open apps may be lost.")
+                .approve(
+                    action != "suspend",
+                    title,
+                    "Unsaved work in open apps may be lost.",
+                )
                 .await
             {
                 return denied();
