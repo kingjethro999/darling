@@ -90,6 +90,8 @@ pub struct Prefs {
     pub wake_sensitivity: WakeSensitivity,
     /// With admin access unlocked, run reversible actions without asking.
     pub autopilot: bool,
+    /// After a spoken reply, keep listening briefly so the user can answer without the wake word.
+    pub follow_up: bool,
     pub spoken: bool,
     pub onboarded: bool,
 }
@@ -102,6 +104,7 @@ impl Default for Prefs {
             wake_word: true,
             wake_sensitivity: WakeSensitivity::Medium,
             autopilot: true,
+            follow_up: true,
             spoken: true,
             onboarded: false,
         }

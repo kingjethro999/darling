@@ -36,6 +36,7 @@ pub struct Vad {
     silence_run: usize,
     speech_frames: usize,
     in_speech: bool,
+    no_speech_limit: usize,
     pub heard_speech: bool,
 }
 
@@ -54,6 +55,7 @@ impl Default for Vad {
             silence_run: 0,
             speech_frames: 0,
             in_speech: false,
+            no_speech_limit: Self::NO_SPEECH_FRAMES,
             heard_speech: false,
         }
     }
@@ -73,6 +75,14 @@ impl Vad {
         Vad {
             floor,
             frames: Self::CALIBRATE,
+            ..Vad::default()
+        }
+    }
+
+    /// A follow-up window: the user gets `seconds` to start talking, else the window closes.
+    pub fn follow_up(seconds: f32) -> Self {
+        Vad {
+            no_speech_limit: Self::CALIBRATE + (seconds * 50.0) as usize,
             ..Vad::default()
         }
     }
@@ -121,7 +131,7 @@ impl Vad {
         };
         let state = if self.heard_speech && self.silence_run >= end_after {
             VadState::EndOfSpeech
-        } else if !self.heard_speech && self.frames >= Self::NO_SPEECH_FRAMES {
+        } else if !self.heard_speech && self.frames >= self.no_speech_limit {
             VadState::NoSpeech
         } else {
             VadState::Continue
@@ -357,6 +367,124 @@ pub fn strip_wake(text: &str) -> String {
         Some(f) if cut > 0 => f.to_uppercase().chain(chars).collect(),
         _ => rest.to_string(),
     }
+}
+
+/// A spoken answer to a yes/no question, e.g. an authorization Darling asked out loud.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Approved; anything said after the approval ("…and text my wife") is the next request.
+    Yes(Option<String>),
+    No(Option<String>),
+    Unclear,
+}
+
+const YES: &[&str] = &[
+    "yes please",
+    "yes",
+    "yeah",
+    "yep",
+    "yup",
+    "sure",
+    "go ahead",
+    "do it",
+    "do that",
+    "okay",
+    "ok",
+    "affirmative",
+    "confirm",
+    "confirmed",
+    "approve",
+    "approved",
+    "absolutely",
+    "of course",
+    "alright",
+    "all right",
+    "please do",
+    "proceed",
+    "go for it",
+    "correct",
+];
+const NO: &[&str] = &[
+    "no thanks",
+    "no",
+    "nope",
+    "nah",
+    "don't",
+    "do not",
+    "cancel",
+    "stop",
+    "deny",
+    "negative",
+    "never mind",
+    "nevermind",
+    "abort",
+    "hold on",
+    "wait",
+];
+
+/// Reads a spoken yes/no. Leading words decide it; a request after the answer ("yes, and
+/// open Spotify") is returned so it can run next.
+pub fn parse_answer(text: &str) -> Answer {
+    let norm: String = text
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '\'' || c == ' ' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let words: Vec<&str> = norm.split_whitespace().collect();
+    let joined = words.join(" ");
+    // Consume a run of answer words and filler: "yes yes do it please", "don't do that".
+    let strip = |list: &[&str], filler: &[&str]| -> Option<String> {
+        let mut rest = joined.as_str();
+        let mut matched = false;
+        loop {
+            let starts = |w: &str| rest == w || rest.starts_with(&format!("{w} "));
+            if let Some(w) = list.iter().find(|w| starts(w)) {
+                matched = true;
+                rest = rest[w.len()..].trim_start();
+            } else if let Some(w) = filler.iter().find(|w| starts(w)) {
+                rest = rest[w.len()..].trim_start();
+            } else {
+                break;
+            }
+        }
+        if !matched {
+            return None;
+        }
+        let rest = rest
+            .trim_start_matches("and also ")
+            .trim_start_matches("and then ")
+            .trim_start_matches("and ")
+            .trim_start_matches("also ")
+            .trim_start_matches("then ")
+            .trim();
+        Some(rest.to_string())
+    };
+    const FILLER: &[&str] = &["please", "darling", "sir", "thanks", "thank you"];
+    const NO_FILLER: &[&str] = &[
+        "please",
+        "darling",
+        "sir",
+        "thanks",
+        "thank you",
+        "do that",
+        "do it",
+        "that",
+        "it",
+    ];
+    let follow = |rest: String| (rest.split_whitespace().count() >= 2).then_some(rest);
+    if let Some(rest) = strip(NO, NO_FILLER) {
+        return Answer::No(follow(rest));
+    }
+    if let Some(rest) = strip(YES, FILLER) {
+        return Answer::Yes(follow(rest));
+    }
+    Answer::Unclear
 }
 
 /// Whisper's well-known outputs for silence or noise.
@@ -756,6 +884,42 @@ mod tests {
             v.push(4000.0);
         }
         assert!(v.floor < 400.0, "floor drifted to {}", v.floor);
+    }
+
+    #[test]
+    fn spoken_answers() {
+        assert_eq!(parse_answer("Yes."), Answer::Yes(None));
+        assert_eq!(parse_answer("Yeah, go ahead please."), Answer::Yes(None));
+        assert_eq!(parse_answer("No."), Answer::No(None));
+        assert_eq!(parse_answer("Don't do that."), Answer::No(None));
+        assert_eq!(
+            parse_answer("Yes do that, and text my wife I'd be home soon."),
+            Answer::Yes(Some("text my wife i'd be home soon".into()))
+        );
+        assert_eq!(
+            parse_answer("No, open Spotify instead"),
+            Answer::No(Some("open spotify instead".into()))
+        );
+        assert_eq!(parse_answer("What is the weather like?"), Answer::Unclear);
+        assert_eq!(
+            parse_answer("Nobody asked"),
+            Answer::Unclear,
+            "\"no\" must be a whole word"
+        );
+        assert_eq!(parse_answer("okay sir"), Answer::Yes(None));
+    }
+
+    #[test]
+    fn follow_up_window_closes_on_silence() {
+        let mut v = Vad::follow_up(2.0);
+        let mut closed = None;
+        for i in 1..=500 {
+            if matches!(v.push(300.0).1, VadState::NoSpeech) {
+                closed = Some(i);
+                break;
+            }
+        }
+        assert_eq!(closed, Some(Vad::CALIBRATE + 100));
     }
 
     #[test]
