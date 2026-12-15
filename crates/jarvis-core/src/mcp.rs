@@ -673,6 +673,7 @@ mod tests {
     }
 
     /// A real stdio round trip against a tiny shell-script MCP server.
+    #[cfg(unix)]
     #[tokio::test]
     async fn stdio_round_trip() {
         let script = r#"while IFS= read -r line; do

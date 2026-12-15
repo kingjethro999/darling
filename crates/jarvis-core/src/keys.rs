@@ -46,7 +46,7 @@ pub const CATALOG: &[KeySpec] = &[
     KeySpec {
         env: "OPENROUTER_API_KEY",
         name: "OpenRouter",
-        purpose: "The Fish Audio voice and free open models as a fallback brain.",
+        purpose: "Powers the deep team (free large-context models for coding and long tasks) and the Fish Audio voice.",
         url: "https://openrouter.ai/settings/keys",
         tier: Tier::Recommended,
         prefix: Some("sk-or-"),

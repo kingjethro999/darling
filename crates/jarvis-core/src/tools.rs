@@ -303,8 +303,8 @@ pub fn learning_schemas() -> Value {
 /// tools that finish too fast to be worth announcing.
 pub fn narration(name: &str, a: &Value) -> Option<String> {
     let leaf = |k: &str| -> String {
-        let p = s(a, k).unwrap_or("").trim_end_matches('/');
-        match p.rsplit('/').next() {
+        let p = s(a, k).unwrap_or("").trim_end_matches(['/', '\\']);
+        match p.rsplit(['/', '\\']).next() {
             Some("") | Some("~") | None => "your home folder".into(),
             Some(x) => x.to_string(),
         }
@@ -1743,6 +1743,10 @@ mod tests {
         assert_eq!(
             narration("list_dir", &json!({"path":"~"})).unwrap(),
             "Listing files in your home folder"
+        );
+        assert_eq!(
+            narration("read_file", &json!({"path":"C:\\Users\\k\\notes.txt"})).unwrap(),
+            "Reading notes.txt"
         );
         assert_eq!(
             narration("window_action", &json!({"query":"VLC","action":"close"})).unwrap(),
