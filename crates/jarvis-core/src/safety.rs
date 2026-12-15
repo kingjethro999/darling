@@ -25,7 +25,8 @@ static BLOCKED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 const SAFE_COMMANDS: &[&str] = &[
     "ls", "pwd", "whoami", "date", "uptime", "uname", "df", "du", "free", "cat", "head", "tail",
     "wc", "grep", "find", "ps", "which", "echo", "hostname", "lsblk", "lscpu", "lsusb", "lspci",
-    "ip", "id", "groups", "file", "stat", "sensors", "nproc", "cal", "tree",
+    "ip", "id", "groups", "file", "stat", "sensors", "nproc", "cal", "tree", "rg", "sort", "uniq",
+    "cut", "basename", "dirname", "realpath", "readlink", "nl", "column", "tr",
 ];
 
 static SENSITIVE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
@@ -114,26 +115,87 @@ pub fn is_sensitive_path(p: &str) -> bool {
     SENSITIVE.iter().any(|r| r.is_match(p))
 }
 
-/// True only for a single read-only command with no shell operators.
+/// Splits a command into pipeline segments, quote-aware. `None` if anything outside quotes
+/// could chain, redirect or substitute (`;`, `&`, `||`, `<`, `>`, `$`, backticks, `\\`),
+/// except a `2>/dev/null` that only silences errors. `$` and backticks are refused inside
+/// double quotes too, since the shell still expands them there.
+fn pipeline_segments(command: &str) -> Option<Vec<String>> {
+    let chars: Vec<char> = command.chars().collect();
+    let (mut single, mut double) = (false, false);
+    let mut segs = vec![String::new()];
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '$' | '`' if !single => return None,
+            '\n' => return None,
+            _ if single || double => {}
+            '|' => {
+                if chars.get(i + 1) == Some(&'|') {
+                    return None;
+                }
+                segs.push(String::new());
+                i += 1;
+                continue;
+            }
+            '2' if command[command.char_indices().nth(i).map_or(0, |(b, _)| b)..]
+                .starts_with("2>/dev/null")
+                && i.checked_sub(1).is_none_or(|j| chars[j].is_whitespace()) =>
+            {
+                i += "2>/dev/null".len();
+                continue;
+            }
+            ';' | '&' | '>' | '<' | '\\' => return None,
+            _ => {}
+        }
+        segs.last_mut().expect("non-empty").push(c);
+        i += 1;
+    }
+    if single || double {
+        return None;
+    }
+    Some(segs)
+}
+
+/// Read-only `git` subcommands.
+const SAFE_GIT: &[&str] = &[
+    "status",
+    "log",
+    "diff",
+    "show",
+    "ls-files",
+    "rev-parse",
+    "blame",
+    "shortlog",
+    "describe",
+];
+
+/// True for read-only commands, alone or piped into each other (`grep -ri fund ~/x | head`),
+/// with no other shell operators and no sensitive paths.
 pub fn is_safe_shell(command: &str) -> bool {
-    if command
-        .chars()
-        .any(|c| matches!(c, ';' | '&' | '|' | '>' | '<' | '`' | '$' | '\\' | '\n'))
-    {
+    let Some(segs) = pipeline_segments(command) else {
         return false;
-    }
-    let first = command.split_whitespace().next().unwrap_or("");
-    if !SAFE_COMMANDS.contains(&first) {
-        return false;
-    }
-    if first == "find"
-        && ["-delete", "-exec", "-execdir", "-ok", "-fprint"]
-            .iter()
-            .any(|f| command.contains(f))
-    {
-        return false;
-    }
-    !is_sensitive_path(command)
+    };
+    let safe_segment = |seg: &str| {
+        let words: Vec<&str> = seg.split_whitespace().collect();
+        let Some(&first) = words.first() else {
+            return false;
+        };
+        if first == "git" {
+            return words.get(1).is_some_and(|w| SAFE_GIT.contains(w))
+                && !words.iter().any(|w| w.starts_with("--output"));
+        }
+        if !SAFE_COMMANDS.contains(&first) {
+            return false;
+        }
+        !(first == "find"
+            && ["-delete", "-exec", "-execdir", "-ok", "-fprint", "-fls"]
+                .iter()
+                .any(|f| seg.contains(f)))
+    };
+    segs.iter().all(|s| safe_segment(s)) && !is_sensitive_path(command)
 }
 
 /// Expands `~` and resolves relative paths against the home directory.
@@ -253,6 +315,32 @@ mod tests {
         assert!(!is_safe_shell("rm file"));
         assert!(!is_safe_shell("echo $(whoami)"));
         assert!(!is_safe_shell("cat a > b"));
+    }
+
+    #[test]
+    fn read_only_pipelines_are_safe() {
+        // The exact commands the user saw Darling ask about.
+        assert!(is_safe_shell(
+            r#"grep -Ri "grant\|fund\|apply" ~/Desktop/zelthia | head -n 20"#
+        ));
+        assert!(is_safe_shell("ls -R ~/Desktop/zelthia | head -n 50"));
+        assert!(is_safe_shell(
+            "grep -i invest ~/a/README.md ~/a/do.md 2>/dev/null"
+        ));
+        assert!(is_safe_shell("git log --oneline | head"));
+        assert!(is_safe_shell("ps aux | grep -i 'a;b'")); // operators inside single quotes are text
+        // Still refused: anything that writes, chains or substitutes.
+        assert!(!is_safe_shell("grep x f | xargs rm"));
+        assert!(!is_safe_shell("ls || rm -rf x"));
+        assert!(!is_safe_shell("cat a | tee b"));
+        assert!(!is_safe_shell("echo \"$(whoami)\""));
+        assert!(!is_safe_shell("grep x f 2>/tmp/log"));
+        assert!(!is_safe_shell("ls & rm x"));
+        assert!(!is_safe_shell("git push"));
+        assert!(!is_safe_shell("git diff --output=/tmp/x"));
+        assert!(!is_safe_shell("cat ~/.ssh/id_rsa | head"));
+        assert!(!is_safe_shell("grep 'unterminated"));
+        assert!(!is_safe_shell("find . -fls out"));
     }
 
     #[test]
