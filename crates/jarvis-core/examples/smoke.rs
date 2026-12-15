@@ -21,6 +21,9 @@ impl Host for DenyAll {
     fn set_voice(&self, v: jarvis_core::config::Voice) {
         println!("  [voice {v:?}]");
     }
+    fn notice(&self, text: String) {
+        println!("  [notice] {text}");
+    }
 }
 
 #[tokio::main]
@@ -77,4 +80,12 @@ async fn main() {
             _ => {}
         })
         .await;
+    // SMOKE_LINGER=60 keeps the process alive so the background learner can finish.
+    if let Some(secs) = std::env::var("SMOKE_LINGER")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        println!("[lingering {secs}s for background work]");
+        tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+    }
 }

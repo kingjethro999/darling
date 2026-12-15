@@ -150,6 +150,7 @@ pub const REVIEW_PROMPT: &str = "You are Darling's background learner. Read the 
 MEMORY (memory tool) has two stores — one fact goes to ONE of them:
 - target user: who the user is — name, preferences, communication and work style, personal details they shared, how they want Darling to behave.
 - target memory: facts about the environment — machine quirks, project paths and conventions, tools that work, config gotchas.
+Before adding, read Current memory below: if an entry already covers the fact, leave it; if the new fact updates or extends an entry, replace that entry (old_text = a few of its words) instead of adding another. One call per fact; never repeat a call.
 Save only facts GROUNDED in the exchange (a user message or tool result you can point to). Never guess traits from tone or topic, never turn a one-off request into a standing preference unless the user marked it general (always, from now on, remember, stop doing X, I hate X). Replace an outdated entry instead of adding a second one. Never store secrets.
 
 SKILLS (skills tool) are how to do a class of task for this user: the steps in order, the commands and tools that work, the user's preferences for the result, and pitfalls as rules with one clause of why. Signals that warrant a skill update: the user corrected Darling's style, approach or steps; a non-trivial technique or fix emerged; a skill that was used turned out wrong or incomplete. Preference order:
@@ -205,8 +206,25 @@ pub fn transcript(history: &[Value]) -> String {
 }
 
 /// Runs one review in the background. Writes go straight to memory and Darling's own skill
-/// folder (audited, never asking); the live conversation is untouched.
+/// folder (audited, never asking); the live conversation is untouched. Returns the line
+/// worth showing the user, only when something was actually learned.
 pub async fn review(llm: Arc<Llm>, tools: Arc<Tools>, exchange: Vec<Value>) -> Option<String> {
+    match review_with(&llm, &tools, &exchange, &|_e: Event| {}).await {
+        Ok(out) => learned_line(&out),
+        Err(e) => {
+            tracing::warn!("background review failed: {e}");
+            None
+        }
+    }
+}
+
+/// The review itself, with every tool call reported through `emit` (for probes and tests).
+pub async fn review_with(
+    llm: &Llm,
+    tools: &Arc<Tools>,
+    exchange: &[Value],
+    emit: Emit<'_>,
+) -> Result<crate::agent::LoopOut, String> {
     let schemas = crate::tools::learning_schemas();
     let system = format!(
         "{REVIEW_PROMPT}\n\nCurrent memory:{}\n\nSkill catalog:\n{}",
@@ -225,21 +243,42 @@ pub async fn review(llm: Arc<Llm>, tools: Arc<Tools>, exchange: Vec<Value>) -> O
         time_budget: Some(std::time::Duration::from_secs(90)),
     };
     let mut history = vec![
-        json!({ "role": "user", "content": format!("THE EXCHANGE:\n{}", transcript(&exchange)) }),
+        json!({ "role": "user", "content": format!("THE EXCHANGE:\n{}", transcript(exchange)) }),
     ];
-    let quiet: Emit<'_> = &|_e: Event| {};
-    let out = run_loop(&llm, &tools, &cfg, &mut history, quiet)
-        .await
-        .ok()?;
+    run_loop(llm, tools, &cfg, &mut history, emit).await
+}
+
+/// What to tell the user, if the review changed memory or skills.
+pub fn learned_line(out: &crate::agent::LoopOut) -> Option<String> {
     let wrote = out.actions.iter().any(|a| {
         a.ok && matches!(a.name.as_str(), "memory" | "skills")
             && a.args["action"]
                 .as_str()
-                .is_some_and(|x| x != "view" && x != "search" && x != "list")
+                .is_some_and(|x| !matches!(x, "view" | "search" | "list"))
+            && a.summary != "Already remembered."
     });
-    wrote
-        .then(|| out.text.trim().chars().take(160).collect::<String>())
-        .filter(|t| !t.is_empty())
+    let line = out.text.trim();
+    if !wrote || line.is_empty() || line.to_lowercase().contains("nothing to save") {
+        return None;
+    }
+    // One plain sentence for the activity feed: no markdown, no report headings.
+    let plain: String = line
+        .chars()
+        .filter(|c| !matches!(c, '*' | '#' | '`' | '_'))
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let plain = plain
+        .trim_start_matches("What I did:")
+        .trim_start_matches("Learned:")
+        .trim();
+    let first = plain
+        .split_inclusive(['.', '!', '?'])
+        .next()
+        .unwrap_or(plain)
+        .trim();
+    Some(first.chars().take(140).collect())
 }
 
 // ------------------------------------------------------------------ rolling summary
@@ -262,6 +301,32 @@ pub async fn summarize(llm: &Llm, previous: &str, dropped: &[Value]) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn announces_only_real_lessons_in_one_plain_sentence() {
+        use crate::agent::{Action, LoopOut};
+        let out = |text: &str, summary: &str| LoopOut {
+            text: text.into(),
+            provider: String::new(),
+            finished: true,
+            actions: vec![Action {
+                name: "memory".into(),
+                args: json!({"action":"add"}),
+                ok: true,
+                summary: summary.into(),
+            }],
+        };
+        assert_eq!(
+            learned_line(&out(
+                "**What I did:** Saved that you prefer names, not paths. Verified.",
+                "Done"
+            ))
+            .unwrap(),
+            "Saved that you prefer names, not paths."
+        );
+        assert!(learned_line(&out("Saved it.", "Already remembered.")).is_none());
+        assert!(learned_line(&out("Nothing to save.", "Done")).is_none());
+    }
 
     #[test]
     fn detects_learning_signals() {

@@ -96,6 +96,25 @@ pub fn scan(text: &str) -> Option<&'static str> {
     None
 }
 
+fn words(text: &str) -> std::collections::HashSet<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() > 2)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Share of `a`'s words that also appear in `b` (1.0 = everything `a` says, `b` says too).
+fn covered(a: &std::collections::HashSet<String>, b: &std::collections::HashSet<String>) -> f32 {
+    if a.is_empty() {
+        return 1.0;
+    }
+    a.intersection(b).count() as f32 / a.len() as f32
+}
+
+/// How much overlap makes two entries "the same fact".
+const SAME_FACT: f32 = 0.8;
+
 fn split(text: &str) -> Vec<String> {
     text.split(DELIMITER)
         .map(str::trim)
@@ -192,15 +211,43 @@ impl Memory {
                 if let Some(why) = scan(text) {
                     return json!({ "ok": false, "error": why });
                 }
-                if action == "replace" {
+                if action == "replace" && old.trim().is_empty() {
+                    // No old_text (weaker models often omit it): update the entry this one
+                    // most resembles, if any resembles it enough.
+                    let new = words(text);
+                    let best = entries
+                        .iter()
+                        .enumerate()
+                        .map(|(i, e)| (i, covered(&words(e), &new)))
+                        .max_by(|a, b| a.1.total_cmp(&b.1));
+                    match best {
+                        Some((i, score)) if score >= 0.4 => entries[i] = text.to_string(),
+                        _ => {
+                            return json!({ "ok": false, "error": "No entry resembles this; use add, or give old_text." });
+                        }
+                    }
+                } else if action == "replace" {
                     match find(&entries, old) {
                         Ok(i) => entries[i] = text.to_string(),
                         Err(e) => return json!({ "ok": false, "error": e }),
                     }
-                } else if entries.iter().any(|e| e.eq_ignore_ascii_case(text)) {
-                    return json!({ "ok": true, "note": "Already remembered." });
                 } else {
-                    entries.push(text.to_string());
+                    // Keep one entry per fact: a new entry already covered by an old one is a
+                    // duplicate; one that extends an old entry replaces it.
+                    let new = words(text);
+                    if let Some(e) = entries
+                        .iter()
+                        .find(|e| covered(&new, &words(e)) >= SAME_FACT)
+                    {
+                        return json!({ "ok": true, "note": "Already remembered.", "entry": e });
+                    }
+                    match entries
+                        .iter()
+                        .position(|e| covered(&words(e), &new) >= SAME_FACT)
+                    {
+                        Some(i) => entries[i] = text.to_string(),
+                        None => entries.push(text.to_string()),
+                    }
                 }
             }
             "remove" => match find(&entries, old) {
@@ -334,6 +381,48 @@ mod tests {
         m.apply("add", Target::User, "Prefers short replies", "");
         let raw = std::fs::read_to_string(dir.join("own/USER.md")).unwrap();
         assert!(raw.contains(DELIMITER));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn one_entry_per_fact() {
+        let (m, dir) = temp();
+        m.apply(
+            "add",
+            Target::User,
+            "Name: King; prefers one-sentence replies.",
+            "",
+        );
+        // Already covered: refused as a duplicate.
+        assert_eq!(
+            m.apply("add", Target::User, "Prefers one-sentence replies", "")["note"],
+            "Already remembered."
+        );
+        // Extends the old entry: replaces it.
+        m.apply(
+            "add",
+            Target::User,
+            "Name: King; prefers one-sentence replies; never read full file paths aloud.",
+            "",
+        );
+        assert_eq!(m.entries(Target::User).len(), 1);
+        assert!(m.entries(Target::User)[0].contains("file paths"));
+        // replace without old_text updates the closest entry.
+        m.apply(
+            "replace",
+            Target::User,
+            "Name: King; one-sentence replies; say names, not paths.",
+            "",
+        );
+        assert_eq!(m.entries(Target::User).len(), 1);
+        assert!(m.entries(Target::User)[0].contains("names, not paths"));
+        assert_eq!(
+            m.apply("replace", Target::User, "Owns a cat named Tom", "")["ok"],
+            false
+        );
+        // A different fact is added alongside.
+        m.apply("add", Target::User, "Lives in Lagos, Nigeria", "");
+        assert_eq!(m.entries(Target::User).len(), 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 
