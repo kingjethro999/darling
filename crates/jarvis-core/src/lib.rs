@@ -6,6 +6,7 @@ pub mod config;
 pub mod fastpath;
 pub mod keys;
 pub mod llm;
+pub mod mcp;
 pub mod memory;
 pub mod safety;
 pub mod screen;
