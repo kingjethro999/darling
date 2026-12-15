@@ -709,6 +709,8 @@ function appendReply(raw: string) {
     text += ch;
   }
   pendingTag = pendingTag.startsWith("[") ? pendingTag : "";
+  // A removed opening tag leaves its trailing space; a reply never starts with one.
+  if (!replyEl.textContent) text = text.trimStart();
   if (!text) return;
   const nearBottom =
     replyEl.scrollHeight - replyEl.scrollTop - replyEl.clientHeight < 40;
