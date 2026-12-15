@@ -5,8 +5,11 @@ use crate::{
     apps,
     config::{Config, Voice},
     llm::Llm,
+    mcp::{self, Mcp},
+    memory::{Memory, Target},
     safety::{self, expand_path},
     screen,
+    skills::Skills,
     sudo::{self, Sudo},
     sys::{self, SHORT, run, run_cmd, run_opts},
 };
@@ -24,6 +27,8 @@ pub trait Host: Send + Sync {
     fn start_timer(&self, seconds: u64, label: String);
     /// Switch the speaking voice (persisted by the host).
     fn set_voice(&self, voice: Voice);
+    /// A quiet one-line notice for the activity feed (e.g. what the learner saved).
+    fn notice(&self, _text: String) {}
 }
 
 pub struct Tools {
@@ -31,6 +36,9 @@ pub struct Tools {
     pub llm: Arc<Llm>,
     pub host: Arc<dyn Host>,
     pub sudo: Arc<Sudo>,
+    pub memory: Arc<Memory>,
+    pub skills: Arc<Skills>,
+    pub mcp: Arc<Mcp>,
 }
 
 pub const HUD_TITLE: &str = "Darling";
@@ -75,17 +83,17 @@ pub fn schemas() -> Value {
     json!([
         f(
             "system_status",
-            "CPU, RAM, disk, battery, network speed, volume, brightness, Wi-Fi and uptime.",
+            "CPU, RAM, disk, battery, network, volume, brightness, Wi-Fi, uptime.",
             none.clone()
         ),
         f(
             "find_apps",
-            "Search installed applications by name or purpose (e.g. 'browser', 'music').",
+            "Search installed apps by name or purpose.",
             json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})
         ),
         f(
             "open_app",
-            "Launch an installed application by name and verify its window appeared. If already running, focuses it.",
+            "Launch (or focus) an installed app; verifies its window.",
             json!({"type":"object","properties":{"name":{"type":"string","description":"e.g. 'Firefox', 'Terminal', 'VS Code'"}},"required":["name"]})
         ),
         f(
@@ -95,32 +103,32 @@ pub fn schemas() -> Value {
         ),
         f(
             "focus_window",
-            "Bring a window to the front, matched by title or app substring.",
+            "Focus a window by title/app.",
             json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})
         ),
         f(
             "window_action",
-            "Minimize, maximize, unmaximize, toggle fullscreen, or close a window matched by title/app. Closing asks the user.",
+            "Minimize/maximize/fullscreen/close a window by title/app.",
             json!({"type":"object","properties":{"query":{"type":"string"},"action":{"type":"string","enum":["minimize","maximize","unmaximize","fullscreen","close"]}},"required":["query","action"]})
         ),
         f(
             "set_volume",
-            "Set speaker volume (percent 0-100), change it relatively (change, e.g. -10), or mute/unmute. Verified by reading back.",
+            "Volume: percent, relative change, or mute.",
             json!({"type":"object","properties":{"percent":{"type":"number"},"change":{"type":"number"},"mute":{"type":"boolean"}}})
         ),
         f(
             "set_brightness",
-            "Set screen brightness (percent 1-100) or change it relatively. Verified by reading back.",
+            "Brightness: percent or relative change.",
             json!({"type":"object","properties":{"percent":{"type":"number"},"change":{"type":"number"}}})
         ),
         f(
             "media",
-            "Control music/video players (Spotify, browser, VLC…).",
+            "Control media players.",
             json!({"type":"object","properties":{"action":{"type":"string","enum":["status","play","pause","play_pause","next","previous","stop"]},"player":{"type":"string"}},"required":["action"]})
         ),
         f(
             "open_url",
-            "Open a web page in the default browser. For a browser search use https://www.google.com/search?q=… and for YouTube https://www.youtube.com/results?search_query=…",
+            "Open a URL in the browser (Google/YouTube search URLs work).",
             json!({"type":"object","properties":{"url":{"type":"string"}},"required":["url"]})
         ),
         f(
@@ -130,12 +138,12 @@ pub fn schemas() -> Value {
         ),
         f(
             "web_search",
-            "Search the internet for current facts (news, weather, prices, docs). Returns an answer and sources.",
+            "Web search for current facts; returns answer + sources.",
             json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})
         ),
         f(
             "look_at_screen",
-            "Screenshot the screen and answer a question about it (read text, spot errors, describe).",
+            "Look at the screen and answer a question about it.",
             json!({"type":"object","properties":{"question":{"type":"string"}},"required":["question"]})
         ),
         f(
@@ -145,12 +153,12 @@ pub fn schemas() -> Value {
         ),
         f(
             "type_text",
-            "Type text into a window as if from the keyboard. The window is focused first.",
+            "Type text into a window.",
             json!({"type":"object","properties":{"text":{"type":"string"},"window":{"type":"string","description":"title/app substring"}},"required":["text","window"]})
         ),
         f(
             "press_keys",
-            "Press key combos in a window, e.g. 'ctrl+s', 'ctrl+t', 'Return'. Space-separate for a sequence.",
+            "Press keys in a window, e.g. 'ctrl+s Return'.",
             json!({"type":"object","properties":{"keys":{"type":"string"},"window":{"type":"string"}},"required":["keys","window"]})
         ),
         f(
@@ -165,7 +173,7 @@ pub fn schemas() -> Value {
         ),
         f(
             "set_timer",
-            "Set a timer or reminder; Darling announces it when it fires. Lasts while Darling runs.",
+            "Timer/reminder, announced when it fires.",
             json!({"type":"object","properties":{"seconds":{"type":"number"},"label":{"type":"string"}},"required":["seconds"]})
         ),
         f(
@@ -175,18 +183,18 @@ pub fn schemas() -> Value {
         ),
         f(
             "read_file",
-            "Read a text file (up to ~12k characters).",
-            json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]})
+            "Read a text file; start/lines for a numbered range.",
+            json!({"type":"object","properties":{"path":{"type":"string"},"start":{"type":"number"},"lines":{"type":"number"}},"required":["path"]})
         ),
         f(
             "write_file",
-            "Create, overwrite or append to a text file. The user is asked first; result is verified by reading back.",
+            "Create, overwrite or append to a text file (verified).",
             json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"append":{"type":"boolean"}},"required":["path","content"]})
         ),
         f(
             "run_shell",
-            "Run a bash command in the home directory (120s limit). Read-only commands run at once; others ask the user first; destructive system commands are blocked. Prefix with sudo for admin tasks (works only when the user has unlocked admin access; always asks first). Never use interactive programs; pass -y where needed.",
-            json!({"type":"object","properties":{"command":{"type":"string"},"reason":{"type":"string","description":"shown to the user"}},"required":["command"]})
+            "Run bash (home dir unless cwd; 120s unless timeout). Read-only runs at once, risky asks, destructive is blocked. sudo works when admin is unlocked. Non-interactive only (-y).",
+            json!({"type":"object","properties":{"command":{"type":"string"},"reason":{"type":"string","description":"why, shown to user"},"cwd":{"type":"string"},"timeout":{"type":"number","description":"seconds, max 600"}},"required":["command"]})
         ),
         f(
             "processes",
@@ -195,12 +203,12 @@ pub fn schemas() -> Value {
         ),
         f(
             "kill_process",
-            "Terminate a process by exact name or PID. Asks the user first.",
+            "End a process by exact name or PID.",
             json!({"type":"object","properties":{"name":{"type":"string"},"pid":{"type":"number"}}})
         ),
         f(
             "network",
-            "Wi-Fi / Bluetooth status and control. Turning radios off asks first.",
+            "Wi-Fi/Bluetooth status and control.",
             json!({"type":"object","properties":{"action":{"type":"string","enum":["status","wifi_list","wifi_on","wifi_off","bluetooth_on","bluetooth_off"]}},"required":["action"]})
         ),
         f(
@@ -210,13 +218,146 @@ pub fn schemas() -> Value {
         ),
         f(
             "power",
-            "Lock the screen, or suspend/logout/reboot/shutdown (asks first).",
+            "Lock, suspend, logout, reboot or shutdown.",
             json!({"type":"object","properties":{"action":{"type":"string","enum":["lock","suspend","logout","reboot","shutdown"]}},"required":["action"]})
+        ),
+        f(
+            "recall",
+            "Search past sessions for what was said or decided.",
+            json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})
+        ),
+        f(
+            "memory",
+            "Lasting memory. user: about the user; memory: projects, setup, lessons. No secrets.",
+            json!({"type":"object","properties":{"action":{"type":"string","enum":["add","replace","remove"]},"target":{"type":"string","enum":["user","memory"]},"text":{"type":"string"},"old_text":{"type":"string","description":"text in entry to change"}},"required":["action","target"]})
         ),
     ])
 }
 
+/// The fast voice loop's tools plus `delegate`, which hands big jobs to the deep team.
+pub fn quick_schemas() -> Value {
+    let mut all = schemas();
+    if let Some(a) = all.as_array_mut() {
+        a.push(json!({ "type": "function", "function": { "name": "delegate", "description": "Hand big jobs (code, projects, research, many steps) to your deep team; returns their report.", "parameters": {"type":"object","properties":{"task":{"type":"string","description":"full task, every detail"},"kind":{"type":"string","enum":["code","general"]}},"required":["task"]} } }));
+    }
+    all
+}
+
+/// The deep team's tools: everything in [`schemas`] plus coding, skills and MCP.
+pub fn team_schemas() -> Value {
+    let f = |name: &str, desc: &str, params: Value| json!({ "type": "function", "function": { "name": name, "description": desc, "parameters": params } });
+    let mut all = schemas();
+    if let Some(a) = all.as_array_mut() {
+        a.extend([
+            f(
+                "edit_file",
+                "Replace exact text in a file (old must match once unless all=true; copy it exactly from read_file). Verified by reading back.",
+                json!({"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"all":{"type":"boolean"}},"required":["path","old","new"]}),
+            ),
+            f(
+                "search_files",
+                "Search file contents for a regex (ripgrep). Returns file:line:text matches.",
+                json!({"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"},"glob":{"type":"string","description":"e.g. *.rs"}},"required":["pattern"]}),
+            ),
+            f(
+                "find_files",
+                "Find files or folders by name (case-insensitive substring or glob) under a path.",
+                json!({"type":"object","properties":{"name":{"type":"string"},"path":{"type":"string"}},"required":["name"]}),
+            ),
+            f(
+                "skills",
+                "Skills are expert playbooks (SKILL.md). search or list them, view one before doing that kind of task, save a new one after solving something reusable.",
+                json!({"type":"object","properties":{"action":{"type":"string","enum":["list","search","view","save","patch"]},"name":{"type":"string"},"query":{"type":"string"},"description":{"type":"string"},"body":{"type":"string","description":"markdown steps, for save"},"old":{"type":"string","description":"exact text to replace, for patch"},"new":{"type":"string"}},"required":["action"]}),
+            ),
+            f(
+                "mcp",
+                "Use MCP servers (docs, web, cloud, reverse engineering…). servers lists them; tools lists a server's tools (query filters, shows input schemas); call runs one.",
+                json!({"type":"object","properties":{"action":{"type":"string","enum":["servers","tools","call"]},"server":{"type":"string"},"tool":{"type":"string"},"query":{"type":"string"},"args":{"type":"object"}},"required":["action"]}),
+            ),
+        ]);
+    }
+    all
+}
+
+/// The background learner's tools: memory and skills only.
+pub fn learning_schemas() -> Value {
+    let keep = ["memory", "skills"];
+    let all = team_schemas();
+    json!(
+        all.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| t["function"]["name"]
+                .as_str()
+                .is_some_and(|n| keep.contains(&n)))
+            .cloned()
+            .collect::<Vec<_>>()
+    )
+}
+
+/// Words to say out loud while a tool runs ("Listing files in Desktop"), or `None` for
+/// tools that finish too fast to be worth announcing.
+pub fn narration(name: &str, a: &Value) -> Option<String> {
+    let leaf = |k: &str| -> String {
+        let p = s(a, k).unwrap_or("").trim_end_matches('/');
+        match p.rsplit('/').next() {
+            Some("") | Some("~") | None => "your home folder".into(),
+            Some(x) => x.to_string(),
+        }
+    };
+    let short = |k: &str| -> String { clip(s(a, k).unwrap_or(""), 60).replace('\n', " ") };
+    Some(match name {
+        "list_dir" => format!("Listing files in {}", leaf("path")),
+        "read_file" => format!("Reading {}", leaf("path")),
+        "write_file" => format!("Writing {}", leaf("path")),
+        "edit_file" => format!("Editing {}", leaf("path")),
+        "search_files" => format!("Searching files for {}", short("pattern")),
+        "find_files" => format!("Looking for {}", short("name")),
+        "run_shell" => match s(a, "reason") {
+            Some(r) => clip(r, 80),
+            None => format!(
+                "Running {}",
+                s(a, "command")
+                    .and_then(|c| c.split_whitespace().next())
+                    .unwrap_or("a command")
+            ),
+        },
+        "web_search" => format!("Checking the web for {}", short("query")),
+        "open_app" => format!("Opening {}", short("name")),
+        "window_action" => match s(a, "action") {
+            Some("close") => format!("Closing {}", short("query")),
+            _ => return None,
+        },
+        "look_at_screen" => "Looking at your screen".into(),
+        "system_status" => "Checking your system".into(),
+        "processes" => "Checking what's running".into(),
+        "kill_process" => format!("Stopping {}", s(a, "name").unwrap_or("that process")),
+        "network" if s(a, "action") == Some("wifi_list") => "Scanning for Wi-Fi networks".into(),
+        "skills" if s(a, "action") == Some("view") => {
+            format!("Reading the {} playbook", short("name"))
+        }
+        "skills" if s(a, "action") == Some("save") => "Saving what I learned as a skill".into(),
+        "mcp" if s(a, "action") == Some("call") => format!("Asking {}", short("server")),
+        "memory" if s(a, "action") == Some("add") => "Noting that down".into(),
+        _ => return None,
+    })
+}
+
 impl Tools {
+    pub fn new(cfg: Arc<Config>, llm: Arc<Llm>, host: Arc<dyn Host>, sudo: Arc<Sudo>) -> Tools {
+        let memory = Arc::new(Memory::new(&cfg.data_dir));
+        let mcp = Arc::new(Mcp::new(llm.http().clone()));
+        Tools {
+            cfg,
+            llm,
+            host,
+            sudo,
+            memory,
+            skills: Arc::new(Skills::new()),
+            mcp,
+        }
+    }
+
     async fn confirm(&self, title: impl Into<String>, detail: impl Into<String>) -> bool {
         self.host.confirm(title.into(), detail.into()).await
     }
@@ -339,7 +480,51 @@ impl Tools {
                 json!({ "ok": true, "fires_at": at.format("%H:%M:%S").to_string() })
             }
             "list_dir" => self.list_dir(s(a, "path").unwrap_or("~")),
-            "read_file" => self.read_file(s(a, "path").unwrap_or("")).await,
+            "read_file" => {
+                self.read_file(
+                    s(a, "path").unwrap_or(""),
+                    n(a, "start").map(|x| x.max(1.0) as usize),
+                    n(a, "lines").map(|x| x.max(1.0) as usize),
+                )
+                .await
+            }
+            "edit_file" => {
+                self.edit_file(
+                    s(a, "path").unwrap_or(""),
+                    a.get("old").and_then(Value::as_str).unwrap_or(""),
+                    a.get("new").and_then(Value::as_str).unwrap_or(""),
+                    b(a, "all").unwrap_or(false),
+                )
+                .await
+            }
+            "search_files" => {
+                self.search_files(
+                    a.get("pattern").and_then(Value::as_str).unwrap_or(""),
+                    s(a, "path").unwrap_or("~"),
+                    s(a, "glob"),
+                )
+                .await
+            }
+            "find_files" => {
+                self.find_files(s(a, "name").unwrap_or(""), s(a, "path").unwrap_or("~"))
+                    .await
+            }
+            "memory" => match s(a, "target").and_then(Target::parse) {
+                Some(t) => self.memory.apply(
+                    s(a, "action").unwrap_or(""),
+                    t,
+                    a.get("text").and_then(Value::as_str).unwrap_or(""),
+                    a.get("old_text").and_then(Value::as_str).unwrap_or(""),
+                ),
+                None => err("target must be user or memory"),
+            },
+            "skills" => self.skills_tool(a).await,
+            "recall" => {
+                let hits = crate::learn::Archive::new(self.memory.dir())
+                    .search(s(a, "query").unwrap_or(""), 6);
+                json!({ "ok": true, "count": hits.len(), "exchanges": hits })
+            }
+            "mcp" => self.mcp_tool(a).await,
             "write_file" => {
                 self.write_file(
                     s(a, "path").unwrap_or(""),
@@ -349,8 +534,13 @@ impl Tools {
                 .await
             }
             "run_shell" => {
-                self.run_shell(s(a, "command").unwrap_or(""), s(a, "reason"))
-                    .await
+                self.run_shell(
+                    s(a, "command").unwrap_or(""),
+                    s(a, "reason"),
+                    s(a, "cwd"),
+                    n(a, "timeout"),
+                )
+                .await
             }
             "processes" => {
                 self.processes(
@@ -733,7 +923,7 @@ impl Tools {
         json!({ "ok": true, "path": p, "count": count, "items": list })
     }
 
-    async fn read_file(&self, path: &str) -> Value {
+    async fn read_file(&self, path: &str, start: Option<usize>, lines: Option<usize>) -> Value {
         let p = expand_path(path);
         let ps = p.to_string_lossy();
         if safety::is_sensitive_path(&ps)
@@ -766,7 +956,307 @@ impl Tools {
         if bytes.iter().take(8000).any(|&c| c == 0) {
             return err("File looks binary.");
         }
-        json!({ "ok": true, "path": ps, "size": md.len(), "content": clip(&String::from_utf8_lossy(&bytes), 12000) })
+        let text = String::from_utf8_lossy(&bytes);
+        if start.is_some() || lines.is_some() {
+            let from = start.unwrap_or(1);
+            let count = lines.unwrap_or(400).min(2000);
+            let total = text.lines().count();
+            let numbered: String = text
+                .lines()
+                .enumerate()
+                .skip(from - 1)
+                .take(count)
+                .map(|(i, l)| format!("{}: {l}\n", i + 1))
+                .collect();
+            return json!({ "ok": true, "path": ps, "total_lines": total, "content": clip(&numbered, 24000) });
+        }
+        json!({ "ok": true, "path": ps, "size": md.len(), "total_lines": text.lines().count(), "content": clip(&text, 12000) })
+    }
+
+    async fn edit_file(&self, path: &str, old: &str, new: &str, all: bool) -> Value {
+        if path.is_empty() || old.is_empty() {
+            return err("path and old are required");
+        }
+        if old == new {
+            return err("old and new are identical");
+        }
+        let p = expand_path(path);
+        let ps = p.to_string_lossy().into_owned();
+        let text = match std::fs::read_to_string(&p) {
+            Ok(t) => t,
+            Err(e) => return err(format!("{ps}: {e}")),
+        };
+        let count = text.matches(old).count();
+        if count == 0 {
+            return err(
+                "old text not found. read_file the exact lines again and copy them character for character.",
+            );
+        }
+        if count > 1 && !all {
+            return err(format!(
+                "old text matches {count} places; add surrounding lines to make it unique, or set all=true."
+            ));
+        }
+        if safety::is_sensitive_path(&ps)
+            && !self
+                .confirm(
+                    format!("Edit sensitive file {ps}?"),
+                    "It may contain secrets.",
+                )
+                .await
+        {
+            return denied();
+        }
+        let detail = format!("- {}\n+ {}", clip(old, 350), clip(new, 350));
+        if !self
+            .approve(false, format!("Edit {}?", p.display()), detail)
+            .await
+        {
+            return denied();
+        }
+        let updated = if all {
+            text.replace(old, new)
+        } else {
+            text.replacen(old, new, 1)
+        };
+        let tmp = p.with_extension("darling-edit.tmp");
+        if let Err(e) = std::fs::write(&tmp, &updated).and_then(|_| {
+            if let Ok(md) = std::fs::metadata(&p) {
+                let _ = std::fs::set_permissions(&tmp, md.permissions());
+            }
+            std::fs::rename(&tmp, &p)
+        }) {
+            let _ = std::fs::remove_file(&tmp);
+            return err(e.to_string());
+        }
+        let after = std::fs::read_to_string(&p).unwrap_or_default();
+        let line = text[..text.find(old).unwrap_or(0)].lines().count().max(1);
+        json!({ "ok": after == updated, "verified": true, "path": ps, "replacements": if all { count } else { 1 }, "line": line })
+    }
+
+    async fn search_files(&self, pattern: &str, path: &str, glob: Option<&str>) -> Value {
+        if pattern.is_empty() {
+            return err("pattern is required");
+        }
+        let root = expand_path(path);
+        let root_s = root.to_string_lossy().into_owned();
+        if safety::is_sensitive_path(&root_s) {
+            return err("That path holds secrets; search somewhere else.");
+        }
+        let has_rg = run("rg", &["--version"], SHORT).await.ok;
+        let mut args: Vec<&str> = vec![];
+        let o = if has_rg {
+            args.extend([
+                "-n",
+                "--no-heading",
+                "-S",
+                "--max-count",
+                "20",
+                "--max-columns",
+                "300",
+            ]);
+            if let Some(g) = glob {
+                args.extend(["-g", g]);
+            }
+            args.extend(["-e", pattern, &root_s]);
+            run("rg", &args, Duration::from_secs(30)).await
+        } else {
+            args.extend([
+                "-rnIE",
+                "--exclude-dir=.git",
+                "--exclude-dir=node_modules",
+                "--exclude-dir=target",
+            ]);
+            let inc;
+            if let Some(g) = glob {
+                inc = format!("--include={g}");
+                args.push(&inc);
+            }
+            args.extend(["-e", pattern, &root_s]);
+            run("grep", &args, Duration::from_secs(30)).await
+        };
+        if o.timed_out {
+            return err("Search took too long; narrow the path or pattern.");
+        }
+        let lines: Vec<&str> = o
+            .stdout
+            .lines()
+            .filter(|l| !safety::is_sensitive_path(l))
+            .collect();
+        if lines.is_empty() && !o.stderr.is_empty() && o.code > 1 {
+            return err(clip(&o.stderr, 300));
+        }
+        json!({ "ok": true, "matches": lines.len().min(200), "results": clip(&lines.iter().take(200).cloned().collect::<Vec<_>>().join("\n"), 9000) })
+    }
+
+    async fn find_files(&self, name: &str, path: &str) -> Value {
+        if name.is_empty() {
+            return err("name is required");
+        }
+        let root = expand_path(path);
+        let pat = if name.contains('*') || name.contains('?') {
+            name.to_string()
+        } else {
+            format!("*{name}*")
+        };
+        let root_s = root.to_string_lossy().into_owned();
+        let o = run(
+            "find",
+            &[
+                &root_s,
+                "-maxdepth",
+                "8",
+                "(",
+                "-name",
+                ".git",
+                "-o",
+                "-name",
+                "node_modules",
+                "-o",
+                "-name",
+                "target",
+                "-o",
+                "-name",
+                ".cache",
+                ")",
+                "-prune",
+                "-o",
+                "-iname",
+                &pat,
+                "-print",
+            ],
+            Duration::from_secs(30),
+        )
+        .await;
+        let hits: Vec<&str> = o.stdout.lines().take(150).collect();
+        json!({ "ok": !o.timed_out, "count": hits.len(), "paths": hits, "note": o.timed_out.then_some("Timed out; narrow the path.") })
+    }
+
+    async fn skills_tool(&self, a: &Value) -> Value {
+        match s(a, "action").unwrap_or("list") {
+            "list" => {
+                let all = self.skills.all();
+                json!({ "ok": true, "count": all.len(), "skills": all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>() })
+            }
+            "search" => {
+                let q = s(a, "query").or(s(a, "name")).unwrap_or("");
+                json!({ "ok": true, "skills": self.skills.search(q) })
+            }
+            "view" => self.skills.view(s(a, "name").unwrap_or("")),
+            "patch" => {
+                let name = s(a, "name").unwrap_or("");
+                let (old, new) = (
+                    a.get("old").and_then(Value::as_str).unwrap_or(""),
+                    a.get("new").and_then(Value::as_str).unwrap_or(""),
+                );
+                if !self
+                    .approve(
+                        false,
+                        format!("Improve skill “{name}”?"),
+                        format!("- {}\n+ {}", clip(old, 300), clip(new, 300)),
+                    )
+                    .await
+                {
+                    return denied();
+                }
+                self.skills.patch(name, old, new)
+            }
+            "save" => {
+                let name = s(a, "name").unwrap_or("");
+                let body = a.get("body").and_then(Value::as_str).unwrap_or("");
+                if !self
+                    .approve(false, format!("Save new skill “{name}”?"), clip(body, 600))
+                    .await
+                {
+                    return denied();
+                }
+                self.skills
+                    .save(name, s(a, "description").unwrap_or(""), body)
+            }
+            _ => err("action must be list, search, view or save"),
+        }
+    }
+
+    /// The background learner's dispatcher: memory and Darling's own skills, written without
+    /// asking (nothing here can leave the machine or touch anything else), and audited.
+    pub async fn learn_call(&self, name: &str, a: &Value) -> Value {
+        let result = match (name, s(a, "action").unwrap_or("")) {
+            ("memory", _) => match s(a, "target").and_then(Target::parse) {
+                Some(t) => self.memory.apply(
+                    s(a, "action").unwrap_or(""),
+                    t,
+                    a.get("text").and_then(Value::as_str).unwrap_or(""),
+                    a.get("old_text").and_then(Value::as_str).unwrap_or(""),
+                ),
+                None => err("target must be user or memory"),
+            },
+            ("skills", "save") => self.skills.save(
+                s(a, "name").unwrap_or(""),
+                s(a, "description").unwrap_or(""),
+                a.get("body").and_then(Value::as_str).unwrap_or(""),
+            ),
+            ("skills", "patch") => self.skills.patch(
+                s(a, "name").unwrap_or(""),
+                a.get("old").and_then(Value::as_str).unwrap_or(""),
+                a.get("new").and_then(Value::as_str).unwrap_or(""),
+            ),
+            ("skills", _) => self.skills_tool(a).await,
+            _ => err("The learner may only use memory and skills."),
+        };
+        safety::audit(
+            &self.cfg.data_dir,
+            json!({ "tool": name, "args": a, "ok": result["ok"], "by": "learner" }),
+        );
+        result
+    }
+
+    async fn mcp_tool(&self, a: &Value) -> Value {
+        let server = s(a, "server").unwrap_or("");
+        match s(a, "action").unwrap_or("servers") {
+            "servers" => json!({ "ok": true, "servers": self.mcp.describe() }),
+            "tools" => match self.mcp.tools(server, s(a, "query")).await {
+                Ok(tools) => {
+                    // Schemas only when the list is short enough to be useful.
+                    let detailed = tools.len() <= 8;
+                    json!({ "ok": true, "server": server, "count": tools.len(), "tools": tools.iter().take(60).map(|t| {
+                        let mut v = json!({ "name": t.name, "description": t.description, "read_only": t.read_only });
+                        if detailed { v["input_schema"] = t.schema.clone(); }
+                        v
+                    }).collect::<Vec<_>>() })
+                }
+                Err(e) => err(format!("{e:#}")),
+            },
+            "call" => {
+                let tool = s(a, "tool").unwrap_or("");
+                let info = match self.mcp.tool_info(server, tool).await {
+                    Ok(i) => i,
+                    Err(e) => return err(format!("{e:#}")),
+                };
+                let args = a
+                    .get("args")
+                    .cloned()
+                    .filter(Value::is_object)
+                    .unwrap_or(json!({}));
+                if !info.read_only
+                    && !self
+                        .approve(
+                            info.destructive,
+                            format!("Run {server} → {tool}?"),
+                            format!("{}\n\n{}", info.description, clip(&args.to_string(), 500)),
+                        )
+                        .await
+                {
+                    return denied();
+                }
+                match self.mcp.call(server, tool, args).await {
+                    Ok(r) => {
+                        json!({ "ok": r["isError"] != json!(true), "result": clip(&mcp::result_text(&r), 9000) })
+                    }
+                    Err(e) => err(format!("{e:#}")),
+                }
+            }
+            _ => err("action must be servers, tools or call"),
+        }
     }
 
     async fn write_file(&self, path: &str, content: &str, append: bool) -> Value {
@@ -820,7 +1310,13 @@ impl Tools {
         json!({ "ok": ok, "verified": true, "path": p, "bytes": after.len() })
     }
 
-    async fn run_shell(&self, command: &str, reason: Option<&str>) -> Value {
+    async fn run_shell(
+        &self,
+        command: &str,
+        reason: Option<&str>,
+        cwd: Option<&str>,
+        timeout: Option<f64>,
+    ) -> Value {
         if command.is_empty() {
             return err("command is required");
         }
@@ -859,22 +1355,24 @@ impl Tools {
                 return denied();
             }
         }
-        let home = dirs::home_dir();
-        let timeout = Duration::from_secs(120);
+        let dir = match cwd {
+            Some(c) => {
+                let p = expand_path(c);
+                if !p.is_dir() {
+                    return err(format!("cwd {} is not a folder", p.display()));
+                }
+                Some(p)
+            }
+            None => dirs::home_dir(),
+        };
+        let timeout = Duration::from_secs(timeout.unwrap_or(120.0).clamp(5.0, 600.0) as u64);
         let o = if admin {
             match self.sudo.command(command) {
-                Some(cmd) => run_cmd(cmd, timeout, home.as_deref(), None).await,
+                Some(cmd) => run_cmd(cmd, timeout, dir.as_deref(), None).await,
                 None => return err("Admin access was locked before the command ran."),
             }
         } else {
-            run_opts(
-                "/bin/bash",
-                &["-c", command],
-                timeout,
-                home.as_deref(),
-                None,
-            )
-            .await
+            run_opts("/bin/bash", &["-c", command], timeout, dir.as_deref(), None).await
         };
         let mut stderr = o.stderr.clone();
         if admin
@@ -1097,12 +1595,49 @@ mod tests {
     /// Tool schemas ride along on every request; keep them small enough for free-tier token limits.
     #[test]
     fn schemas_fit_token_budget() {
-        let chars = schemas().to_string().len();
+        let chars = quick_schemas().to_string().len();
         println!(
             "tool schemas: {chars} chars ≈ {} tokens",
             crate::llm::estimate_tokens(chars)
         );
         assert!(crate::llm::estimate_tokens(chars) < 2_600, "{chars} chars");
+    }
+
+    #[test]
+    fn tiers_and_narration() {
+        let names = |v: Value| -> Vec<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let quick = names(quick_schemas());
+        let team = names(team_schemas());
+        assert!(quick.contains(&"delegate".into()) && !quick.contains(&"edit_file".into()));
+        assert!(team.contains(&"edit_file".into()) && team.contains(&"mcp".into()));
+        assert!(!team.contains(&"delegate".into())); // the team can't recurse into itself
+        assert_eq!(
+            narration("list_dir", &json!({"path":"~/Desktop"})).unwrap(),
+            "Listing files in Desktop"
+        );
+        assert_eq!(
+            narration("list_dir", &json!({"path":"~"})).unwrap(),
+            "Listing files in your home folder"
+        );
+        assert_eq!(
+            narration("window_action", &json!({"query":"VLC","action":"close"})).unwrap(),
+            "Closing VLC"
+        );
+        assert_eq!(
+            narration(
+                "run_shell",
+                &json!({"command":"cargo build","reason":"Building Darling"})
+            )
+            .unwrap(),
+            "Building Darling"
+        );
+        assert!(narration("set_volume", &json!({"percent":40})).is_none());
     }
 
     #[test]

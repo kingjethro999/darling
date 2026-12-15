@@ -33,13 +33,13 @@ async fn main() {
             .map(|p| format!("{}:{}", p.name, p.model))
             .collect::<Vec<_>>()
     );
-    let llm = Arc::new(Llm::new(cfg.providers.clone()));
-    let tools = Arc::new(Tools {
-        cfg: cfg.clone(),
-        llm: llm.clone(),
-        host: Arc::new(DenyAll),
-        sudo: Arc::new(jarvis_core::sudo::Sudo::new().unwrap()),
-    });
+    let llm = Arc::new(Llm::new(cfg.providers.clone()).with_team(cfg.team.clone()));
+    let tools = Arc::new(Tools::new(
+        cfg.clone(),
+        llm.clone(),
+        Arc::new(DenyAll),
+        Arc::new(jarvis_core::sudo::Sudo::new().unwrap()),
+    ));
     let mut agent = Agent::new(llm, tools);
     let q = std::env::args()
         .nth(1)
@@ -67,6 +67,13 @@ async fn main() {
                 first.lock().unwrap()
             ),
             Event::Error { message, .. } => println!("\nERROR {message}"),
+            Event::Narrate { text, .. } => println!("  [{}ms] 🗣 {text}", t.elapsed().as_millis()),
+            Event::Phase { phase, model, .. } => {
+                println!("  [{}ms] == {phase} ({model})", t.elapsed().as_millis())
+            }
+            Event::Plan { goal, steps, .. } => {
+                println!("  plan: {goal}\n    - {}", steps.join("\n    - "))
+            }
             _ => {}
         })
         .await;

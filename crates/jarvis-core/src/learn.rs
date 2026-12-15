@@ -1,0 +1,304 @@
+//! How Darling grows with you — Hermes Agent's closed learning loop, in Rust.
+//!
+//! * **Background review.** After a turn that carried signal (the user corrected Darling,
+//!   said "remember"/"always"/"stop", the work took many tool calls, or enough turns went
+//!   by), a quiet reviewer rereads the exchange and updates memory (who you are → USER.md,
+//!   how your machine and projects work → MEMORY.md) and the skill library (patch the skill
+//!   that was in play, else extend or create a class-level one). It never interrupts and
+//!   never asks: it can only touch memory and Darling's own skills folder.
+//! * **Session archive + recall.** Every finished exchange is appended to
+//!   `sessions.jsonl`; the `recall` tool searches it, so "what did we decide about X last
+//!   week?" works across restarts.
+//! * **Rolling summary.** Turns that age out of the live window are folded into a short
+//!   summary kept in the system prompt, so long conversations keep their thread.
+
+use crate::{
+    agent::{Emit, Event, LoopCfg, run_loop},
+    config::Role,
+    llm::Llm,
+    tools::Tools,
+};
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// User turns between unprompted reviews (Hermes' memory nudge interval is 10; Darling's
+/// turns are shorter, spoken exchanges, so it looks a little sooner).
+pub const REVIEW_EVERY_TURNS: u32 = 6;
+/// Tool calls in one turn that make it worth reviewing for a skill.
+pub const REVIEW_TOOL_CALLS: usize = 6;
+const SUMMARY_LIMIT: usize = 1_400;
+
+// ------------------------------------------------------------------ signals
+
+/// Words that mark a lasting preference or a correction: first-class learning signals.
+pub fn has_signal(user_text: &str) -> bool {
+    let t = user_text.to_lowercase();
+    const SIGNALS: &[&str] = &[
+        "remember",
+        "always",
+        "never",
+        "from now on",
+        "stop ",
+        "don't ",
+        "do not ",
+        "i hate",
+        "i prefer",
+        "i like",
+        "i love",
+        "you keep",
+        "that's wrong",
+        "thats wrong",
+        "not like that",
+        "call me",
+        "my name",
+        "too long",
+        "too verbose",
+        "next time",
+        "i told you",
+    ];
+    SIGNALS.iter().any(|s| t.contains(s))
+}
+
+// ------------------------------------------------------------------ archive
+
+pub struct Archive {
+    path: PathBuf,
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() > 2)
+        .map(str::to_string)
+        .collect()
+}
+
+impl Archive {
+    pub fn new(dir: &Path) -> Archive {
+        Archive {
+            path: dir.join("sessions.jsonl"),
+        }
+    }
+
+    pub fn append(&self, user: &str, reply: &str, tools: &[String]) {
+        if user.trim().is_empty() {
+            return;
+        }
+        let line = json!({
+            "at": chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+            "user": user.chars().take(2_000).collect::<String>(),
+            "reply": reply.chars().take(2_000).collect::<String>(),
+            "tools": tools,
+        });
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+
+    /// Past exchanges ranked by how many query words they share, newest first on ties.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<Value> {
+        let q = words(query);
+        if q.is_empty() {
+            return vec![];
+        }
+        let text = std::fs::read_to_string(&self.path).unwrap_or_default();
+        let mut hits: Vec<(usize, usize, Value)> = text
+            .lines()
+            .enumerate()
+            .filter_map(|(i, l)| {
+                let v: Value = serde_json::from_str(l).ok()?;
+                let hay = format!(
+                    "{} {}",
+                    v["user"].as_str().unwrap_or(""),
+                    v["reply"].as_str().unwrap_or("")
+                )
+                .to_lowercase();
+                let score = q.iter().filter(|w| hay.contains(w.as_str())).count();
+                (score > 0).then_some((score, i, v))
+            })
+            .collect();
+        hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        hits.into_iter()
+            .take(limit)
+            .map(|(_, _, v)| {
+                json!({
+                    "at": v["at"],
+                    "user": v["user"].as_str().unwrap_or("").chars().take(300).collect::<String>(),
+                    "reply": v["reply"].as_str().unwrap_or("").chars().take(400).collect::<String>(),
+                })
+            })
+            .collect()
+    }
+}
+
+// ------------------------------------------------------------------ review
+
+/// Hermes' combined memory + skill review prompt, condensed for Darling.
+pub const REVIEW_PROMPT: &str = "You are Darling's background learner. Read the exchange below and update what Darling knows, so every future session starts smarter. You can't talk to the user; only your tool calls matter.
+
+MEMORY (memory tool) has two stores — one fact goes to ONE of them:
+- target user: who the user is — name, preferences, communication and work style, personal details they shared, how they want Darling to behave.
+- target memory: facts about the environment — machine quirks, project paths and conventions, tools that work, config gotchas.
+Save only facts GROUNDED in the exchange (a user message or tool result you can point to). Never guess traits from tone or topic, never turn a one-off request into a standing preference unless the user marked it general (always, from now on, remember, stop doing X, I hate X). Replace an outdated entry instead of adding a second one. Never store secrets.
+
+SKILLS (skills tool) are how to do a class of task for this user: the steps in order, the commands and tools that work, the user's preferences for the result, and pitfalls as rules with one clause of why. Signals that warrant a skill update: the user corrected Darling's style, approach or steps; a non-trivial technique or fix emerged; a skill that was used turned out wrong or incomplete. Preference order:
+1. Patch the skill that was in play (skills view it first, then skills patch).
+2. Patch an existing class-level skill that covers it (skills search, view, patch).
+3. Create a new CLASS-LEVEL skill (skills save) — never named after one incident, error or date.
+Do NOT capture: missing-software or setup errors, claims that a tool is broken, transient errors that resolved, one-off task narratives, or attempts that never worked.
+
+If nothing in the exchange is worth keeping, reply 'Nothing to save.' and stop. Otherwise act, then reply with one short line saying what you learned.";
+
+/// Renders the exchange for the reviewer: user and assistant words plus each tool call.
+pub fn transcript(history: &[Value]) -> String {
+    let mut out = String::new();
+    for m in history {
+        match m["role"].as_str() {
+            Some("user") => {
+                out.push_str(&format!("USER: {}\n", m["content"].as_str().unwrap_or("")))
+            }
+            Some("assistant") => {
+                if let Some(c) = m["content"].as_str().filter(|c| !c.trim().is_empty()) {
+                    out.push_str(&format!("DARLING: {c}\n"));
+                }
+                for c in m["tool_calls"].as_array().into_iter().flatten() {
+                    let args: String = c["function"]["arguments"]
+                        .as_str()
+                        .unwrap_or("")
+                        .chars()
+                        .take(300)
+                        .collect();
+                    out.push_str(&format!(
+                        "  → {} {args}\n",
+                        c["function"]["name"].as_str().unwrap_or("")
+                    ));
+                }
+            }
+            Some("tool") => {
+                let r: String = m["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(400)
+                    .collect();
+                out.push_str(&format!("  ← {r}\n"));
+            }
+            _ => {}
+        }
+    }
+    let n = out.chars().count();
+    if n > 24_000 {
+        out = out.chars().skip(n - 24_000).collect();
+    }
+    out
+}
+
+/// Runs one review in the background. Writes go straight to memory and Darling's own skill
+/// folder (audited, never asking); the live conversation is untouched.
+pub async fn review(llm: Arc<Llm>, tools: Arc<Tools>, exchange: Vec<Value>) -> Option<String> {
+    let schemas = crate::tools::learning_schemas();
+    let system = format!(
+        "{REVIEW_PROMPT}\n\nCurrent memory:{}\n\nSkill catalog:\n{}",
+        tools.memory.prompt_block(),
+        tools.skills.catalog(6_000)
+    );
+    let cfg = LoopCfg {
+        role: Role::Worker,
+        system: &system,
+        schemas: &schemas,
+        max_steps: 8,
+        turn: 0,
+        stream: false,
+        result_limit: 12_000,
+        learning: true,
+    };
+    let mut history = vec![
+        json!({ "role": "user", "content": format!("THE EXCHANGE:\n{}", transcript(&exchange)) }),
+    ];
+    let quiet: Emit<'_> = &|_e: Event| {};
+    let out = run_loop(&llm, &tools, &cfg, &mut history, quiet)
+        .await
+        .ok()?;
+    let wrote = out.actions.iter().any(|a| {
+        a.ok && matches!(a.name.as_str(), "memory" | "skills")
+            && a.args["action"]
+                .as_str()
+                .is_some_and(|x| x != "view" && x != "search" && x != "list")
+    });
+    wrote
+        .then(|| out.text.trim().chars().take(160).collect::<String>())
+        .filter(|t| !t.is_empty())
+}
+
+// ------------------------------------------------------------------ rolling summary
+
+/// Folds turns that left the live window into the running summary.
+pub async fn summarize(llm: &Llm, previous: &str, dropped: &[Value]) -> Option<String> {
+    let text = transcript(dropped);
+    if text.trim().is_empty() {
+        return None;
+    }
+    let messages = [
+        json!({ "role": "system", "content": format!("You keep the running summary of a conversation between the user and Darling, their desktop AI. Merge the earlier summary with the new excerpt into one summary under {SUMMARY_LIMIT} characters: decisions made, facts learned, tasks done or pending, names, numbers and paths that may matter later. Plain prose, past tense, no preamble.") }),
+        json!({ "role": "user", "content": format!("EARLIER SUMMARY:\n{}\n\nNEW EXCERPT:\n{text}", if previous.is_empty() { "(none)" } else { previous }) }),
+    ];
+    let r = llm.complete(Role::Worker, &messages).await.ok()?;
+    let s: String = r.content.trim().chars().take(SUMMARY_LIMIT).collect();
+    (!s.is_empty()).then_some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_learning_signals() {
+        assert!(has_signal("Remember that my sister is Ada"));
+        assert!(has_signal("stop reading out file paths"));
+        assert!(has_signal("From now on call me boss"));
+        assert!(!has_signal("what's the time in London"));
+    }
+
+    #[test]
+    fn archive_round_trip_and_ranking() {
+        let dir = std::env::temp_dir().join(format!("darling-arch-{}", std::process::id()));
+        let a = Archive::new(&dir);
+        a.append(
+            "plan the zelthia funding application",
+            "Found two grant files",
+            &["search_files".into()],
+        );
+        a.append("what's the weather", "Sunny", &[]);
+        a.append("zelthia investor deck", "Opened the deck", &[]);
+        let hits = a.search("zelthia funding", 5);
+        assert_eq!(hits.len(), 2);
+        assert!(hits[0]["user"].as_str().unwrap().contains("funding"));
+        assert!(a.search("", 5).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn transcript_shows_words_and_tools() {
+        let h = vec![
+            json!({"role":"user","content":"list my desktop"}),
+            json!({"role":"assistant","content":"","tool_calls":[{"id":"1","type":"function","function":{"name":"list_dir","arguments":"{\"path\":\"~/Desktop\"}"}}]}),
+            json!({"role":"tool","tool_call_id":"1","content":"{\"ok\":true}"}),
+            json!({"role":"assistant","content":"Three folders."}),
+        ];
+        let t = transcript(&h);
+        assert!(t.contains("USER: list my desktop"));
+        assert!(t.contains("→ list_dir"));
+        assert!(t.contains("DARLING: Three folders."));
+    }
+}

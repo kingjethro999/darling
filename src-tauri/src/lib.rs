@@ -118,6 +118,10 @@ impl Host for TauriHost {
         });
     }
 
+    fn notice(&self, text: String) {
+        let _ = self.app.emit("notice", text);
+    }
+
     fn set_voice(&self, voice: Voice) {
         let st = self.app.state::<AppState>();
         st.speaker.set_voice(voice);
@@ -148,6 +152,9 @@ struct AppState {
     conversation: AtomicBool,
     /// A request said after a spoken answer ("yes, and text my wife…"), run after this turn.
     queued: Mutex<Option<String>>,
+    /// The agent turn now running (0 when idle), so late narration is dropped.
+    live_turn: AtomicU64,
+    last_narration: Mutex<Option<std::time::Instant>>,
 }
 
 impl AppState {
@@ -224,6 +231,12 @@ fn run_ask(app: &AppHandle, text: String, spoken: bool, by_voice: bool) {
         let st = app2.state::<AppState>();
         let mut agent = agent.lock().await;
         let emit = |e: Event| {
+            match &e {
+                Event::Start { turn } => st.live_turn.store(*turn, Ordering::SeqCst),
+                Event::Done { .. } | Event::Error { .. } => st.live_turn.store(0, Ordering::SeqCst),
+                Event::Narrate { turn, text } if spoken => narrate(&app2, *turn, text.clone()),
+                _ => {}
+            }
             if spoken {
                 match &e {
                     Event::Done { text, .. } => st.speaker.say(text),
@@ -253,11 +266,65 @@ fn run_ask(app: &AppHandle, text: String, spoken: bool, by_voice: bool) {
     *lock(&st.task) = Some(handle);
 }
 
+/// Says a progress phrase ("Listing files in Desktop") if the work is still going after a
+/// beat: quick actions finish first and stay silent, long ones talk you through it. At most
+/// one phrase every four seconds, and never over other speech.
+fn narrate(app: &AppHandle, turn: u64, text: String) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let st = app.state::<AppState>();
+        if st.live_turn.load(Ordering::SeqCst) != turn {
+            return;
+        }
+        {
+            let mut last = lock(&st.last_narration);
+            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        st.speaker.narrate(&text);
+    });
+}
+
+/// Proactive heads-ups: once a minute, check the machine and speak up about trouble
+/// (battery, disk, memory, CPU). Never talks over a reply or a running task; then it only
+/// shows the notice.
+fn watch_loop(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut watch = jarvis_core::watch::Watch::default();
+        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            let st = app.state::<AppState>();
+            if !st.cfg.prefs().proactive {
+                continue;
+            }
+            let stats = sys::stats().await;
+            for alert in watch.check(&stats, std::time::Instant::now()) {
+                let _ = app.emit("notice", &alert);
+                let quiet = st.live_turn.load(Ordering::SeqCst) != 0
+                    || st.speaker.busy()
+                    || st.busy_voice.load(Ordering::SeqCst);
+                if !quiet {
+                    st.speaker.say(&alert);
+                }
+            }
+        }
+    });
+}
+
 /// Opens a short listening window after Darling replies in a voice conversation, so the user
 /// can answer or continue without saying "Hey Darling" again.
 fn follow_up(app: &AppHandle) {
     let st = app.state::<AppState>();
     let waiting = st.pending_confirm().is_some();
+    // Narration mid-task also ends in silence; only a finished turn (or a question waiting
+    // for yes/no) gives the user the floor.
+    if st.live_turn.load(Ordering::SeqCst) != 0 && !waiting {
+        return;
+    }
     if !st.cfg.prefs().follow_up || !(st.conversation.load(Ordering::SeqCst) || waiting) {
         return;
     }
@@ -286,6 +353,8 @@ struct PrefsView {
     follow_up: bool,
     spoken: bool,
     onboarded: bool,
+    learning: bool,
+    proactive: bool,
     admin: bool,
     wake_ready: bool,
     voice_input: bool,
@@ -302,6 +371,8 @@ fn view(st: &AppState, p: &Prefs) -> PrefsView {
         follow_up: p.follow_up,
         spoken: p.spoken,
         onboarded: p.onboarded,
+        learning: p.learning,
+        proactive: p.proactive,
         admin: st.sudo.unlocked(),
         wake_ready: st.wake_ready.load(Ordering::SeqCst),
         voice_input: st.cfg.groq_key.is_some(),
@@ -324,6 +395,8 @@ struct PrefsPatch {
     follow_up: Option<bool>,
     spoken: Option<bool>,
     onboarded: Option<bool>,
+    learning: Option<bool>,
+    proactive: Option<bool>,
 }
 
 // ------------------------------------------------------------------ commands
@@ -407,6 +480,12 @@ fn save_prefs(app: AppHandle, patch: PrefsPatch) -> Result<PrefsView, String> {
             }
             if let Some(o) = patch.onboarded {
                 p.onboarded = o;
+            }
+            if let Some(l) = patch.learning {
+                p.learning = l;
+            }
+            if let Some(x) = patch.proactive {
+                p.proactive = x;
             }
         })
         .map_err(|e| format!("Could not save preferences: {e}"))?;
@@ -896,19 +975,14 @@ pub fn run() {
             let _rt = tauri::async_runtime::handle().inner().enter();
             let handle = app.handle().clone();
             let cfg = Arc::new(Config::load(project_dir()));
-            let llm = Arc::new(Llm::new(cfg.providers.clone()));
+            let llm = Arc::new(Llm::new(cfg.providers.clone()).with_team(cfg.team.clone()));
             let sudo = Arc::new(Sudo::new()?);
             let confirms = Arc::new(Confirmations::default());
             let host = Arc::new(TauriHost {
                 app: handle.clone(),
                 confirms: confirms.clone(),
             });
-            let tools = Arc::new(Tools {
-                cfg: cfg.clone(),
-                llm: llm.clone(),
-                host,
-                sudo: sudo.clone(),
-            });
+            let tools = Arc::new(Tools::new(cfg.clone(), llm.clone(), host, sudo.clone()));
             let speaking = Arc::new(AtomicBool::new(false));
             let (speak_app, speak_flag) = (handle.clone(), speaking.clone());
             let follow_app = handle.clone();
@@ -956,9 +1030,12 @@ pub fn run() {
                 follow_earcon,
                 conversation: AtomicBool::new(false),
                 queued: Mutex::new(None),
+                live_turn: AtomicU64::new(0),
+                last_narration: Mutex::new(None),
             });
             let st = handle.state::<AppState>();
             st.apply_speech_prefs(&cfg.prefs());
+            watch_loop(handle.clone());
 
             for (sc, name) in [(talk, "Ctrl+Alt+Space"), (toggle, "Ctrl+Alt+D")] {
                 if let Err(e) = app.global_shortcut().register(sc) {

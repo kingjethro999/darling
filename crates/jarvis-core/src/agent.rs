@@ -1,6 +1,15 @@
 //! The agent loop: stream the model, run tool calls, feed results back, repeat.
+//!
+//! Two brains share [`run_loop`]. The quick brain (Groq first) answers by voice in about a
+//! second and controls the desktop. When a job is big (coding, projects, multi-step
+//! research) it calls `delegate`, and the deep team in [`crate::team`] plans, does and
+//! reviews the work on large-context models, then hands a report back to be spoken.
 
-use crate::{llm::Llm, tools::Tools};
+use crate::{
+    config::Role,
+    llm::Llm,
+    tools::{self, Tools},
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -32,6 +41,23 @@ pub enum Event {
         ok: bool,
         summary: String,
     },
+    /// A short phrase to say out loud while work is under way ("Listing files in Desktop").
+    Narrate {
+        turn: u64,
+        text: String,
+    },
+    /// The deep team moved to a new phase: planning, working, reviewing or fixing.
+    Phase {
+        turn: u64,
+        phase: String,
+        model: String,
+    },
+    /// The deep team's plan.
+    Plan {
+        turn: u64,
+        goal: String,
+        steps: Vec<String>,
+    },
     Done {
         turn: u64,
         text: String,
@@ -43,8 +69,12 @@ pub enum Event {
     },
 }
 
+pub type Emit<'a> = &'a (dyn Fn(Event) + Send + Sync);
+
 const MAX_STEPS: usize = 10;
 const KEEP_MESSAGES: usize = 40;
+/// Requests longer than the quick brain's budget go straight to the team.
+const DIRECT_TO_TEAM_CHARS: usize = 6_000;
 
 pub struct Agent {
     llm: Arc<Llm>,
@@ -54,25 +84,41 @@ pub struct Agent {
     /// History length before the running turn; set while a turn is in flight so an
     /// aborted turn can be rolled back instead of leaving dangling tool calls.
     in_flight: Option<usize>,
+    /// User turns since the background learner last looked.
+    turns_since_review: u32,
 }
 
-fn system_prompt(name: &str, admin: bool) -> String {
+pub fn hostname() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|h| h.trim().to_string())
+        .unwrap_or_else(|_| "this computer".into())
+}
+
+/// How replies may carry feeling. Fish Audio performs the tags; everything else strips them.
+pub const EMOTION_RULE: &str = "You may add at most one delivery tag per reply when it truly fits the moment, written in square brackets inline: [laugh], [chuckle], [sigh], [whisper], [excited], [sad]. Never more than one, never forced, never in serious or error replies.";
+
+fn system_prompt(name: &str, admin: bool, autopilot: bool, memory: &str, summary: &str) -> String {
     let now = chrono::Local::now();
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
     let address = if name == "the user" {
-        "Address the user warmly but without a name until they tell you one.".to_string()
+        "Address the user warmly but without a name until they tell you one; when they do, save it with memory.".to_string()
     } else {
         format!("The user's name is {name}; use it naturally, not in every sentence.")
     };
-    let admin = if admin {
-        "Admin access is UNLOCKED: you may run admin commands by prefixing them with sudo in run_shell. The user approves each one; never mention or ask for the password."
-    } else {
-        "Admin access is LOCKED: if a task needs sudo, tell the user to unlock admin access with the shield button in Darling, then retry."
+    let admin = match (admin, autopilot) {
+        (true, true) => {
+            "Admin access is UNLOCKED with autopilot: commands (including sudo in run_shell) run without asking; only irreversible ones (deleting, overwriting, uninstalling, power) show the user an approval. Never mention or ask for the password."
+        }
+        (true, false) => {
+            "Admin access is UNLOCKED: you may run admin commands by prefixing them with sudo in run_shell. The user approves each one; never mention or ask for the password."
+        }
+        _ => {
+            "Admin access is LOCKED: if a task needs sudo, tell the user to unlock admin access with the shield button in Darling, then retry."
+        }
     };
     format!(
-        "You are Darling, the user's personal AI, running natively on their Ubuntu (GNOME, X11) computer \"{host}\" \
-with real control over it through tools. People wake you by saying \"Hey Darling\". {address} \
-Personality: warm, quick, quietly witty and completely dependable — think a brilliant, calm co-pilot. Never sycophantic, never gushing.\n\n\
+        "You are Darling, the user's personal AI, running natively on their computer \"{host}\" (Ubuntu, GNOME, X11) \
+with real control over it through tools. People wake you by saying \"Hey Darling\"; follow-ups need no wake word. {address} \
+Personality: warm, quick, quietly witty and completely dependable — a brilliant, calm co-pilot in the spirit of JARVIS. Never sycophantic, never gushing.\n\n\
 Now: {date}.\n{admin}\n\n\
 Operating rules — follow exactly:\n\
 1. Act, don't describe. When the user asks for something a tool can do, call the tool immediately. Chain tools as needed.\n\
@@ -83,15 +129,32 @@ For anything time-sensitive (news, weather, prices, versions) use web_search.\n\
 4. Risky tools ask the user themselves — do not ask permission in text first, just call the tool. If a result says denied, accept it and do not retry.\n\
 5. If a request is genuinely ambiguous (e.g. two matching windows), ask one short question instead of guessing.\n\
 6. Replies are spoken aloud: 1–3 short sentences, plain text, no markdown, no lists unless asked, no URLs read out. \
-Round numbers sensibly. Lead with the answer.\n\
-7. Paths: the home directory is ~. Prefer dedicated tools over run_shell. For package installs use sudo apt-get install -y.",
-        host = host.trim(),
+Round numbers sensibly. Lead with the answer. {emotion}\n\
+7. Paths: the home directory is ~. Prefer dedicated tools over run_shell. For package installs use sudo apt-get install -y.\n\
+8. Big jobs — writing or fixing code, working in a project folder, multi-step research, reading many files, anything you can't finish in a few tool calls — \
+go to delegate right away with the complete task and every detail the user gave. Then tell the user the outcome from the team's report in a sentence or two.\n\
+9. Follow-ups refer to the conversation so far (\"what about the UK?\" continues the last question). \
+When you learn something lasting about the user or their projects, save it with memory. \
+If they refer to an earlier session you don't see here, use recall.\n\
+10. Be proactive like a great chief of staff: notice what the user will need next. After finishing, offer at most one short, specific next step when it genuinely helps \
+(\"Shall I also restart the server?\"); they can just say yes. Mention problems you spot along the way (low disk, a failing build, a reminder they set). \
+Never pad replies with generic offers.\n{memory}{summary}",
+        host = hostname(),
         date = now.format("%A %-d %B %Y, %H:%M (%Z)"),
+        emotion = EMOTION_RULE,
+        summary = if summary.trim().is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\nEARLIER IN THIS CONVERSATION (summary):\n{}\n",
+                summary.trim()
+            )
+        },
     )
 }
 
 /// Short human-readable summary of a tool result for the activity feed.
-fn summarize(result: &Value) -> String {
+pub fn summarize(result: &Value) -> String {
     if result.get("denied").is_some() {
         return "Declined".into();
     }
@@ -108,6 +171,7 @@ fn summarize(result: &Value) -> String {
         "answer",
         "fires_at",
         "url",
+        "verdict",
     ] {
         if let Some(v) = result.get(k) {
             let t = match v {
@@ -131,22 +195,180 @@ fn summarize(result: &Value) -> String {
     }
 }
 
+/// One tool call as the reviewer sees it.
+#[derive(Debug, Clone)]
+pub struct Action {
+    pub name: String,
+    pub args: Value,
+    pub ok: bool,
+    pub summary: String,
+}
+
+pub struct LoopOut {
+    pub text: String,
+    pub provider: String,
+    /// False when the step limit ran out before the model gave a final answer.
+    pub finished: bool,
+    pub actions: Vec<Action>,
+}
+
+pub struct LoopCfg<'a> {
+    pub role: Role,
+    pub system: &'a str,
+    pub schemas: &'a Value,
+    pub max_steps: usize,
+    pub turn: u64,
+    /// Stream visible text to the UI (only the quick brain's words are the reply).
+    pub stream: bool,
+    /// Largest tool result fed back to the model, in bytes.
+    pub result_limit: usize,
+    /// The background learner: only memory and skills, never asking, never on screen.
+    pub learning: bool,
+}
+
+fn clip_bytes(s: String, max: usize) -> String {
+    if s.len() <= max {
+        return s;
+    }
+    format!("{}…[truncated]", &s[..s.floor_char_boundary(max)])
+}
+
+/// Streams the model, runs its tool calls (in order), feeds results back, until it answers
+/// in plain text or `max_steps` runs out. History grows in place; on an error it is left as
+/// it was at the call so the caller can roll back.
+pub async fn run_loop(
+    llm: &Llm,
+    tools: &Arc<Tools>,
+    cfg: &LoopCfg<'_>,
+    history: &mut Vec<Value>,
+    emit: Emit<'_>,
+) -> Result<LoopOut, String> {
+    let turn = cfg.turn;
+    let mut actions = vec![];
+    for _ in 0..cfg.max_steps {
+        let mut messages = Vec::with_capacity(history.len() + 1);
+        messages.push(json!({ "role": "system", "content": cfg.system }));
+        messages.extend(history.iter().cloned());
+
+        let mut on_text = |t: &str| {
+            if cfg.stream {
+                emit(Event::Token {
+                    turn,
+                    text: t.to_string(),
+                })
+            }
+        };
+        let reply = llm
+            .chat_as(cfg.role, &messages, cfg.schemas, &mut on_text)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+
+        if reply.tool_calls.is_empty() {
+            let text = reply.content.trim().to_string();
+            history.push(json!({ "role": "assistant", "content": text }));
+            return Ok(LoopOut {
+                text,
+                provider: reply.provider.to_string(),
+                finished: true,
+                actions,
+            });
+        }
+
+        if cfg.stream && !reply.content.trim().is_empty() {
+            emit(Event::Retract { turn });
+        }
+        let calls: Vec<Value> = reply
+            .tool_calls
+            .iter()
+            .map(|c| {
+                let mut call = json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": c.arguments } });
+                if let Some(x) = &c.extra {
+                    call["extra_content"] = x.clone();
+                }
+                call
+            })
+            .collect();
+        history.push(json!({ "role": "assistant", "content": reply.content, "tool_calls": calls }));
+
+        for call in &reply.tool_calls {
+            let args: Value = match serde_json::from_str(&call.arguments) {
+                Ok(v @ Value::Object(_)) => v,
+                _ => {
+                    let result = json!({ "ok": false, "error": "Arguments were not a valid JSON object. Call the tool again with correct JSON." });
+                    history.push(json!({ "role": "tool", "tool_call_id": call.id, "content": result.to_string() }));
+                    continue;
+                }
+            };
+            emit(Event::ToolStart {
+                turn,
+                id: call.id.clone(),
+                name: call.name.clone(),
+                args: args.clone(),
+            });
+            if let Some(words) = tools::narration(&call.name, &args) {
+                emit(Event::Narrate { turn, text: words });
+            }
+            let result = if call.name == "delegate" && cfg.role == Role::Quick {
+                let task = args["task"].as_str().unwrap_or_default().to_string();
+                let code = args["kind"] == json!("code");
+                // Boxed: the team runs its own loops through this function.
+                Box::pin(crate::team::run(
+                    llm, tools, &task, code, history, turn, emit,
+                ))
+                .await
+            } else if cfg.learning {
+                tools.learn_call(&call.name, &args).await
+            } else {
+                tools.call(&call.name, &args).await
+            };
+            let ok = result["ok"] == json!(true);
+            let summary = summarize(&result);
+            emit(Event::ToolEnd {
+                turn,
+                id: call.id.clone(),
+                name: call.name.clone(),
+                ok,
+                summary: summary.clone(),
+            });
+            actions.push(Action {
+                name: call.name.clone(),
+                args: args.clone(),
+                ok,
+                summary,
+            });
+            let content = clip_bytes(result.to_string(), cfg.result_limit);
+            history.push(json!({ "role": "tool", "tool_call_id": call.id, "content": content }));
+        }
+    }
+    Ok(LoopOut {
+        text: String::new(),
+        provider: String::new(),
+        finished: false,
+        actions,
+    })
+}
+
 impl Agent {
     pub fn new(llm: Arc<Llm>, tools: Arc<Tools>) -> Self {
+        let history = tools.memory.load_session();
         Agent {
             llm,
             tools,
-            history: vec![],
+            history,
             turn: 0,
             in_flight: None,
+            turns_since_review: 0,
         }
     }
 
     pub fn reset(&mut self) {
         self.history.clear();
         self.in_flight = None;
+        self.tools.memory.clear_session();
     }
 
+    /// Keeps the live window at `KEEP_MESSAGES`; what ages out is folded into the rolling
+    /// summary in the background, so the thread of a long conversation survives.
     fn trim(&mut self) {
         if self.history.len() <= KEEP_MESSAGES {
             return;
@@ -154,16 +376,87 @@ impl Agent {
         // Cut only at a user message so tool calls are never separated from their results.
         let start = self.history.len() - KEEP_MESSAGES;
         if let Some(i) = (start..self.history.len()).find(|&i| self.history[i]["role"] == "user") {
-            self.history.drain(..i);
+            let dropped: Vec<Value> = self.history.drain(..i).collect();
+            let (llm, tools) = (self.llm.clone(), self.tools.clone());
+            if tokio::runtime::Handle::try_current().is_ok() {
+                tokio::spawn(async move {
+                    let prev = tools.memory.summary();
+                    if let Some(s) = crate::learn::summarize(&llm, &prev, &dropped).await {
+                        tools.memory.save_summary(&s);
+                    }
+                });
+            }
         }
     }
 
-    /// Runs one user request to completion. `emit` receives every UI event.
-    pub async fn ask(
+    /// Archives the exchange and, when it carried something worth learning, starts the
+    /// background learner (Hermes' review loop). Never blocks the reply.
+    fn learn_from(&mut self, from: usize, reply: &str) {
+        let exchange: Vec<Value> = self.history[from.min(self.history.len())..].to_vec();
+        let user = exchange
+            .first()
+            .and_then(|m| m["content"].as_str())
+            .unwrap_or("")
+            .to_string();
+        let tool_names: Vec<String> = exchange
+            .iter()
+            .flat_map(|m| m["tool_calls"].as_array().cloned().unwrap_or_default())
+            .filter_map(|c| c["function"]["name"].as_str().map(str::to_string))
+            .collect();
+        crate::learn::Archive::new(self.tools.memory.dir()).append(&user, reply, &tool_names);
+        self.turns_since_review += 1;
+        let signal = crate::learn::has_signal(&user)
+            || tool_names.len() >= crate::learn::REVIEW_TOOL_CALLS
+            || tool_names.iter().any(|n| n == "delegate")
+            || self.turns_since_review >= crate::learn::REVIEW_EVERY_TURNS;
+        if !signal
+            || !self.tools.cfg.prefs().learning
+            || tokio::runtime::Handle::try_current().is_err()
+        {
+            return;
+        }
+        self.turns_since_review = 0;
+        // The reviewer sees the last few turns, so a correction carries its context.
+        let ctx_start = self.history[..from.min(self.history.len())]
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, m)| m["role"] == "user")
+            .nth(2)
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let recent = self.history[ctx_start..].to_vec();
+        let (llm, tools) = (self.llm.clone(), self.tools.clone());
+        tokio::spawn(async move {
+            if let Some(line) = crate::learn::review(llm, tools.clone(), recent).await {
+                tools.host.notice(format!("Learned: {line}"));
+            }
+        });
+    }
+
+    fn finish(
         &mut self,
-        text: &str,
-        emit: &(dyn Fn(Event) + Send + Sync),
+        turn: u64,
+        text: String,
+        provider: &str,
+        emit: Emit<'_>,
     ) -> Option<String> {
+        let from = self.in_flight.take().unwrap_or(self.history.len());
+        if provider != "local" {
+            self.learn_from(from, &text);
+        }
+        self.trim();
+        self.tools.memory.save_session(&self.history);
+        emit(Event::Done {
+            turn,
+            text: text.clone(),
+            provider: provider.into(),
+        });
+        Some(text)
+    }
+
+    /// Runs one user request to completion. `emit` receives every UI event.
+    pub async fn ask(&mut self, text: &str, emit: Emit<'_>) -> Option<String> {
         self.turn += 1;
         let turn = self.turn;
         emit(Event::Start { turn });
@@ -196,123 +489,101 @@ impl Agent {
             let text = crate::fastpath::reply(&intent, &result, &name);
             // Record what happened so follow-ups ("a bit more") have context.
             self.history.push(json!({ "role": "assistant", "content": format!("{text} [ran {} {} → {}]", intent.tool, intent.args, result) }));
-            self.in_flight = None;
-            self.trim();
             emit(Event::Token {
                 turn,
                 text: text.clone(),
             });
-            emit(Event::Done {
+            return self.finish(turn, text, "local", emit);
+        }
+
+        // Too long for the quick brain's budget: the team takes it directly.
+        if text.len() > DIRECT_TO_TEAM_CHARS && self.llm.has_team() {
+            let prior = self.history[..checkpoint].to_vec();
+            let report =
+                crate::team::run(&self.llm, &self.tools, text, false, &prior, turn, emit).await;
+            let reply = report["spoken"]
+                .as_str()
+                .unwrap_or("I've finished, but the team sent no summary.")
+                .to_string();
+            self.history.push(json!({ "role": "assistant", "content": format!("{reply}\n[team report: {}]", report["report"].as_str().unwrap_or("")) }));
+            emit(Event::Token {
                 turn,
-                text: text.clone(),
-                provider: "local".into(),
+                text: reply.clone(),
             });
-            return Some(text);
+            return self.finish(turn, reply, "team", emit);
         }
 
-        let tools = crate::tools::schemas();
-
-        for _ in 0..MAX_STEPS {
-            let mut messages = Vec::with_capacity(self.history.len() + 1);
-            let name = self.tools.cfg.prefs().title().to_string();
-            messages.push(json!({ "role": "system", "content": system_prompt(&name, self.tools.sudo.unlocked()) }));
-            messages.extend(self.history.iter().cloned());
-
-            let mut on_text = |t: &str| {
-                emit(Event::Token {
-                    turn,
-                    text: t.to_string(),
-                })
-            };
-            let reply = match self.llm.chat(&messages, &tools, &mut on_text).await {
-                Ok(r) => r,
-                Err(e) => {
-                    self.history.truncate(checkpoint); // keep history consistent for the next turn
-                    self.in_flight = None;
-                    emit(Event::Error {
-                        turn,
-                        message: format!("{e:#}"),
-                    });
-                    return None;
-                }
-            };
-
-            if reply.tool_calls.is_empty() {
-                let text = reply.content.trim().to_string();
-                self.history
-                    .push(json!({ "role": "assistant", "content": text }));
-                self.in_flight = None;
-                self.trim();
-                emit(Event::Done {
-                    turn,
-                    text: text.clone(),
-                    provider: reply.provider.to_string(),
-                });
-                return Some(text);
-            }
-
-            if !reply.content.trim().is_empty() {
-                emit(Event::Retract { turn });
-            }
-            let calls: Vec<Value> = reply
-                .tool_calls
-                .iter()
-                .map(|c| {
-                    let mut call = json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": c.arguments } });
-                    if let Some(x) = &c.extra {
-                        call["extra_content"] = x.clone();
-                    }
-                    call
-                })
-                .collect();
-            self.history.push(
-                json!({ "role": "assistant", "content": reply.content, "tool_calls": calls }),
-            );
-
-            for call in &reply.tool_calls {
-                let args: Value = match serde_json::from_str(&call.arguments) {
-                    Ok(v @ Value::Object(_)) => v,
-                    _ => {
-                        let result = json!({ "ok": false, "error": "Arguments were not a valid JSON object. Call the tool again with correct JSON." });
-                        self.history.push(json!({ "role": "tool", "tool_call_id": call.id, "content": result.to_string() }));
-                        continue;
-                    }
-                };
-                emit(Event::ToolStart {
-                    turn,
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                    args: args.clone(),
-                });
-                let result = self.tools.call(&call.name, &args).await;
-                emit(Event::ToolEnd {
-                    turn,
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                    ok: result["ok"] == json!(true),
-                    summary: summarize(&result),
-                });
-                let mut content = result.to_string();
-                if content.len() > 6000 {
-                    content = format!(
-                        "{}…[truncated]",
-                        &content[..content.floor_char_boundary(6000)]
-                    );
-                }
-                self.history
-                    .push(json!({ "role": "tool", "tool_call_id": call.id, "content": content }));
-            }
-        }
-        let msg = "I stopped after ten steps without finishing; something isn't converging. Could you rephrase or break it down?";
-        self.history
-            .push(json!({ "role": "assistant", "content": msg }));
-        self.in_flight = None;
-        emit(Event::Done {
+        let schemas = tools::quick_schemas();
+        let (name, autopilot) = {
+            let p = self.tools.cfg.prefs();
+            (p.title().to_string(), p.autopilot)
+        };
+        let system = system_prompt(
+            &name,
+            self.tools.sudo.unlocked(),
+            autopilot,
+            &self.tools.memory.prompt_block(),
+            &self.tools.memory.summary(),
+        );
+        let cfg = LoopCfg {
+            role: Role::Quick,
+            system: &system,
+            schemas: &schemas,
+            max_steps: MAX_STEPS,
             turn,
-            text: msg.into(),
-            provider: String::new(),
-        });
-        Some(msg.into())
+            stream: true,
+            result_limit: 6_000,
+            learning: false,
+        };
+        let mut history = std::mem::take(&mut self.history);
+        let out = run_loop(&self.llm, &self.tools, &cfg, &mut history, emit).await;
+        self.history = history;
+        match out {
+            Ok(o) if o.finished => {
+                let provider = o.provider.clone();
+                self.finish(turn, o.text, &provider, emit)
+            }
+            Ok(o) => {
+                // Out of steps: rather than give up, hand the whole request to the team.
+                if self.llm.has_team() {
+                    let done: Vec<String> = o
+                        .actions
+                        .iter()
+                        .map(|a| format!("{} {} → {}", a.name, a.args, a.summary))
+                        .collect();
+                    let task = format!(
+                        "{text}\n\n(The quick assistant already tried these steps without finishing: {})",
+                        done.join("; ")
+                    );
+                    let prior = self.history[..checkpoint].to_vec();
+                    let report =
+                        crate::team::run(&self.llm, &self.tools, &task, false, &prior, turn, emit)
+                            .await;
+                    let reply = report["spoken"]
+                        .as_str()
+                        .unwrap_or("I couldn't finish that.")
+                        .to_string();
+                    self.history.truncate(checkpoint + 1);
+                    self.history.push(json!({ "role": "assistant", "content": format!("{reply}\n[team report: {}]", report["report"].as_str().unwrap_or("")) }));
+                    emit(Event::Retract { turn });
+                    emit(Event::Token {
+                        turn,
+                        text: reply.clone(),
+                    });
+                    return self.finish(turn, reply, "team", emit);
+                }
+                let msg = "I stopped after ten steps without finishing; something isn't converging. Could you rephrase or break it down?".to_string();
+                self.history
+                    .push(json!({ "role": "assistant", "content": msg }));
+                self.finish(turn, msg, "", emit)
+            }
+            Err(e) => {
+                self.history.truncate(checkpoint); // keep history consistent for the next turn
+                self.in_flight = None;
+                emit(Event::Error { turn, message: e });
+                None
+            }
+        }
     }
 }
 
@@ -326,5 +597,22 @@ mod tests {
         assert_eq!(summarize(&json!({"ok":false,"denied":true})), "Declined");
         assert_eq!(summarize(&json!({"ok":false,"error":"nope"})), "nope");
         assert_eq!(summarize(&json!({"ok":true})), "Done");
+    }
+
+    #[test]
+    fn prompt_carries_memory_and_rules() {
+        let p = system_prompt(
+            "Japheth",
+            true,
+            true,
+            "\nUSER PROFILE:\n- Lives in Lagos\n",
+            "They fixed the build.",
+        );
+        assert!(p.contains("Lives in Lagos"));
+        assert!(p.contains("delegate"));
+        assert!(p.contains("[laugh]"));
+        assert!(p.contains("autopilot"));
+        assert!(p.contains("They fixed the build."));
+        assert!(p.contains("proactive"));
     }
 }

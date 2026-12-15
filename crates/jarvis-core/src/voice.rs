@@ -602,6 +602,8 @@ pub struct Speaker {
     /// Caps concurrent synthesis requests (free voice tiers rate-limit bursts).
     limit: Arc<tokio::sync::Semaphore>,
     tts: Arc<crate::tts::Tts>,
+    /// Items queued or playing; narration only speaks into silence.
+    pending: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Speaker {
@@ -627,10 +629,21 @@ impl Speaker {
         let (tx, mut rx) = mpsc::unbounded_channel::<Item>();
         let generation = Arc::new(AtomicU64::new(0));
         let current: Arc<tokio::sync::Mutex<Option<Child>>> = Arc::default();
-        let (g, cur) = (generation.clone(), current.clone());
+        let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (g, cur, pend) = (generation.clone(), current.clone(), pending.clone());
         rt.spawn(async move {
             let mut speaking = false;
             while let Some(item) = rx.recv().await {
+                // Decrements however this item ends (skipped, failed or played).
+                struct Done<'a>(&'a std::sync::atomic::AtomicUsize);
+                impl Drop for Done<'_> {
+                    fn drop(&mut self) {
+                        let _ = self
+                            .0
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+                    }
+                }
+                let _done = Done(&pend);
                 if item.generation != g.load(Ordering::SeqCst) {
                     continue;
                 }
@@ -699,6 +712,49 @@ impl Speaker {
             voice: Arc::new(Mutex::new(cfg.prefs().voice)),
             limit: Arc::new(tokio::sync::Semaphore::new(2)),
             tts,
+            pending,
+        }
+    }
+
+    /// True while anything is queued or playing.
+    pub fn busy(&self) -> bool {
+        self.pending.load(Ordering::SeqCst) > 0
+    }
+
+    /// Says a short progress phrase ("Listing files in Desktop") if Darling is silent right
+    /// now; otherwise drops it. Uses the free voices only (never Fish Audio's daily quota).
+    pub fn narrate(&self, text: &str) {
+        let mode = self.mode();
+        let text = crate::tts::strip_tags(&speakable(text));
+        if mode == TtsMode::Off || text.is_empty() || self.busy() {
+            return;
+        }
+        let audio = (mode == TtsMode::Cloud).then(|| {
+            let (tts, text, voice) = (self.tts.clone(), text.clone(), self.voice());
+            self.rt
+                .spawn(async move { tts.synthesize_light(&text, voice).await.map(|a| a.bytes) })
+        });
+        self.send(text, audio);
+    }
+
+    fn send(&self, text: String, audio: Option<JoinHandle<Option<Vec<u8>>>>) {
+        let system_voice = if self.voice() == Voice::Male {
+            "male1"
+        } else {
+            "female1"
+        };
+        self.pending.fetch_add(1, Ordering::SeqCst);
+        if self
+            .tx
+            .send(Item {
+                generation: self.generation.load(Ordering::SeqCst),
+                text,
+                system_voice,
+                audio,
+            })
+            .is_err()
+        {
+            self.pending.fetch_sub(1, Ordering::SeqCst);
         }
     }
 
@@ -747,17 +803,7 @@ impl Speaker {
                 tts.synthesize(&text, voice).await.map(|a| a.bytes)
             })
         });
-        let system_voice = if self.voice() == Voice::Male {
-            "male1"
-        } else {
-            "female1"
-        };
-        let _ = self.tx.send(Item {
-            generation: self.generation.load(Ordering::SeqCst),
-            text: crate::tts::strip_tags(&text),
-            system_voice,
-            audio,
-        });
+        self.send(crate::tts::strip_tags(&text), audio);
     }
 
     /// Stops speech immediately and drops everything queued.

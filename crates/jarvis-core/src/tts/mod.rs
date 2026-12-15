@@ -194,7 +194,20 @@ impl Tts {
     /// Synthesizes `text` with the best engine available right now. Tags like `[laugh]` reach
     /// only engines that perform them. Returns None only if every engine failed.
     pub async fn synthesize(&self, text: &str, voice: Voice) -> Option<Audio> {
+        self.synthesize_with(text, voice, false).await
+    }
+
+    /// Like [`Tts::synthesize`] but never uses Fish Audio: for short progress phrases, so
+    /// they don't spend the small daily cloud-voice quota that replies need.
+    pub async fn synthesize_light(&self, text: &str, voice: Voice) -> Option<Audio> {
+        self.synthesize_with(text, voice, true).await
+    }
+
+    async fn synthesize_with(&self, text: &str, voice: Voice, light: bool) -> Option<Audio> {
         for engine in self.engines() {
+            if light && engine == Engine::Fish {
+                continue;
+            }
             if !self.usable(engine) {
                 continue;
             }
