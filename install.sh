@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Darling installer for Linux (Ubuntu/Debian, GNOME on X11).
+#
+#   curl -fsSL https://raw.githubusercontent.com/kingjethro999/darling/main/install.sh | bash
+#
+# Downloads the latest .deb from GitHub Releases and installs it with apt, which also pulls
+# in what Darling uses to control the desktop (wmctrl, xdotool, ffmpeg, PipeWire tools).
+# Options:  --version v0.19.0   install a specific release instead of the latest
+#           --dry-run           show what would happen, change nothing
+set -euo pipefail
+
+REPO="kingjethro999/darling"
+VERSION="latest"
+DRY_RUN=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version) VERSION="${2:?--version needs a tag, e.g. v0.19.0}"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+bold=$'\033[1m'; dim=$'\033[2m'; green=$'\033[32m'; red=$'\033[31m'; reset=$'\033[0m'
+ok()   { printf '%s✓%s %s\n' "$green" "$reset" "$*"; }
+step() { printf '%s→%s %s\n' "$bold" "$reset" "$*"; }
+die()  { printf '%s✗ %s%s\n' "$red" "$*" "$reset" >&2; exit 1; }
+
+cat <<'BANNER'
+┌─────────────────────────────────────────────────────────┐
+│                 Darling Installer                       │
+├─────────────────────────────────────────────────────────┤
+│  The self-improving desktop AI that grows with you.     │
+└─────────────────────────────────────────────────────────┘
+BANNER
+
+# ---------------------------------------------------------------- checks
+[ "$(uname -s)" = "Linux" ] || die "This installer is for Linux. On Windows use install.ps1."
+case "$(uname -m)" in
+  x86_64|amd64) ;;
+  *) die "Darling ships for x86_64 only right now (found $(uname -m))." ;;
+esac
+command -v apt-get >/dev/null 2>&1 || die "apt was not found. Darling's package is a .deb for Ubuntu/Debian."
+command -v curl >/dev/null 2>&1 || die "curl is required: sudo apt-get install -y curl"
+ok "prerequisites ok (Linux x86_64, apt, curl)"
+
+if [ "${XDG_SESSION_TYPE:-x11}" = "wayland" ]; then
+  printf '%s! You are on Wayland. Darling controls windows through X11; log in with "Ubuntu on Xorg" for full control.%s\n' "$dim" "$reset"
+fi
+
+# ---------------------------------------------------------------- find the release
+if [ "$VERSION" = "latest" ]; then
+  api="https://api.github.com/repos/$REPO/releases/latest"
+else
+  api="https://api.github.com/repos/$REPO/releases/tags/$VERSION"
+fi
+step "Looking up the ${VERSION} release"
+json="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$api")" \
+  || die "Could not reach GitHub releases for $REPO ($VERSION)."
+url="$(printf '%s' "$json" | grep -o '"browser_download_url": *"[^"]*_amd64\.deb"' | head -n1 | sed 's/.*"\(https[^"]*\)"/\1/')"
+tag="$(printf '%s' "$json" | grep -o '"tag_name": *"[^"]*"' | head -n1 | sed 's/.*"\([^"]*\)"$/\1/')"
+[ -n "$url" ] || die "Release $VERSION has no .deb asset yet."
+ok "found Darling $tag"
+
+if [ "$DRY_RUN" = 1 ]; then
+  echo "Would download: $url"
+  echo "Would run:      sudo apt-get install -y ./$(basename "$url")"
+  exit 0
+fi
+
+# ---------------------------------------------------------------- download + install
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+deb="$tmp/$(basename "$url")"
+step "Downloading $(basename "$url")"
+curl -fL --progress-bar "$url" -o "$deb" || die "Download failed."
+[ -s "$deb" ] || die "The download is empty."
+ok "downloaded"
+
+step "Installing (apt will ask for your password)"
+sudo apt-get install -y "$deb" || die "apt could not install the package."
+ok "Darling $tag installed"
+
+cat <<EOF
+
+${bold}Next${reset}
+  1. Open ${bold}Darling${reset} from your app menu (or run: darling).
+  2. On first launch it walks you through free AI keys (Groq, Gemini, OpenRouter…)
+     with a link to each provider's free sign-up. Keys stay on this computer.
+  3. Say ${bold}"Hey Darling"${reset}, or press Ctrl+Alt+Space, and ask for anything.
+
+${dim}Uninstall any time:  sudo apt-get remove darling${reset}
+EOF
