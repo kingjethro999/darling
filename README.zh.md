@@ -2,6 +2,8 @@
 
 # Darling
 
+> **Note:** this translation predates Darling's installers, Windows support, deep team and learning loop. The [English README](README.md) is current.
+
 一款带 HUD 界面、可真实控制机器的原生 Linux 桌面助手。随处说一声 **"Hey Darling"** 即可。它用 Tauri 2 构建：Rust 后端运行在系统 WebKit 视图中，启动快、内存占用低。
 
 [![CI](https://github.com/kingjethro999/darling/actions/workflows/ci.yml/badge.svg)](https://github.com/kingjethro999/darling/actions/workflows/ci.yml)

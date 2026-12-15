@@ -2,6 +2,8 @@
 
 # Darling
 
+> **Note:** this translation predates Darling's installers, Windows support, deep team and learning loop. The [English README](README.md) is current.
+
 مساعد سطح مكتب أصلي لنظام Linux بواجهة HUD وتحكم حقيقي في الجهاز. قل **"Hey Darling"** من أي مكان. مبني بـ Tauri 2: خلفية Rust في عرض WebKit الخاص بالنظام، لذا يبدأ بسرعة ويستخدم ذاكرة قليلة.
 
 [![CI](https://github.com/kingjethro999/darling/actions/workflows/ci.yml/badge.svg)](https://github.com/kingjethro999/darling/actions/workflows/ci.yml)

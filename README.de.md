@@ -2,6 +2,8 @@
 
 # Darling
 
+> **Note:** this translation predates Darling's installers, Windows support, deep team and learning loop. The [English README](README.md) is current.
+
 Ein nativer Linux-Desktop-Assistent mit HUD-Oberfläche und echter Kontrolle über die Maschine. Sagen Sie **„Hey Darling"** von überall. Gebaut mit Tauri 2: ein Rust-Backend in der System-WebKit-Ansicht, sodass es schnell startet und wenig Speicher braucht.
 
 [![CI](https://github.com/kingjethro999/darling/actions/workflows/ci.yml/badge.svg)](https://github.com/kingjethro999/darling/actions/workflows/ci.yml)
