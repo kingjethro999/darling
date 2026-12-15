@@ -1,4 +1,10 @@
 //! Thin, verified wrappers over the desktop: processes, windows, audio, brightness, media, stats.
+//! Linux uses wmctrl/xdotool, PipeWire, GNOME D-Bus and /proc; Windows goes through
+//! [`crate::win`] (PowerShell). Each public function picks its back end at compile time.
+#![cfg_attr(
+    windows,
+    allow(unreachable_code, unused_variables, dead_code, unused_imports)
+)]
 
 use serde::Serialize;
 use std::{process::Stdio, sync::Mutex, time::Duration};
@@ -119,6 +125,8 @@ pub fn parse_wmctrl(out: &str) -> Vec<Window> {
 }
 
 pub async fn windows() -> Vec<Window> {
+    #[cfg(windows)]
+    return crate::win::windows().await;
     let o = run("wmctrl", &["-lx"], SHORT).await;
     if o.ok {
         parse_wmctrl(&o.stdout)
@@ -142,6 +150,8 @@ pub fn match_windows(wins: &[Window], q: &str) -> Vec<Window> {
 }
 
 pub async fn active_window() -> (u64, String) {
+    #[cfg(windows)]
+    return crate::win::active_window().await;
     let id = run("xdotool", &["getactivewindow"], SHORT).await;
     let name = run("xdotool", &["getactivewindow", "getwindowname"], SHORT).await;
     (id.stdout.parse().unwrap_or(0), name.stdout)
@@ -154,7 +164,7 @@ pub async fn focus(q: &str) -> Result<Window, String> {
         .into_iter()
         .next()
         .ok_or_else(|| format!("No open window matches \"{q}\"."))?;
-    run("wmctrl", &["-i", "-a", &w.id], SHORT).await;
+    window_cmd(&w, "raise").await;
     for _ in 0..10 {
         sleep(Duration::from_millis(60)).await;
         if active_window().await.0 == w.xid() {
@@ -162,6 +172,54 @@ pub async fn focus(q: &str) -> Result<Window, String> {
         }
     }
     Err(format!("\"{}\" did not take focus.", w.title))
+}
+
+/// minimize, maximize, unmaximize, fullscreen, close, or raise (bring to front).
+pub async fn window_cmd(w: &Window, action: &str) -> Out {
+    #[cfg(windows)]
+    return crate::win::window_cmd(w, action).await;
+    match action {
+        "close" => run("wmctrl", &["-i", "-c", &w.id], SHORT).await,
+        "minimize" => run("xdotool", &["windowminimize", &w.xid().to_string()], SHORT).await,
+        "maximize" => {
+            run(
+                "wmctrl",
+                &["-i", "-r", &w.id, "-b", "add,maximized_vert,maximized_horz"],
+                SHORT,
+            )
+            .await
+        }
+        "unmaximize" => {
+            run(
+                "wmctrl",
+                &[
+                    "-i",
+                    "-r",
+                    &w.id,
+                    "-b",
+                    "remove,maximized_vert,maximized_horz",
+                ],
+                SHORT,
+            )
+            .await
+        }
+        "fullscreen" => {
+            run(
+                "wmctrl",
+                &["-i", "-r", &w.id, "-b", "toggle,fullscreen"],
+                SHORT,
+            )
+            .await
+        }
+        _ => run("wmctrl", &["-i", "-a", &w.id], SHORT).await,
+    }
+}
+
+/// Opens a file, folder or URL with the default application.
+pub async fn open(target: &str) -> Out {
+    #[cfg(windows)]
+    return crate::win::open(target).await;
+    run("xdg-open", &[target], Duration::from_secs(5)).await
 }
 
 // ---------------- audio ----------------
@@ -181,6 +239,8 @@ pub fn parse_wpctl_volume(s: &str) -> Option<Volume> {
 }
 
 pub async fn volume() -> Option<Volume> {
+    #[cfg(windows)]
+    return crate::win::volume().await;
     parse_wpctl_volume(
         &run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"], SHORT)
             .await
@@ -191,6 +251,12 @@ pub async fn volume() -> Option<Volume> {
 /// Sets absolute volume (0-100) and verifies by reading it back.
 pub async fn set_volume(percent: u32) -> Result<Volume, String> {
     let p = percent.min(100);
+    #[cfg(windows)]
+    return match crate::win::set_volume(p).await {
+        Some(v) if v.percent.abs_diff(p) <= 1 => Ok(v),
+        Some(v) => Err(format!("Volume reads {}% after setting {p}%.", v.percent)),
+        None => Err("Could not reach the Windows audio device.".into()),
+    };
     let arg = format!("{p}%");
     run(
         "wpctl",
@@ -212,6 +278,12 @@ pub async fn set_volume(percent: u32) -> Result<Volume, String> {
 }
 
 pub async fn set_mute(mute: bool) -> Result<Volume, String> {
+    #[cfg(windows)]
+    return match crate::win::set_mute(mute).await {
+        Some(v) if v.muted == mute => Ok(v),
+        Some(_) => Err("Mute state did not change.".into()),
+        None => Err("Could not reach the Windows audio device.".into()),
+    };
     run(
         "wpctl",
         &[
@@ -260,6 +332,8 @@ fn sysfs_brightness() -> Option<u32> {
 }
 
 pub async fn brightness() -> Option<u32> {
+    #[cfg(windows)]
+    return crate::win::brightness().await;
     let mut args = vec!["call"];
     args.extend(PWR);
     args.extend([
@@ -283,6 +357,22 @@ pub async fn brightness() -> Option<u32> {
 
 pub async fn set_brightness(percent: u32) -> Result<u32, String> {
     let p = percent.clamp(1, 100); // never black out the panel entirely
+    #[cfg(windows)]
+    {
+        let o = crate::win::set_brightness(p).await;
+        if !o.ok {
+            return Err("This screen's brightness can't be set from Windows (external monitors usually can't).".into());
+        }
+        sleep(Duration::from_millis(300)).await;
+        let now = brightness()
+            .await
+            .ok_or("Could not read brightness back.")?;
+        return if now.abs_diff(p) <= 2 {
+            Ok(now)
+        } else {
+            Err(format!("Brightness reads {now}% after setting {p}%."))
+        };
+    }
     let val = format!("<int32 {p}>");
     let mut args = vec!["call"];
     args.extend(PWR);
@@ -349,6 +439,15 @@ fn quoted_after(s: &str, key: &str) -> String {
 }
 
 pub async fn players() -> Vec<Player> {
+    // Windows routes media keys to whichever app holds the media session.
+    #[cfg(windows)]
+    return vec![Player {
+        bus: "media-keys".into(),
+        player: "System media".into(),
+        status: "Unknown".into(),
+        title: String::new(),
+        artist: String::new(),
+    }];
     let names = run(
         "gdbus",
         &[
@@ -395,6 +494,14 @@ pub async fn players() -> Vec<Player> {
 }
 
 pub async fn player_call(bus: &str, method: &str) -> Out {
+    #[cfg(windows)]
+    return match crate::win::media_key(method) {
+        Some(vk) => crate::win::press_vk(vk).await,
+        None => Out {
+            stderr: format!("Unknown media action {method}"),
+            ..Out::default()
+        },
+    };
     let m = format!("org.mpris.MediaPlayer2.Player.{method}");
     run(
         "gdbus",
@@ -508,6 +615,8 @@ pub fn battery() -> Option<Battery> {
 }
 
 pub async fn stats() -> Stats {
+    #[cfg(windows)]
+    return crate::win::stats().await;
     let mut s = Stats::default();
     {
         let mut prev = PREV.lock().unwrap_or_else(|e| e.into_inner());
@@ -570,7 +679,13 @@ pub async fn stats() -> Stats {
     s
 }
 
+#[cfg(not(unix))]
+fn disk_usage(_p: &str) -> Option<(f32, f32)> {
+    None
+}
+
 /// (percent used, GB available to the user) for the filesystem holding `p`.
+#[cfg(unix)]
 fn disk_usage(p: &str) -> Option<(f32, f32)> {
     let st = nix::sys::statvfs::statvfs(p).ok()?;
     let frag = st.fragment_size() as f64;

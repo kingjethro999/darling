@@ -153,7 +153,8 @@ pub fn frame_rms(samples: &[i16]) -> f32 {
     var.sqrt() as f32
 }
 
-/// Live 16 kHz mono microphone stream from PipeWire, read in 20 ms frames.
+/// Live 16 kHz mono microphone stream (PipeWire on Linux, FFmpeg DirectShow on Windows),
+/// read in 20 ms frames.
 pub struct Mic {
     child: Child,
     out: tokio::process::ChildStdout,
@@ -162,6 +163,48 @@ pub struct Mic {
 }
 
 impl Mic {
+    #[cfg(windows)]
+    pub fn open() -> Result<Mic> {
+        let device = crate::win::default_microphone().context(
+            "no microphone found (FFmpeg lists no DirectShow audio device; is FFmpeg installed?)",
+        )?;
+        let input = format!("audio={device}");
+        let rate = RATE.to_string();
+        let mut child = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "dshow",
+                "-audio_buffer_size",
+                "20",
+                "-i",
+                &input,
+                "-ac",
+                "1",
+                "-ar",
+                &rate,
+                "-f",
+                "s16le",
+                "-",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .context("cannot start FFmpeg for the microphone")?;
+        let out = child.stdout.take().context("no audio stream")?;
+        Ok(Mic {
+            child,
+            out,
+            pending: Vec::with_capacity(FRAME * 4),
+            buf: vec![0u8; FRAME * 2],
+        })
+    }
+
+    #[cfg(not(windows))]
     pub fn open() -> Result<Mic> {
         let mut child = Command::new("pw-record")
             .args([
@@ -666,6 +709,21 @@ impl Speaker {
                         .stderr(Stdio::null())
                         .kill_on_drop(true)
                         .spawn(),
+                    #[cfg(windows)]
+                    None => Command::new("powershell")
+                        .args([
+                            "-NoProfile",
+                            "-EncodedCommand",
+                            &crate::win::encode_command(&crate::win::say_script(
+                                &item.text,
+                                item.system_voice == "male1",
+                            )),
+                        ])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .kill_on_drop(true)
+                        .spawn(),
+                    #[cfg(not(windows))]
                     None => Command::new("spd-say")
                         .args(["-w", "-r", "5", "-t", item.system_voice, &item.text])
                         .stdout(Stdio::null())

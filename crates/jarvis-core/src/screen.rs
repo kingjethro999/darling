@@ -1,9 +1,11 @@
-//! Native X11 screen capture (no external tools), PNG archive + JPEG for vision models.
+//! Screen capture — native X11 on Linux, PowerShell/GDI on Windows — saved as PNG, plus a
+//! downscaled JPEG for vision models.
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use image::{ImageBuffer, Rgb, codecs::jpeg::JpegEncoder, imageops::FilterType};
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use x11rb::{
     connection::Connection,
     protocol::xproto::{ConnectionExt, ImageFormat},
@@ -17,6 +19,21 @@ pub struct Shot {
     pub height: u32,
 }
 
+#[cfg(windows)]
+fn grab() -> Result<ImageBuffer<Rgb<u8>, Vec<u8>>> {
+    let tmp = std::env::temp_dir().join(format!("darling-grab-{}.png", std::process::id()));
+    crate::win::capture_png(&tmp).context("screen capture failed")?;
+    let img = image::open(&tmp).context("reading the capture")?.to_rgb8();
+    let _ = std::fs::remove_file(&tmp);
+    Ok(img)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn grab() -> Result<ImageBuffer<Rgb<u8>, Vec<u8>>> {
+    bail!("screen capture isn't supported on this platform yet")
+}
+
+#[cfg(target_os = "linux")]
 fn grab() -> Result<ImageBuffer<Rgb<u8>, Vec<u8>>> {
     let (conn, screen_num) = x11rb::connect(None).context("cannot connect to X display")?;
     let screen = &conn.setup().roots[screen_num];

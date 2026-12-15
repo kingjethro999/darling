@@ -1110,11 +1110,19 @@ const obErr = $("#ob-error");
 const obGo = $<HTMLButtonElement>("#ob-go");
 let obVoice: VoiceName = "female";
 let obMode: "welcome" | "unlock" = "welcome";
+/** Windows has no sudo password: admin mode asks through the Windows permission prompt. */
+const onWindows = /Windows/i.test(navigator.userAgent);
+
+async function enableWindowsAdmin() {
+  applyPrefs(await backend.invoke<Prefs>("unlock_admin", { password: "" }));
+  toast("Admin mode on. Windows will ask your permission for each admin command.");
+}
 
 function openOnboarding(mode: "welcome" | "unlock") {
   obMode = mode;
   const p = prefs;
   $("#ob-profile").hidden = mode === "unlock";
+  $("#ob-admin").hidden = onWindows;
   $("#ob-title").textContent =
     mode === "welcome"
       ? "Hi, I'm Darling."
@@ -1218,7 +1226,8 @@ adminBtn.addEventListener("click", async () => {
   if (prefs?.admin) {
     applyPrefs(await backend.invoke<Prefs>("lock_admin"));
     toast("Admin access locked.");
-  } else openOnboarding("unlock");
+  } else if (onWindows) await enableWindowsAdmin();
+  else openOnboarding("unlock");
 });
 
 // ------------------------------------------------------------------ settings popover
@@ -1599,7 +1608,7 @@ $("#btn-close").addEventListener("click", () => void backend.window("close"));
     }
     // First run: full welcome. Every later launch: ask for the sudo password (it is never stored).
     if (!p.onboarded) openOnboarding("welcome");
-    else if (!p.admin) openOnboarding("unlock");
+    else if (!p.admin && !onWindows) openOnboarding("unlock");
   } catch (e) {
     toast(`Backend unavailable: ${e}`, true);
   }

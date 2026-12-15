@@ -1,4 +1,4 @@
-//! Installed-application index built from `.desktop` files.
+//! Installed-application index: `.desktop` files on Linux, Start-menu shortcuts on Windows.
 
 use std::{
     path::{Path, PathBuf},
@@ -20,6 +20,36 @@ pub struct App {
 }
 
 static CACHE: Mutex<Option<(Instant, Vec<App>)>> = Mutex::new(None);
+
+/// One Start-menu shortcut as an app (Windows). Launching opens the shortcut itself.
+pub fn app_from_shortcut(path: &Path) -> Option<App> {
+    let name = path.file_stem()?.to_string_lossy().into_owned();
+    if crate::win::is_noise_shortcut(&name) {
+        return None;
+    }
+    Some(App {
+        id: path.file_name()?.to_string_lossy().into_owned(),
+        file: path.to_path_buf(),
+        generic: String::new(),
+        keywords: String::new(),
+        wm_class: name.split_whitespace().next().unwrap_or("").to_string(),
+        name,
+    })
+}
+
+fn collect_shortcuts(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() && depth < 3 {
+            collect_shortcuts(&p, depth + 1, out);
+        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+            out.push(p);
+        }
+    }
+}
 
 fn dirs_to_scan() -> Vec<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
@@ -83,6 +113,20 @@ pub fn list_apps() -> Vec<App> {
     }
     let mut seen = std::collections::HashSet::new();
     let mut apps = vec![];
+    if cfg!(windows) {
+        let mut links = vec![];
+        for dir in crate::win::start_menu_dirs() {
+            collect_shortcuts(&dir, 0, &mut links);
+        }
+        links.sort();
+        for app in links.iter().filter_map(|l| app_from_shortcut(l)) {
+            if seen.insert(app.name.to_lowercase()) {
+                apps.push(app);
+            }
+        }
+        *cache = Some((Instant::now(), apps.clone()));
+        return apps;
+    }
     for dir in dirs_to_scan() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;

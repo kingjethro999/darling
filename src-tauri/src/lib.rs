@@ -615,6 +615,17 @@ fn voice_stop(state: tauri::State<'_, AppState>) {
 // ------------------------------------------------------------------ voice
 
 fn play(sound: &Option<PathBuf>, volume: f32) {
+    #[cfg(windows)]
+    if let Some(path) = sound {
+        let _ = std::process::Command::new("ffplay")
+            .args(["-nodisp", "-autoexit", "-loglevel", "quiet", "-volume"])
+            .arg(((volume * 100.0) as u32).min(100).to_string())
+            .arg(path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        return;
+    }
     if let Some(path) = sound {
         let _ = std::process::Command::new("pw-play")
             .arg(format!("--volume={volume}"))

@@ -24,6 +24,24 @@ jobs:
       - name: Test workspace
         run: cargo test --workspace
 
+  windows:
+    # Darling's Windows back end (PowerShell, UAC, FFmpeg dshow) must keep compiling and passing.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test core on Windows
+        run: cargo test -p jarvis-core
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Build HUD (embedded by the shell)
+        run: npm ci && npm run ui:build
+      - name: Check the desktop shell on Windows
+        run: cargo check -p jarvis
+
   frontend:
     runs-on: ubuntu-24.04
     steps:

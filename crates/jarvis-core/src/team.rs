@@ -127,9 +127,10 @@ pub fn parse_plan(text: &str, task: &str, code_hint: bool) -> Plan {
 fn team_brief(tools: &Tools) -> String {
     let servers: Vec<String> = tools.mcp.servers().iter().map(|s| s.name.clone()).collect();
     format!(
-        "Machine: \"{host}\", Ubuntu GNOME X11, home ~. Darling's own source code lives in its git repo (often ~/Desktop/jarvis) — you may improve it like any project.\n\
+        "Machine: \"{host}\" ({os}), home ~. Darling's own source code lives in its git repo (often ~/Desktop/jarvis) — you may improve it like any project.\n\
 MCP servers: {servers}.\n{memory}\nSKILLS (expert playbooks; view one before that kind of work):\n{skills}",
         host = hostname(),
+        os = crate::agent::os_brief(),
         servers = if servers.is_empty() {
             "none".into()
         } else {

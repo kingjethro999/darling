@@ -429,7 +429,7 @@ impl Tools {
                 if !p.exists() {
                     return err(format!("Path does not exist: {}", p.display()));
                 }
-                let o = run("xdg-open", &[&p.to_string_lossy()], Duration::from_secs(5)).await;
+                let o = sys::open(&p.to_string_lossy()).await;
                 json!({ "ok": o.ok || o.timed_out, "path": p })
             }
             "web_search" => self.web_search(s(a, "query").unwrap_or("")).await,
@@ -455,6 +455,14 @@ impl Tools {
                 s(a, "action").unwrap_or("read"),
                 a.get("text").and_then(Value::as_str),
             ),
+            "notify" if cfg!(windows) => {
+                let o = crate::win::notify(
+                    s(a, "title").unwrap_or("Darling"),
+                    s(a, "body").unwrap_or(""),
+                )
+                .await;
+                json!({ "ok": o.ok })
+            }
             "notify" => {
                 let o = run(
                     "notify-send",
@@ -621,12 +629,16 @@ impl Tools {
         let before_ids: std::collections::HashSet<_> =
             before.iter().map(|w| w.id.clone()).collect();
 
-        let o = run(
-            "gio",
-            &["launch", &app.file.to_string_lossy()],
-            Duration::from_secs(8),
-        )
-        .await;
+        let o = if cfg!(windows) {
+            sys::open(&app.file.to_string_lossy()).await
+        } else {
+            run(
+                "gio",
+                &["launch", &app.file.to_string_lossy()],
+                Duration::from_secs(8),
+            )
+            .await
+        };
         if !o.ok && !o.timed_out {
             return err(format!("Launch of {} failed: {}", app.name, o.stderr));
         }
@@ -639,7 +651,7 @@ impl Tools {
             }
         }
         if let Some(w) = before.iter().find(|w| matches_app(w)) {
-            run("wmctrl", &["-i", "-a", &w.id], SHORT).await;
+            sys::window_cmd(w, "raise").await;
             return json!({ "ok": true, "verified": true, "app": app.name, "window": w.title, "note": "Already running; focused its window." });
         }
         json!({ "ok": true, "verified": false, "app": app.name, "note": "Launched, but no window appeared within 8s. It may still be starting or run in the background." })
@@ -665,22 +677,13 @@ impl Tools {
                 {
                     return denied();
                 }
-                run("wmctrl", &["-i", "-c", &w.id], SHORT).await;
+                sys::window_cmd(&w, "close").await;
                 sleep(Duration::from_millis(1200)).await;
                 let still = sys::windows().await.iter().any(|x| x.id == w.id);
                 json!({ "ok": !still, "verified": true, "window": w.title, "note": if still { "Still open — it may be asking to save." } else { "Closed." } })
             }
-            "minimize" => {
-                let o = run("xdotool", &["windowminimize", &w.xid().to_string()], SHORT).await;
-                json!({ "ok": o.ok, "window": w.title })
-            }
-            "maximize" | "unmaximize" | "fullscreen" => {
-                let prop = match action {
-                    "maximize" => "add,maximized_vert,maximized_horz",
-                    "unmaximize" => "remove,maximized_vert,maximized_horz",
-                    _ => "toggle,fullscreen",
-                };
-                let o = run("wmctrl", &["-i", "-r", &w.id, "-b", prop], SHORT).await;
+            "minimize" | "maximize" | "unmaximize" | "fullscreen" => {
+                let o = sys::window_cmd(&w, action).await;
                 json!({ "ok": o.ok, "window": w.title })
             }
             _ => err("Unknown window action."),
@@ -772,7 +775,7 @@ impl Tools {
         if !matches!(u.scheme(), "http" | "https") {
             return err("Only http(s) URLs are allowed.");
         }
-        let o = run("xdg-open", &[u.as_str()], Duration::from_secs(5)).await;
+        let o = sys::open(u.as_str()).await;
         json!({ "ok": o.ok || o.timed_out, "url": u.as_str() })
     }
 
@@ -843,12 +846,16 @@ impl Tools {
             Ok(t) => t,
             Err(e) => return e,
         };
-        let o = run(
-            "xdotool",
-            &["type", "--delay", "6", "--", text],
-            Duration::from_secs(90),
-        )
-        .await;
+        let o = if cfg!(windows) {
+            crate::win::send_keys(&crate::win::sendkeys_text(text)).await
+        } else {
+            run(
+                "xdotool",
+                &["type", "--delay", "6", "--", text],
+                Duration::from_secs(90),
+            )
+            .await
+        };
         json!({ "ok": o.ok, "window": title, "chars": text.chars().count(), "error": (!o.ok).then_some(o.stderr) })
     }
 
@@ -871,9 +878,13 @@ impl Tools {
             Ok(t) => t,
             Err(e) => return e,
         };
-        let mut args = vec!["key", "--clearmodifiers"];
-        args.extend(keys.split_whitespace());
-        let o = run("xdotool", &args, SHORT).await;
+        let o = if cfg!(windows) {
+            crate::win::send_keys(&crate::win::sendkeys_combo(keys)).await
+        } else {
+            let mut args = vec!["key", "--clearmodifiers"];
+            args.extend(keys.split_whitespace());
+            run("xdotool", &args, SHORT).await
+        };
         json!({ "ok": o.ok, "window": title, "keys": keys, "error": (!o.ok).then_some(o.stderr) })
     }
 
@@ -1045,7 +1056,15 @@ impl Tools {
         }
         let has_rg = run("rg", &["--version"], SHORT).await.ok;
         let mut args: Vec<&str> = vec![];
-        let o = if has_rg {
+        let o = if !has_rg && cfg!(windows) {
+            let script = format!(
+                "Get-ChildItem -Path {} -Recurse -File -Include {} -ErrorAction SilentlyContinue | Where-Object {{ $_.FullName -notmatch '\\\\(\\.git|node_modules|target)\\\\' }} | Select-String -Pattern {} -ErrorAction SilentlyContinue | Select-Object -First 200 | ForEach-Object {{ \"$($_.Path):$($_.LineNumber):$($_.Line.Trim())\" }}",
+                crate::win::quote(&root_s),
+                crate::win::quote(glob.unwrap_or("*")),
+                crate::win::quote(pattern)
+            );
+            crate::win::ps(&script, Duration::from_secs(60)).await
+        } else if has_rg {
             args.extend([
                 "-n",
                 "--no-heading",
@@ -1100,6 +1119,16 @@ impl Tools {
             format!("*{name}*")
         };
         let root_s = root.to_string_lossy().into_owned();
+        if cfg!(windows) {
+            let script = format!(
+                "Get-ChildItem -Path {} -Recurse -Depth 8 -Filter {} -ErrorAction SilentlyContinue | Where-Object {{ $_.FullName -notmatch '\\\\(\\.git|node_modules|target)\\\\' }} | Select-Object -First 150 -ExpandProperty FullName",
+                crate::win::quote(&root_s),
+                crate::win::quote(&pat)
+            );
+            let o = crate::win::ps(&script, Duration::from_secs(60)).await;
+            let hits: Vec<&str> = o.stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+            return json!({ "ok": !o.timed_out, "count": hits.len(), "paths": hits });
+        }
         let o = run(
             "find",
             &[
@@ -1372,9 +1401,31 @@ impl Tools {
                 None => return err("Admin access was locked before the command ran."),
             }
         } else {
-            run_opts("/bin/bash", &["-c", command], timeout, dir.as_deref(), None).await
+            if cfg!(windows) {
+                run_opts(
+                    "powershell",
+                    &[
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-Command",
+                        command,
+                    ],
+                    timeout,
+                    dir.as_deref(),
+                    None,
+                )
+                .await
+            } else {
+                run_opts("/bin/bash", &["-c", command], timeout, dir.as_deref(), None).await
+            }
         };
         let mut stderr = o.stderr.clone();
+        if admin && cfg!(windows) && o.code == 1223 {
+            stderr.push_str("\n[Darling: the user declined the Windows administrator prompt.]");
+            return json!({ "ok": false, "denied": true, "note": "The user declined the Windows permission prompt. Do not retry unless they ask again.", "stderr": clip(&stderr, 500) });
+        }
         if admin
             && (stderr.contains("incorrect password")
                 || stderr.contains("no password was provided"))
@@ -1388,6 +1439,9 @@ impl Tools {
     }
 
     async fn processes(&self, sort: &str, limit: usize) -> Value {
+        if cfg!(windows) {
+            return crate::win::processes(sort == "mem", limit).await;
+        }
         let key = if sort == "mem" {
             "--sort=-%mem"
         } else {
@@ -1424,25 +1478,53 @@ impl Tools {
             "sshd",
             "jarvis",
             "darling",
+            // Windows
+            "System",
+            "smss",
+            "csrss",
+            "wininit",
+            "winlogon",
+            "services",
+            "lsass",
+            "svchost",
+            "dwm",
+            "explorer",
         ];
+        let windows = cfg!(windows);
         let name = match (name, pid) {
             (_, Some(p)) => {
                 if p <= 1 || p == std::process::id() as i64 {
                     return err("Refusing to kill that PID.");
                 }
-                let o = run("ps", &["-o", "comm=", "-p", &p.to_string()], SHORT).await;
-                if o.stdout.is_empty() {
+                let name = if windows {
+                    crate::win::process_name(p).await
+                } else {
+                    run("ps", &["-o", "comm=", "-p", &p.to_string()], SHORT)
+                        .await
+                        .stdout
+                };
+                if name.is_empty() {
                     return err(format!("No process with PID {p}."));
                 }
-                o.stdout
+                name
             }
             (Some(n), None) => n.to_string(),
             _ => return err("Give a process name or pid."),
         };
-        if PROTECTED.contains(&name.as_str()) {
+        if PROTECTED
+            .iter()
+            .any(|x| x.eq_ignore_ascii_case(name.trim_end_matches(".exe")))
+        {
             return err(format!("{name} is a core process; refusing."));
         }
-        if pid.is_none() && run("pgrep", &["-x", &name], SHORT).await.stdout.is_empty() {
+        let exists = |n: String| async move {
+            if windows {
+                crate::win::process_exists(&n).await
+            } else {
+                !run("pgrep", &["-x", &n], SHORT).await.stdout.is_empty()
+            }
+        };
+        if pid.is_none() && !exists(name.clone()).await {
             return err(format!(
                 "No process named exactly \"{name}\". Use processes to find it."
             ));
@@ -1460,19 +1542,41 @@ impl Tools {
         {
             return denied();
         }
-        let o = match pid {
-            Some(p) => run("kill", &[&p.to_string()], SHORT).await,
-            None => run("pkill", &["-x", &name], SHORT).await,
+        let o = match (windows, pid) {
+            (true, _) => crate::win::kill(Some(&name), pid).await,
+            (false, Some(p)) => run("kill", &[&p.to_string()], SHORT).await,
+            (false, None) => run("pkill", &["-x", &name], SHORT).await,
         };
         sleep(Duration::from_millis(900)).await;
-        let still = match pid {
-            Some(p) => run("ps", &["-p", &p.to_string()], SHORT).await.ok,
-            None => !run("pgrep", &["-x", &name], SHORT).await.stdout.is_empty(),
+        let still = match (windows, pid) {
+            (true, Some(p)) => !crate::win::process_name(p).await.is_empty(),
+            (false, Some(p)) => run("ps", &["-p", &p.to_string()], SHORT).await.ok,
+            (_, None) => exists(name.clone()).await,
         };
         json!({ "ok": o.ok && !still, "verified": true, "still_running": still })
     }
 
     async fn network(&self, action: &str) -> Value {
+        if cfg!(windows) {
+            return match action {
+                "status" => {
+                    let o = run("netsh", &["wlan", "show", "interfaces"], SHORT).await;
+                    json!({ "ok": o.ok, "wifi": o.stdout.lines().map(str::trim).filter(|l| !l.is_empty()).take(20).collect::<Vec<_>>() })
+                }
+                "wifi_list" => {
+                    let o = run(
+                        "netsh",
+                        &["wlan", "show", "networks"],
+                        Duration::from_secs(15),
+                    )
+                    .await;
+                    json!({ "ok": o.ok, "networks": o.stdout.lines().map(str::trim).filter(|l| l.starts_with("SSID")).take(20).collect::<Vec<_>>() })
+                }
+                _ => err(
+                    "On Windows, switch Wi-Fi or Bluetooth from Quick Settings (Win+A); Darling can't toggle radios there yet.",
+                ),
+            };
+        }
         match action {
             "status" => {
                 let (d, bt) = tokio::join!(
@@ -1544,6 +1648,7 @@ impl Tools {
     }
 
     async fn power(&self, action: &str) -> Value {
+        let win_script = crate::win::power_script(action);
         let (prog, args): (&str, &[&str]) = match action {
             "lock" => ("loginctl", &["lock-session"]),
             "suspend" => ("systemctl", &["suspend"]),
@@ -1570,7 +1675,10 @@ impl Tools {
                 return denied();
             }
         }
-        let o = run(prog, args, SHORT).await;
+        let o = match win_script {
+            Some(script) if cfg!(windows) => crate::win::ps(script, SHORT).await,
+            _ => run(prog, args, SHORT).await,
+        };
         json!({ "ok": o.ok, "action": action, "error": (!o.ok).then_some(o.stderr) })
     }
 }

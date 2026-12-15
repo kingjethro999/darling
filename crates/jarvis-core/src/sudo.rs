@@ -1,11 +1,18 @@
-//! Administrator access. The password lives only in process memory (zeroed on drop),
-//! is verified with `sudo -v` before being kept, and is handed to `sudo` through a
-//! private askpass helper — never on a command line, never on disk, never to the AI.
+//! Administrator access.
+//!
+//! Linux: the password lives only in process memory (zeroed on drop), is verified with
+//! `sudo -v` before being kept, and is handed to `sudo` through a private askpass helper —
+//! never on a command line, never on disk, never to the AI.
+//!
+//! Windows: there is no password at all. Unlocking turns admin mode on; each admin command
+//! then runs through `Start-Process -Verb RunAs`, so Windows shows its own permission
+//! prompt (UAC) and the user approves it there.
+#![cfg_attr(windows, allow(unused_imports, dead_code))]
 
 use anyhow::{Context, Result, bail};
-use std::{
-    os::unix::fs::PermissionsExt, path::PathBuf, process::Stdio, sync::Mutex, time::Duration,
-};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::{path::PathBuf, process::Stdio, sync::Mutex, time::Duration};
 use tokio::{io::AsyncWriteExt, process::Command};
 use zeroize::Zeroizing;
 
@@ -23,6 +30,15 @@ fn runtime_dir() -> PathBuf {
 }
 
 impl Sudo {
+    #[cfg(windows)]
+    pub fn new() -> Result<Self> {
+        Ok(Sudo {
+            password: Mutex::new(None),
+            askpass: PathBuf::new(),
+        })
+    }
+
+    #[cfg(unix)]
     pub fn new() -> Result<Self> {
         let dir = runtime_dir();
         std::fs::create_dir_all(&dir)?;
@@ -51,7 +67,17 @@ impl Sudo {
         *self.password.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
+    /// Windows: turns admin mode on. Each admin command still needs the user's yes in the
+    /// Windows permission prompt, so nothing is stored.
+    #[cfg(windows)]
+    pub async fn unlock(&self, _password: String) -> Result<()> {
+        *self.password.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Zeroizing::new(String::new()));
+        Ok(())
+    }
+
     /// Verifies the password with `sudo -k -S -v` and keeps it only if it is correct.
+    #[cfg(unix)]
     pub async fn unlock(&self, password: String) -> Result<()> {
         let password = Zeroizing::new(password);
         if password.is_empty() {
@@ -83,8 +109,34 @@ impl Sudo {
         Ok(())
     }
 
+    /// Builds an elevated PowerShell run of `command` (Windows asks the user via UAC).
+    /// Returns None if admin mode is off.
+    #[cfg(windows)]
+    pub fn command(&self, command: &str) -> Option<Command> {
+        if !self.unlocked() {
+            return None;
+        }
+        let out = std::env::temp_dir().join(format!(
+            "darling-admin-{}-{}.txt",
+            std::process::id(),
+            chrono::Utc::now().timestamp_millis()
+        ));
+        let script = crate::win::elevated_script(command, &out.to_string_lossy());
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            &crate::win::encode_command(&script),
+        ]);
+        Some(cmd)
+    }
+
     /// Builds a bash invocation where every `sudo` in `command` authenticates with the kept password.
     /// Returns None if admin access is locked.
+    #[cfg(unix)]
     pub fn command(&self, command: &str) -> Option<Command> {
         let pw = self
             .password
@@ -125,6 +177,7 @@ mod tests {
         assert!(!uses_sudo("ls ~/sudoers-notes"));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn locked_by_default_and_rejects_empty() {
         let s = Sudo::new().unwrap();

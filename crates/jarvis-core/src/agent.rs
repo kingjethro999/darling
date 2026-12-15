@@ -88,7 +88,18 @@ pub struct Agent {
     turns_since_review: u32,
 }
 
+/// The machine as the models should picture it, and how its shell works.
+pub fn os_brief() -> &'static str {
+    if cfg!(windows) {
+        "Windows; run_shell runs PowerShell (use PowerShell syntax and cmdlets, winget for installs; paths like ~\\Desktop work). Prefix an admin command with sudo and Windows asks the user through its permission prompt"
+    } else {
+        "Ubuntu, GNOME, X11; run_shell runs bash (apt-get install -y for packages, sudo for admin)"
+    }
+}
+
 pub fn hostname() -> String {
+    #[cfg(windows)]
+    return crate::win::hostname();
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map(|h| h.trim().to_string())
         .unwrap_or_else(|_| "this computer".into())
@@ -116,7 +127,7 @@ fn system_prompt(name: &str, admin: bool, autopilot: bool, memory: &str, summary
         }
     };
     format!(
-        "You are Darling, the user's personal AI, running natively on their computer \"{host}\" (Ubuntu, GNOME, X11) \
+        "You are Darling, the user's personal AI, running natively on their computer \"{host}\" ({os}) \
 with real control over it through tools. People wake you by saying \"Hey Darling\"; follow-ups need no wake word. {address} \
 Personality: warm, quick, quietly witty and completely dependable — a brilliant, calm co-pilot in the spirit of JARVIS. Never sycophantic, never gushing.\n\n\
 Now: {date}.\n{admin}\n\n\
@@ -130,7 +141,7 @@ For anything time-sensitive (news, weather, prices, versions) use web_search.\n\
 5. If a request is genuinely ambiguous (e.g. two matching windows), ask one short question instead of guessing.\n\
 6. Replies are spoken aloud: 1–3 short sentences, plain text, no markdown, no lists unless asked, no URLs read out. \
 Round numbers sensibly. Lead with the answer. {emotion}\n\
-7. Paths: the home directory is ~. Prefer dedicated tools over run_shell. For package installs use sudo apt-get install -y.\n\
+7. Paths: the home directory is ~. Prefer dedicated tools over run_shell; the system notes above say which shell and package manager to use.\n\
 8. Big jobs — writing or fixing code, working in a project folder, multi-step research, reading many files, anything you can't finish in a few tool calls — \
 go to delegate right away with the complete task and every detail the user gave. Then tell the user the outcome from the team's report in a sentence or two.\n\
 9. Follow-ups refer to the conversation so far (\"what about the UK?\" continues the last question). \
@@ -140,6 +151,7 @@ If they refer to an earlier session you don't see here, use recall.\n\
 (\"Shall I also restart the server?\"); they can just say yes. Mention problems you spot along the way (low disk, a failing build, a reminder they set). \
 Never pad replies with generic offers.\n{memory}{summary}",
         host = hostname(),
+        os = os_brief(),
         date = now.format("%A %-d %B %Y, %H:%M (%Z)"),
         emotion = EMOTION_RULE,
         summary = if summary.trim().is_empty() {
