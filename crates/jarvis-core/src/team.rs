@@ -414,7 +414,7 @@ pub async fn run(
                 name: name.into(),
                 args: args.clone(),
             });
-            let r = tools.call(name, &args).await;
+            let r = tools.learn_call(name, &args).await;
             emit(Event::ToolEnd {
                 turn,
                 id,

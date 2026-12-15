@@ -266,8 +266,8 @@ pub fn team_schemas() -> Value {
             ),
             f(
                 "skills",
-                "Skills are expert playbooks (SKILL.md). search or list them, view one before doing that kind of task, save a new one after solving something reusable.",
-                json!({"type":"object","properties":{"action":{"type":"string","enum":["list","search","view","save","patch"]},"name":{"type":"string"},"query":{"type":"string"},"description":{"type":"string"},"body":{"type":"string","description":"markdown steps, for save"},"old":{"type":"string","description":"exact text to replace, for patch"},"new":{"type":"string"}},"required":["action"]}),
+                "Skills are expert playbooks (SKILL.md): search or list them, and view one before doing that kind of task. (Darling's learner writes and improves skills after the work.)",
+                json!({"type":"object","properties":{"action":{"type":"string","enum":["list","search","view"]},"name":{"type":"string"},"query":{"type":"string"}},"required":["action"]}),
             ),
             f(
                 "mcp",
@@ -280,19 +280,23 @@ pub fn team_schemas() -> Value {
 }
 
 /// The background learner's tools: memory and skills only.
+/// Only the learner writes skills, so workers can't fill the library with one-off notes.
 pub fn learning_schemas() -> Value {
-    let keep = ["memory", "skills"];
-    let all = team_schemas();
-    json!(
-        all.as_array()
-            .into_iter()
-            .flatten()
-            .filter(|t| t["function"]["name"]
-                .as_str()
-                .is_some_and(|n| keep.contains(&n)))
-            .cloned()
-            .collect::<Vec<_>>()
-    )
+    let memory = schemas()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| t["function"]["name"] == "memory")
+        .cloned()
+        .unwrap_or_default();
+    json!([
+        memory,
+        { "type": "function", "function": {
+            "name": "skills",
+            "description": "The skill library. list/search/view to find the skill that governs a task; patch it (exact old text from view → new) or save a new class-level skill.",
+            "parameters": {"type":"object","properties":{"action":{"type":"string","enum":["list","search","view","save","patch"]},"name":{"type":"string"},"query":{"type":"string"},"description":{"type":"string","description":"for save: when to use it"},"body":{"type":"string","description":"for save: markdown steps"},"old":{"type":"string","description":"for patch: exact text"},"new":{"type":"string"}},"required":["action"]}
+        } }
+    ])
 }
 
 /// Words to say out loud while a tool runs ("Listing files in Desktop"), or `None` for
@@ -491,8 +495,11 @@ impl Tools {
             "read_file" => {
                 self.read_file(
                     s(a, "path").unwrap_or(""),
-                    n(a, "start").map(|x| x.max(1.0) as usize),
-                    n(a, "lines").map(|x| x.max(1.0) as usize),
+                    // Models often say offset/limit (other agents' names for these).
+                    n(a, "start")
+                        .or(n(a, "offset"))
+                        .map(|x| x.max(1.0) as usize),
+                    n(a, "lines").or(n(a, "limit")).map(|x| x.max(1.0) as usize),
                 )
                 .await
             }
@@ -1725,6 +1732,10 @@ mod tests {
         assert!(quick.contains(&"delegate".into()) && !quick.contains(&"edit_file".into()));
         assert!(team.contains(&"edit_file".into()) && team.contains(&"mcp".into()));
         assert!(!team.contains(&"delegate".into())); // the team can't recurse into itself
+        let learn = names(learning_schemas());
+        assert_eq!(learn, vec!["memory".to_string(), "skills".to_string()]);
+        assert!(learning_schemas().to_string().contains("\"patch\""));
+        assert!(!team_schemas().to_string().contains("\"patch\""));
         assert_eq!(
             narration("list_dir", &json!({"path":"~/Desktop"})).unwrap(),
             "Listing files in Desktop"
