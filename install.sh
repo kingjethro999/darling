@@ -85,7 +85,7 @@ ok "Darling $tag installed"
 cat <<EOF
 
 ${bold}Next${reset}
-  1. Open ${bold}Darling${reset} from your app menu (or run: darling).
+  1. Open ${bold}Darling${reset} from your app menu (or run: jarvis).
   2. On first launch it walks you through free AI keys (Groq, Gemini, OpenRouter…)
      with a link to each provider's free sign-up. Keys stay on this computer.
   3. Say ${bold}"Hey Darling"${reset}, or press Ctrl+Alt+Space, and ask for anything.
