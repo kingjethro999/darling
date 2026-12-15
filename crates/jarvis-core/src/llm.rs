@@ -309,6 +309,19 @@ impl Llm {
         tools: &Value,
         on_text: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Reply> {
+        self.chat_opts(role, messages, tools, false, on_text).await
+    }
+
+    /// `text_only` keeps the tools visible (so the tool history stays valid for every
+    /// provider) but forbids calling them: the model must answer in words.
+    pub async fn chat_opts(
+        &self,
+        role: Role,
+        messages: &[Value],
+        tools: &Value,
+        text_only: bool,
+        on_text: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Reply> {
         let chain = self.chain(role);
         if chain.is_empty() {
             bail!(
@@ -341,7 +354,7 @@ impl Llm {
         for p in ready {
             let mut shown = false;
             match self
-                .stream_once(p, messages, tools, &mut |t| {
+                .stream_once(p, messages, tools, text_only, &mut |t| {
                     shown = true;
                     on_text(t)
                 })
@@ -382,6 +395,7 @@ impl Llm {
         p: &Provider,
         messages: &[Value],
         tools: &Value,
+        text_only: bool,
         on_text: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(String, Vec<ToolCall>)> {
         let messages = prepare(messages, tools, p);
@@ -393,7 +407,7 @@ impl Llm {
         });
         if tools.as_array().is_some_and(|t| !t.is_empty()) {
             body["tools"] = tools.clone();
-            body["tool_choice"] = json!("auto");
+            body["tool_choice"] = json!(if text_only { "none" } else { "auto" });
         }
         if p.model.contains("gpt-oss") {
             body["reasoning_effort"] = json!("low");

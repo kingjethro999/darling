@@ -236,7 +236,26 @@ pub struct LoopCfg<'a> {
     pub result_limit: usize,
     /// The background learner: only memory and skills, never asking, never on screen.
     pub learning: bool,
+    /// Wall-clock budget; when it runs out the model must report with what it has.
+    pub time_budget: Option<std::time::Duration>,
 }
+
+/// Near-identical calls look the same here: digits and spacing are ignored, so
+/// `tail -c 80 f` and `tail -c 60 f` count as one repeated move.
+pub fn call_signature(name: &str, args: &Value) -> String {
+    let a: String = args
+        .to_string()
+        .chars()
+        .filter(|c| !c.is_ascii_digit() && !c.is_whitespace())
+        .collect();
+    format!("{name}:{a}")
+}
+
+/// Calls in the recent window with the same signature that mean the model is circling.
+const REPEAT_LIMIT: usize = 3;
+const REPEAT_WINDOW: usize = 8;
+
+const WRAP_UP: &str = "[Darling] Stop using tools now. Write your final report from what you have already found: what you did, what you verified, and anything left undone.";
 
 fn clip_bytes(s: String, max: usize) -> String {
     if s.len() <= max {
@@ -257,7 +276,20 @@ pub async fn run_loop(
 ) -> Result<LoopOut, String> {
     let turn = cfg.turn;
     let mut actions = vec![];
-    for _ in 0..cfg.max_steps {
+    let started = std::time::Instant::now();
+    let mut recent: Vec<String> = vec![];
+    // The team always ends with a report; the quick brain escalates to the team instead.
+    let report_at_end = cfg.role != Role::Quick;
+    let mut wrap_up = false;
+    let mut delegated = false;
+    for step in 0..=cfg.max_steps {
+        if step == cfg.max_steps {
+            if !report_at_end || wrap_up {
+                break;
+            }
+            history.push(json!({ "role": "user", "content": WRAP_UP }));
+            wrap_up = true;
+        }
         let mut messages = Vec::with_capacity(history.len() + 1);
         messages.push(json!({ "role": "system", "content": cfg.system }));
         messages.extend(history.iter().cloned());
@@ -271,12 +303,23 @@ pub async fn run_loop(
             }
         };
         let reply = llm
-            .chat_as(cfg.role, &messages, cfg.schemas, &mut on_text)
+            .chat_opts(cfg.role, &messages, cfg.schemas, wrap_up, &mut on_text)
             .await
             .map_err(|e| format!("{e:#}"))?;
 
-        if reply.tool_calls.is_empty() {
-            let text = reply.content.trim().to_string();
+        if reply.tool_calls.is_empty() || wrap_up {
+            let mut text = reply.content.trim().to_string();
+            if text.is_empty() && wrap_up {
+                // A model that still won't write: report the evidence ourselves.
+                text = actions
+                    .iter()
+                    .rev()
+                    .take(8)
+                    .map(|a: &Action| format!("{} → {}", a.name, a.summary))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                text = format!("Stopped before finishing. Last steps: {text}");
+            }
             history.push(json!({ "role": "assistant", "content": text }));
             return Ok(LoopOut {
                 text,
@@ -320,7 +363,10 @@ pub async fn run_loop(
             if let Some(words) = tools::narration(&call.name, &args) {
                 emit(Event::Narrate { turn, text: words });
             }
-            let result = if call.name == "delegate" && cfg.role == Role::Quick {
+            let result = if call.name == "delegate" && cfg.role == Role::Quick && delegated {
+                json!({ "ok": false, "error": "Your team already worked on this request this turn. Answer the user from its report now; don't delegate again." })
+            } else if call.name == "delegate" && cfg.role == Role::Quick {
+                delegated = true;
                 let task = args["task"].as_str().unwrap_or_default().to_string();
                 let code = args["kind"] == json!("code");
                 // Boxed: the team runs its own loops through this function.
@@ -350,6 +396,19 @@ pub async fn run_loop(
             });
             let content = clip_bytes(result.to_string(), cfg.result_limit);
             history.push(json!({ "role": "tool", "tool_call_id": call.id, "content": content }));
+            recent.push(call_signature(&call.name, &args));
+        }
+        if recent.len() > REPEAT_WINDOW {
+            recent.drain(..recent.len() - REPEAT_WINDOW);
+        }
+        let circling = recent
+            .last()
+            .is_some_and(|last| recent.iter().filter(|s| *s == last).count() >= REPEAT_LIMIT);
+        let out_of_time = cfg.time_budget.is_some_and(|b| started.elapsed() >= b);
+        if report_at_end && !wrap_up && (circling || out_of_time) {
+            tracing::info!("loop guard: circling={circling} out_of_time={out_of_time}");
+            history.push(json!({ "role": "user", "content": WRAP_UP }));
+            wrap_up = true;
         }
     }
     Ok(LoopOut {
@@ -546,6 +605,7 @@ impl Agent {
             stream: true,
             result_limit: 6_000,
             learning: false,
+            time_budget: None,
         };
         let mut history = std::mem::take(&mut self.history);
         let out = run_loop(&self.llm, &self.tools, &cfg, &mut history, emit).await;
@@ -609,6 +669,15 @@ mod tests {
         assert_eq!(summarize(&json!({"ok":false,"denied":true})), "Declined");
         assert_eq!(summarize(&json!({"ok":false,"error":"nope"})), "nope");
         assert_eq!(summarize(&json!({"ok":true})), "Done");
+    }
+
+    #[test]
+    fn near_identical_calls_share_a_signature() {
+        let a = call_signature("run_shell", &json!({"command":"tail -c 80 f"}));
+        let b = call_signature("run_shell", &json!({"command":"tail -c 60 f"}));
+        let c = call_signature("run_shell", &json!({"command":"head f"}));
+        assert_eq!(a, b);
+        assert_ne!(a, c);
     }
 
     #[test]

@@ -190,7 +190,7 @@ Rules:\n\
 - Do the work with tools; never just describe it. Follow the plan, adapting when results show a better path.\n\
 - Read before you edit. Change files with edit_file (exact text, copied from read_file) or write_file for new files. Keep the project's style.\n\
 - Verify everything: re-read edited files, run the build or tests (run_shell with cwd, timeout up to 600), check outputs. Never claim success without ok: true.\n\
-- Use search_files / find_files to locate things; use web_search or MCP (e.g. context7 for library docs) when you need current facts.\n\
+- Locate code and files with search_files / find_files, not grep or find in run_shell: they skip .git, node_modules and target folders and return in seconds. Read with read_file (start/lines for big files), not cat or sed. Don't repeat a search you already ran; use web_search or MCP (e.g. context7 for library docs) when you need current facts.\n\
 - Shell: non-interactive commands only (-y flags); prefer short focused commands. {approvals}\n\
 - If a step is impossible, say exactly why and what the user can do.\n\
 - Finish with a plain-text report: what you did, what you verified (with evidence), anything left undone.\n\n{brief}",
@@ -313,6 +313,7 @@ pub async fn run(
         stream: false,
         result_limit: 16_000,
         learning: false,
+        time_budget: Some(std::time::Duration::from_secs(6 * 60)),
     };
     let user = if context.is_empty() {
         format!("Task: {task}")
@@ -437,6 +438,7 @@ pub async fn run(
         "issues": verdict["issues"],
         "report": clip(&report, 2_500),
         "steps_run": actions.len(),
+        "note": "Tell the user the outcome from spoken and report, including anything left undone. Don't delegate this again.",
     })
 }
 

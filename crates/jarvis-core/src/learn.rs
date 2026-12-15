@@ -222,6 +222,7 @@ pub async fn review(llm: Arc<Llm>, tools: Arc<Tools>, exchange: Vec<Value>) -> O
         stream: false,
         result_limit: 12_000,
         learning: true,
+        time_budget: Some(std::time::Duration::from_secs(90)),
     };
     let mut history = vec![
         json!({ "role": "user", "content": format!("THE EXCHANGE:\n{}", transcript(&exchange)) }),
