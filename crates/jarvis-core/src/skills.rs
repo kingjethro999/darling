@@ -1,0 +1,437 @@
+//! Skills: folders holding a `SKILL.md` (YAML front matter with `name` and `description`,
+//! then instructions), the format shared by Claude Code, Hermes Agent and `~/.agents`.
+//!
+//! Progressive disclosure, as in Hermes: the team sees only names and one-line
+//! descriptions; it loads a skill's full text when a task calls for it. Darling writes the
+//! skills it learns to `~/.config/darling/skills/`, the only folder it ever writes to.
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Skill {
+    pub name: String,
+    pub description: String,
+    #[serde(skip)]
+    pub file: PathBuf,
+    /// Where it came from: darling, agents, hermes or claude.
+    pub source: &'static str,
+}
+
+pub struct Skills {
+    roots: Vec<(&'static str, PathBuf)>,
+    own: PathBuf,
+}
+
+const MAX_DESC: usize = 140;
+const MAX_BODY: usize = 24_000;
+
+/// Reads `name` and `description` from YAML front matter, including folded (`>`) and
+/// literal (`|`) multi-line values. Falls back to the first prose line for the description.
+pub fn front_matter(text: &str) -> (Option<String>, Option<String>) {
+    let mut name = None;
+    let mut desc = None;
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return (None, first_prose(text));
+    }
+    let fm: Vec<&str> = lines.by_ref().take_while(|l| l.trim() != "---").collect();
+    let mut i = 0;
+    while i < fm.len() {
+        let line = fm[i];
+        if let Some((k, v)) = line.split_once(':')
+            && !line.starts_with([' ', '\t'])
+        {
+            let k = k.trim();
+            let v = v.trim();
+            let value = if v.is_empty() || v.starts_with('>') || v.starts_with('|') {
+                let mut parts = vec![];
+                while i + 1 < fm.len()
+                    && (fm[i + 1].starts_with([' ', '\t']) || fm[i + 1].trim().is_empty())
+                {
+                    i += 1;
+                    if !fm[i].trim().is_empty() {
+                        parts.push(fm[i].trim());
+                    }
+                }
+                parts.join(" ")
+            } else {
+                v.trim_matches(['"', '\'']).to_string()
+            };
+            match k {
+                "name" => name = Some(value),
+                "description" => desc = Some(value),
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    let body: String = lines.collect::<Vec<_>>().join("\n");
+    (name, desc.or_else(|| first_prose(&body)))
+}
+
+fn first_prose(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#') && l != &"---")
+        .map(str::to_string)
+}
+
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max - 1).collect();
+    out.push('…');
+    out
+}
+
+/// A skill name safe to use as a folder name.
+fn slug(name: &str) -> String {
+    let s: String = name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    s.split('-')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+impl Skills {
+    pub fn new() -> Skills {
+        let home = dirs::home_dir().unwrap_or_default();
+        let own = dirs::config_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("darling")
+            .join("skills");
+        Skills::with_roots(
+            own.clone(),
+            vec![
+                ("darling", own),
+                ("agents", home.join(".agents/skills")),
+                ("hermes", home.join(".hermes/skills")),
+                ("claude", home.join(".claude/skills")),
+            ],
+        )
+    }
+
+    pub fn with_roots(own: PathBuf, roots: Vec<(&'static str, PathBuf)>) -> Skills {
+        Skills { roots, own }
+    }
+
+    /// Every skill, first source wins on a name clash (Darling's own, then ~/.agents, …).
+    pub fn all(&self) -> Vec<Skill> {
+        let mut out: Vec<Skill> = vec![];
+        for (source, root) in &self.roots {
+            let mut found = vec![];
+            collect(root, 0, &mut found);
+            for file in found {
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                let (name, desc) = front_matter(&text);
+                let name = name.unwrap_or_else(|| {
+                    file.parent()
+                        .and_then(Path::file_name)
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                });
+                if name.is_empty() || out.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
+                    continue;
+                }
+                out.push(Skill {
+                    name,
+                    description: clip(&desc.unwrap_or_default(), MAX_DESC),
+                    file,
+                    source,
+                });
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    /// Compact catalog for a system prompt: one `name: description` line per skill.
+    pub fn catalog(&self, max_chars: usize) -> String {
+        let mut out = String::new();
+        for s in self.all() {
+            let line = format!("- {}: {}\n", s.name, clip(&s.description, 90));
+            if out.len() + line.len() > max_chars {
+                out.push_str("- … (more: use skills search)\n");
+                break;
+            }
+            out.push_str(&line);
+        }
+        out
+    }
+
+    pub fn search(&self, query: &str) -> Vec<Skill> {
+        let words: Vec<String> = query
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        let mut scored: Vec<(usize, Skill)> = self
+            .all()
+            .into_iter()
+            .filter_map(|s| {
+                let name = s.name.to_lowercase();
+                let hay = format!("{name} {}", s.description.to_lowercase());
+                let score: usize = words
+                    .iter()
+                    .map(|w| {
+                        if name.contains(w.as_str()) {
+                            3
+                        } else {
+                            usize::from(hay.contains(w.as_str()))
+                        }
+                    })
+                    .sum();
+                (score > 0).then_some((score, s))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
+        scored.into_iter().take(12).map(|(_, s)| s).collect()
+    }
+
+    pub fn view(&self, name: &str) -> Value {
+        let Some(s) = self
+            .all()
+            .into_iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name.trim()))
+        else {
+            let near: Vec<String> = self
+                .search(name)
+                .into_iter()
+                .take(5)
+                .map(|s| s.name)
+                .collect();
+            return json!({ "ok": false, "error": format!("No skill named {name}."), "similar": near });
+        };
+        let text = std::fs::read_to_string(&s.file).unwrap_or_default();
+        let dir = s.file.parent().map(Path::to_path_buf).unwrap_or_default();
+        // Linked files (references/, scripts/…) can be read with read_file when needed.
+        let mut files: Vec<String> = vec![];
+        collect_files(&dir, &dir, 0, &mut files);
+        json!({ "ok": true, "name": s.name, "source": s.source, "dir": dir, "files": files, "content": clip(&text, MAX_BODY) })
+    }
+
+    /// Improves a skill in place by exact-text replacement. A skill from another tool's folder
+    /// (~/.agents, ~/.hermes, ~/.claude) is first copied into Darling's own folder, which wins
+    /// on name clashes — so the original that other assistants use is never modified.
+    pub fn patch(&self, name: &str, old: &str, new: &str) -> Value {
+        if old.is_empty() {
+            return json!({ "ok": false, "error": "old is required (exact text from skills view)" });
+        }
+        if let Some(why) = crate::memory::scan(new) {
+            return json!({ "ok": false, "error": why });
+        }
+        let Some(skill) = self
+            .all()
+            .into_iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name.trim()))
+        else {
+            return json!({ "ok": false, "error": format!("No skill named {name}.") });
+        };
+        let file = if skill.source == "darling" {
+            skill.file.clone()
+        } else {
+            let src = skill
+                .file
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default();
+            let dst = self.own.join(slug(&skill.name));
+            if let Err(e) = copy_dir(&src, &dst, 0) {
+                return json!({ "ok": false, "error": format!("Could not copy the skill: {e}") });
+            }
+            dst.join("SKILL.md")
+        };
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        match text.matches(old).count() {
+            0 => {
+                return json!({ "ok": false, "error": "old text not found; view the skill and copy it exactly." });
+            }
+            1 => {}
+            n => {
+                return json!({ "ok": false, "error": format!("old text matches {n} places; quote more of it.") });
+            }
+        }
+        let updated = text.replacen(old, new, 1);
+        if let Err(e) = std::fs::write(&file, &updated) {
+            return json!({ "ok": false, "error": e.to_string() });
+        }
+        let ok = std::fs::read_to_string(&file).is_ok_and(|t| t == updated);
+        json!({ "ok": ok, "verified": true, "name": skill.name, "path": file, "copied_from": (skill.source != "darling").then_some(skill.source) })
+    }
+
+    /// Saves a skill Darling learned. Only writes inside its own skills folder.
+    pub fn save(&self, name: &str, description: &str, body: &str) -> Value {
+        let slug = slug(name);
+        if slug.is_empty() || description.trim().is_empty() || body.trim().is_empty() {
+            return json!({ "ok": false, "error": "name, description and body are all required" });
+        }
+        if let Some(why) = crate::memory::scan(body) {
+            return json!({ "ok": false, "error": why });
+        }
+        let dir = self.own.join(&slug);
+        let file = dir.join("SKILL.md");
+        let desc = description.trim().replace('\n', " ");
+        let text = format!(
+            "---\nname: {slug}\ndescription: {desc}\n---\n\n{}\n",
+            body.trim()
+        );
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, &text)) {
+            return json!({ "ok": false, "error": e.to_string() });
+        }
+        let ok = std::fs::read_to_string(&file).is_ok_and(|t| t == text);
+        json!({ "ok": ok, "verified": true, "name": slug, "path": file })
+    }
+}
+
+impl Default for Skills {
+    fn default() -> Self {
+        Skills::new()
+    }
+}
+
+/// Finds `SKILL.md` files up to three folders deep (category/skill/SKILL.md layouts).
+fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 3 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let p = e.path();
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || name == "node_modules" {
+            continue;
+        }
+        if p.is_dir() {
+            let skill = p.join("SKILL.md");
+            if skill.is_file() {
+                out.push(skill);
+            } else {
+                collect(&p, depth + 1, out);
+            }
+        }
+    }
+}
+
+fn copy_dir(src: &Path, dst: &Path, depth: usize) -> std::io::Result<()> {
+    if depth > 3 {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dst)?;
+    for e in std::fs::read_dir(src)?.flatten() {
+        let (from, to) = (e.path(), dst.join(e.file_name()));
+        if from.is_dir() {
+            copy_dir(&from, &to, depth + 1)?;
+        } else if from.is_file() {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
+    if depth > 2 || out.len() >= 40 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect_files(root, &p, depth + 1, out);
+        } else if let Ok(rel) = p.strip_prefix(root)
+            && rel != Path::new("SKILL.md")
+        {
+            out.push(rel.to_string_lossy().into_owned());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_folded_and_plain_front_matter() {
+        let t = "---\nname: caveman\ndescription: >\n  Terse voice: answer first.\n  Use for brevity.\nother: x\n---\n# Body\n";
+        let (n, d) = front_matter(t);
+        assert_eq!(n.as_deref(), Some("caveman"));
+        assert_eq!(
+            d.as_deref(),
+            Some("Terse voice: answer first. Use for brevity.")
+        );
+        let (n, d) = front_matter("---\nname: \"x\"\ndescription: 'Quoted'\n---\n");
+        assert_eq!((n.as_deref(), d.as_deref()), (Some("x"), Some("Quoted")));
+        let (n, d) = front_matter("# Title\n\nFirst line of prose.\n");
+        assert_eq!((n, d.as_deref()), (None, Some("First line of prose.")));
+    }
+
+    #[test]
+    fn finds_searches_views_and_saves() {
+        let dir = std::env::temp_dir().join(format!("darling-skills-{}", std::process::id()));
+        let agents = dir.join("agents");
+        std::fs::create_dir_all(agents.join("design/apple-design")).unwrap();
+        std::fs::write(
+            agents.join("design/apple-design/SKILL.md"),
+            "---\nname: apple-design\ndescription: Fluid spring animations\n---\nUse springs.",
+        )
+        .unwrap();
+        std::fs::create_dir_all(agents.join("ffmpeg/references")).unwrap();
+        std::fs::write(
+            agents.join("ffmpeg/SKILL.md"),
+            "---\nname: ffmpeg\ndescription: Edit video\n---\nx",
+        )
+        .unwrap();
+        std::fs::write(agents.join("ffmpeg/references/cut.md"), "cut").unwrap();
+        let own = dir.join("own");
+        let s = Skills::with_roots(
+            own.clone(),
+            vec![("darling", own.clone()), ("agents", agents)],
+        );
+        assert_eq!(s.all().len(), 2);
+        assert_eq!(s.search("video")[0].name, "ffmpeg");
+        let v = s.view("FFMPEG");
+        assert_eq!(v["ok"], true);
+        assert!(v["files"].to_string().contains("cut.md"));
+        assert_eq!(s.view("nope")["ok"], false);
+        let saved = s.save(
+            "Release Darling!",
+            "How to cut a release",
+            "1. bump\n2. tag",
+        );
+        assert_eq!(saved["ok"], true);
+        assert_eq!(saved["name"], "release-darling");
+        assert!(s.catalog(10_000).contains("release-darling"));
+        assert_eq!(s.save("x", "d", "token gsk_123")["ok"], false);
+        // Patching an outside skill copies it into Darling's folder; the original is untouched.
+        let p = s.patch("ffmpeg", "x", "Cut with -c copy first");
+        assert_eq!(p["ok"], true, "{p}");
+        assert!(
+            std::fs::read_to_string(own.join("ffmpeg/SKILL.md"))
+                .unwrap()
+                .contains("-c copy")
+        );
+        assert!(std::fs::read_to_string(own.join("ffmpeg/references/cut.md")).is_ok());
+        assert!(
+            std::fs::read_to_string(dir.join("agents/ffmpeg/SKILL.md"))
+                .unwrap()
+                .ends_with("x")
+        );
+        assert_eq!(s.view("ffmpeg")["source"], "darling");
+        assert_eq!(s.patch("ffmpeg", "nope", "y")["ok"], false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

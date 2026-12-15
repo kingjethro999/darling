@@ -9,6 +9,7 @@ pub mod llm;
 pub mod memory;
 pub mod safety;
 pub mod screen;
+pub mod skills;
 pub mod sudo;
 pub mod sys;
 pub mod tools;
