@@ -1,6 +1,6 @@
 //! OpenAI-compatible streaming client with automatic provider fallback.
 
-use crate::config::Provider;
+use crate::config::{Provider, Role, Team};
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -29,6 +29,7 @@ pub struct Reply {
 pub struct Llm {
     http: reqwest::Client,
     providers: Vec<Provider>,
+    team: Team,
     cooldown: Mutex<HashMap<&'static str, Instant>>,
 }
 
@@ -205,7 +206,37 @@ impl Llm {
         Llm {
             http,
             providers,
+            team: Team::default(),
             cooldown: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Adds the deep team's provider chains (see [`Team`]).
+    pub fn with_team(mut self, team: Team) -> Self {
+        self.team = team;
+        self
+    }
+
+    /// True when a large-context team model (or any long-budget provider) is configured.
+    pub fn has_team(&self) -> bool {
+        !self.team.worker.is_empty()
+    }
+
+    /// The model a role tries first, for the activity feed.
+    pub fn first_model(&self, role: Role) -> String {
+        self.chain(role)
+            .first()
+            .map(|p| p.model.clone())
+            .unwrap_or_default()
+    }
+
+    fn chain(&self, role: Role) -> &[Provider] {
+        match role {
+            Role::Quick => &self.providers,
+            r => {
+                let c = self.team.chain(r);
+                if c.is_empty() { &self.providers } else { c }
+            }
         }
     }
 
@@ -218,14 +249,17 @@ impl Llm {
     }
 
     fn available(&self) -> Vec<&Provider> {
+        self.available_in(&self.providers)
+    }
+
+    fn available_in<'a>(&self, chain: &'a [Provider]) -> Vec<&'a Provider> {
         let cd = self.cooldown.lock().unwrap_or_else(|e| e.into_inner());
-        let ready: Vec<_> = self
-            .providers
+        let ready: Vec<_> = chain
             .iter()
             .filter(|p| cd.get(p.name).is_none_or(|t| Instant::now() >= *t))
             .collect();
         if ready.is_empty() {
-            self.providers.iter().collect()
+            chain.iter().collect()
         } else {
             ready
         }
@@ -259,13 +293,52 @@ impl Llm {
         tools: &Value,
         on_text: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Reply> {
-        if self.providers.is_empty() {
+        self.chat_as(Role::Quick, messages, tools, on_text).await
+    }
+
+    /// One complete, non-streamed answer without tools (plans, reviews, summaries).
+    pub async fn complete(&self, role: Role, messages: &[Value]) -> Result<Reply> {
+        self.chat_as(role, messages, &json!([]), &mut |_| {}).await
+    }
+
+    /// [`Llm::chat`] on a role's provider chain.
+    pub async fn chat_as(
+        &self,
+        role: Role,
+        messages: &[Value],
+        tools: &Value,
+        on_text: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Reply> {
+        let chain = self.chain(role);
+        if chain.is_empty() {
             bail!(
                 "No AI provider key found. Add GROQ_API_KEY (or GEMINI/NVIDIA/OPENROUTER) to .env"
             );
         }
         let mut errors = vec![];
-        for p in self.available() {
+        let ready = self.available_in(chain);
+        // Retention beats raw speed: if this conversation only fits a small-budget provider
+        // (Groq's free tier) by dropping earlier turns, and a ready provider holds all of it,
+        // use that one instead.
+        let need = estimate_tokens(
+            serde_json::to_string(messages)
+                .map(|s| s.len())
+                .unwrap_or(0)
+                + tools.to_string().len(),
+        );
+        let fits = |p: &Provider| need <= p.budget;
+        let ready: Vec<&Provider> =
+            if ready.iter().any(|p| fits(p)) && !ready.first().is_some_and(|p| fits(p)) {
+                ready
+                    .iter()
+                    .copied()
+                    .filter(|p| fits(p))
+                    .chain(ready.iter().copied().filter(|p| !fits(p)))
+                    .collect()
+            } else {
+                ready
+            };
+        for p in ready {
             let mut shown = false;
             match self
                 .stream_once(p, messages, tools, &mut |t| {
@@ -324,6 +397,11 @@ impl Llm {
         }
         if p.model.contains("gpt-oss") {
             body["reasoning_effort"] = json!("low");
+        }
+        if !p.fallbacks.is_empty() {
+            let mut models = vec![p.model.clone()];
+            models.extend(p.fallbacks.iter().cloned());
+            body["models"] = json!(models);
         }
         let res = self
             .http
@@ -459,6 +537,7 @@ mod tests {
             model: "m".into(),
             vision: None,
             budget,
+            fallbacks: vec![],
         }
     }
 
@@ -524,6 +603,45 @@ mod tests {
         );
         let o = prepare(&msgs, &json!([]), &provider("groq", 60_000));
         assert!(o[2]["tool_calls"][0].get("extra_content").is_none());
+    }
+
+    #[tokio::test]
+    async fn long_conversation_prefers_a_provider_that_holds_it() {
+        // Both providers are unreachable; the error order shows which was tried first.
+        let mut small = provider("groq", 500);
+        small.base = "http://127.0.0.1:9".into();
+        let mut big = provider("gemini", 60_000);
+        big.base = "http://127.0.0.1:9".into();
+        let llm = Llm::new(vec![small, big]);
+        let long = convo(6, 2_000);
+        let err = llm
+            .chat(&long, &json!([]), &mut |_| {})
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.find("gemini").unwrap() < err.find("groq").unwrap(),
+            "{err}"
+        );
+        let llm = Llm::new(vec![
+            provider_at("groq", 60_000),
+            provider_at("gemini", 60_000),
+        ]);
+        let err = llm
+            .chat(&convo(1, 10), &json!([]), &mut |_| {})
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.find("groq").unwrap() < err.find("gemini").unwrap(),
+            "{err}"
+        );
+    }
+
+    fn provider_at(name: &'static str, budget: usize) -> Provider {
+        let mut p = provider(name, budget);
+        p.base = "http://127.0.0.1:9".into();
+        p
     }
 
     #[test]

@@ -19,6 +19,91 @@ pub struct Provider {
     pub vision: Option<String>,
     /// Max prompt tokens per request (free tiers have small per-minute limits).
     pub budget: usize,
+    /// OpenRouter `models` fallbacks tried server-side, in order, when `model` errors.
+    pub fallbacks: Vec<String>,
+}
+
+/// Which brain a request runs on. `Quick` is the low-latency voice loop; the rest form the
+/// deep team that plans, carries out and reviews long or technical tasks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Quick,
+    Planner,
+    Worker,
+    Coder,
+}
+
+/// Provider chains for the deep team: a large-context OpenRouter model per role first, then
+/// every other configured provider as cross-provider fallback.
+#[derive(Clone, Debug, Default)]
+pub struct Team {
+    pub planner: Vec<Provider>,
+    pub worker: Vec<Provider>,
+    pub coder: Vec<Provider>,
+}
+
+/// Free OpenRouter models that call tools reliably (checked December 2026); each role's
+/// own model comes first and the others are server-side fallbacks. Override with
+/// `DARLING_PLANNER_MODEL`, `DARLING_WORKER_MODEL` and `DARLING_CODER_MODEL`.
+pub const PLANNER_MODEL: &str = "meta/muse-ember-1.1:free";
+pub const WORKER_MODEL: &str = "scaledown/toolcall:free";
+pub const CODER_MODEL: &str = "recursive/flint-v1.1:free";
+const TEAM_FALLBACKS: [&str; 3] = [
+    "z-ai/glm-5.3:free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "meta/muse-ember-1.1:free",
+];
+/// Prompt budget for the 256k-1M context team models: plenty for files and long plans,
+/// small enough that one request stays quick.
+const TEAM_BUDGET: usize = 120_000;
+
+impl Team {
+    pub fn chain(&self, role: Role) -> &[Provider] {
+        match role {
+            Role::Planner => &self.planner,
+            Role::Worker => &self.worker,
+            Role::Coder => &self.coder,
+            Role::Quick => &[],
+        }
+    }
+
+    fn build(
+        openrouter: Option<&str>,
+        get: &dyn Fn(&str) -> Option<String>,
+        rest: &[Provider],
+    ) -> Team {
+        let make = |name: &'static str, env: &str, default: &str| -> Vec<Provider> {
+            let mut chain = vec![];
+            if let Some(key) = openrouter {
+                let model = get(env).unwrap_or_else(|| default.into());
+                let fallbacks = TEAM_FALLBACKS
+                    .iter()
+                    .filter(|m| **m != model)
+                    .take(2)
+                    .map(|m| m.to_string())
+                    .collect();
+                chain.push(Provider {
+                    name,
+                    base: "https://openrouter.ai/api/v1".into(),
+                    key: key.into(),
+                    model,
+                    vision: None,
+                    budget: TEAM_BUDGET,
+                    fallbacks,
+                });
+            }
+            // Bigger budgets first: Gemini and NVIDIA hold long tasks better than Groq.
+            let mut others: Vec<Provider> = rest.to_vec();
+            others.sort_by_key(|p| std::cmp::Reverse(p.budget));
+            chain.extend(others);
+            chain
+        };
+        Team {
+            planner: make("team-planner", "DARLING_PLANNER_MODEL", PLANNER_MODEL),
+            worker: make("team-worker", "DARLING_WORKER_MODEL", WORKER_MODEL),
+            coder: make("team-coder", "DARLING_CODER_MODEL", CODER_MODEL),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +179,10 @@ pub struct Prefs {
     pub follow_up: bool,
     pub spoken: bool,
     pub onboarded: bool,
+    /// Learn from conversations in the background (memory and skills), like Hermes.
+    pub learning: bool,
+    /// Speak up unprompted about things that need attention (battery, disk, memory, heat).
+    pub proactive: bool,
 }
 
 impl Default for Prefs {
@@ -107,6 +196,8 @@ impl Default for Prefs {
             follow_up: true,
             spoken: true,
             onboarded: false,
+            learning: true,
+            proactive: true,
         }
     }
 }
@@ -141,6 +232,7 @@ impl Prefs {
 #[derive(Debug)]
 pub struct Config {
     pub providers: Vec<Provider>,
+    pub team: Team,
     pub groq_key: Option<String>,
     pub transcription_model: String,
     pub openrouter_key: Option<String>,
@@ -211,6 +303,7 @@ impl Config {
                 model: get("GROQ_MODEL").unwrap_or_else(|| "openai/gpt-oss-120b".into()),
                 vision: get("GROQ_VISION_MODEL"),
                 budget: 5_500,
+                fallbacks: vec![],
             });
             // A second Groq model has its own rate-limit bucket and is very fast.
             let fast = get("GROQ_FALLBACK_MODEL").unwrap_or_else(|| "openai/gpt-oss-20b".into());
@@ -222,6 +315,7 @@ impl Config {
                     model: fast,
                     vision: None,
                     budget: 5_500,
+                    fallbacks: vec![],
                 });
             }
         }
@@ -234,6 +328,7 @@ impl Config {
                 vision: Some(model.clone()),
                 model,
                 budget: 60_000,
+                fallbacks: vec![],
             });
         }
         if let Some(key) = get("NVIDIA_API_KEY") {
@@ -247,6 +342,7 @@ impl Config {
                 vision: get("NVIDIA_VISION_MODEL").or_else(|| Some(model.clone())),
                 model,
                 budget: 30_000,
+                fallbacks: vec![],
             });
         }
         if let Some(key) = get("OPENROUTER_API_KEY") {
@@ -257,10 +353,12 @@ impl Config {
                 model: get("OPENROUTER_MODEL").unwrap_or_else(|| "openai/gpt-oss-120b".into()),
                 vision: get("OPENROUTER_VISION_MODEL"),
                 budget: 30_000,
+                fallbacks: vec![],
             });
         }
 
         let openrouter_key = get("OPENROUTER_API_KEY");
+        let team = Team::build(openrouter_key.as_deref(), &get, &providers);
         let tts_mode = match get("DARLING_TTS").as_deref() {
             Some("off") => TtsMode::Off,
             Some("system") => TtsMode::System,
@@ -278,6 +376,7 @@ impl Config {
 
         Config {
             providers,
+            team,
             groq_key: get("GROQ_API_KEY"),
             transcription_model: get("GROQ_TRANSCRIPTION_MODEL")
                 .unwrap_or_else(|| "whisper-large-v3-turbo".into()),
