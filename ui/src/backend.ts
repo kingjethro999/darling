@@ -84,6 +84,8 @@ function preview(): Backend {
     wake_word: true,
     wake_sensitivity: "medium",
     autopilot: true,
+    learning: true,
+    proactive: true,
     follow_up: true,
     spoken: true,
     onboarded: false,
@@ -139,6 +141,29 @@ function preview(): Backend {
       }
       if (cmd === "set_volume") vol = Number(args?.percent);
       if (cmd === "set_brightness") bri = Number(args?.percent);
+      if (cmd === "ask" && /\b(code|build|fix|refactor|project)\b/i.test(String(args?.text))) {
+        // A big job: show the deep team's plan → work → review cycle.
+        const t = ++turn;
+        const at = (ms: number, e: Record<string, unknown>) =>
+          setTimeout(() => emit("agent", { turn: t, ...e }), ms);
+        emit("agent", { kind: "start", turn: t });
+        at(200, { kind: "tool_start", id: "d1", name: "delegate", args: { task: String(args?.text) } });
+        at(300, { kind: "phase", phase: "planning", model: "meta/muse-ember-1.1:free" });
+        at(1100, { kind: "plan", goal: "Fix the failing build", steps: ["Run the build and read the error", "Edit the broken file", "Rebuild and run the tests"] });
+        at(1200, { kind: "phase", phase: "working", model: "recursive/flint-v1.1:free" });
+        at(1400, { kind: "tool_start", id: "w1", name: "run_shell", args: { command: "cargo build" } });
+        at(2300, { kind: "tool_end", id: "w1", name: "run_shell", ok: false, summary: "error[E0308]: mismatched types" });
+        at(2500, { kind: "tool_start", id: "w2", name: "edit_file", args: { path: "~/proj/src/main.rs" } });
+        at(2900, { kind: "tool_end", id: "w2", name: "edit_file", ok: true, summary: "~/proj/src/main.rs" });
+        at(3000, { kind: "tool_start", id: "w3", name: "run_shell", args: { command: "cargo test" } });
+        at(3900, { kind: "tool_end", id: "w3", name: "run_shell", ok: true, summary: "Done" });
+        at(4000, { kind: "phase", phase: "reviewing", model: "meta/muse-ember-1.1:free" });
+        at(4600, { kind: "tool_end", id: "d1", name: "delegate", ok: true, summary: "pass" });
+        const reply = "[chuckle] Fixed it. One type mismatch in main.rs; the build and all tests pass now.";
+        at(4700, { kind: "token", text: reply });
+        at(4800, { kind: "done", text: reply, provider: "groq" });
+        return undefined as T;
+      }
       if (cmd === "ask") {
         const t = ++turn;
         emit("agent", { kind: "start", turn: t });

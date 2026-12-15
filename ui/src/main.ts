@@ -46,6 +46,9 @@ type AgentEvent =
       ok: boolean;
       summary: string;
     }
+  | { kind: "narrate"; turn: number; text: string }
+  | { kind: "phase"; turn: number; phase: string; model: string }
+  | { kind: "plan"; turn: number; goal: string; steps: string[] }
   | { kind: "done"; turn: number; text: string; provider: string }
   | { kind: "error"; turn: number; message: string }
   | { kind: "cancelled" };
@@ -57,6 +60,8 @@ interface Prefs {
   wake_word: boolean;
   wake_sensitivity: WakeSensitivity;
   autopilot: boolean;
+  learning: boolean;
+  proactive: boolean;
   follow_up: boolean;
   spoken: boolean;
   onboarded: boolean;
@@ -588,7 +593,25 @@ const TOOL_LABELS: Record<string, string> = {
   kill_process: "End process",
   network: "Network",
   power: "Power",
+  memory: "Memory",
+  delegate: "Deep team",
+  edit_file: "Edit file",
+  search_files: "Searched files",
+  find_files: "Found files",
+  skills: "Skill",
+  mcp: "MCP",
 };
+
+const PHASE_LABELS: Record<string, string> = {
+  planning: "Planning",
+  working: "Working",
+  reviewing: "Reviewing",
+  fixing: "Fixing",
+};
+
+/** Delivery tags like [laugh] are for the voice; the screen never shows them. */
+const TAG = /\[[a-z][a-z ]{1,24}\]\s?/g;
+const stripTags = (t: string) => t.replace(TAG, "").replace(/\s+([.,!?])/g, "$1");
 
 const now = () =>
   new Date().toLocaleTimeString([], {
@@ -599,8 +622,11 @@ const now = () =>
 
 function argHint(name: string, a: Record<string, unknown>): string {
   const v =
+    a.task ??
     a.name ??
+    a.server ??
     a.query ??
+    a.pattern ??
     a.url ??
     a.path ??
     a.command ??
@@ -658,13 +684,32 @@ function setHeard(text: string) {
   if (heardEl.textContent !== text) heardEl.textContent = text;
 }
 
+/** Holds back a streamed "[tag" until it closes, so tags never flash on screen. */
+let pendingTag = "";
+
 function startReply() {
+  pendingTag = "";
   replyEl.textContent = "";
   replyEl.classList.remove("error");
   replyEl.classList.add("streaming");
 }
 
-function appendReply(text: string) {
+function appendReply(raw: string) {
+  let text = "";
+  for (const ch of pendingTag + raw) {
+    if (pendingTag || ch === "[") {
+      pendingTag = pendingTag.startsWith("[") ? pendingTag + ch : ch;
+      if (ch === "]" || pendingTag.length > 26) {
+        // A finished tag disappears; anything else that only looked like one is shown.
+        if (!/^\[[a-z][a-z ]{1,24}\]$/.test(pendingTag)) text += pendingTag;
+        pendingTag = "";
+      }
+      continue;
+    }
+    text += ch;
+  }
+  pendingTag = pendingTag.startsWith("[") ? pendingTag : "";
+  if (!text) return;
   const nearBottom =
     replyEl.scrollHeight - replyEl.scrollTop - replyEl.clientHeight < 40;
   const span = document.createElement("span");
@@ -677,7 +722,15 @@ function appendReply(text: string) {
 function finishReply(text: string, error = false) {
   replyEl.classList.remove("streaming");
   replyEl.classList.toggle("error", error);
-  if (error || !replyEl.textContent?.trim()) replyEl.textContent = text;
+  pendingTag = "";
+  if (error || !replyEl.textContent?.trim()) replyEl.textContent = stripTags(text);
+}
+
+/** The deep team's current phase row, finished when the next phase starts. */
+let phaseRow: HTMLElement | null = null;
+function closePhase(state = "ok") {
+  if (phaseRow) phaseRow.dataset.state = state;
+  phaseRow = null;
 }
 
 // ------------------------------------------------------------------ agent events
@@ -685,6 +738,7 @@ function finishReply(text: string, error = false) {
 let currentTurn = 0;
 backend.listen<AgentEvent>("agent", (e) => {
   if (e.kind === "cancelled") {
+    closePhase("declined");
     ui.busy = ui.streaming = false;
     finishReply(replyEl.textContent || "Cancelled.");
     refreshState();
@@ -694,6 +748,7 @@ backend.listen<AgentEvent>("agent", (e) => {
   switch (e.kind) {
     case "start":
       currentTurn = e.turn;
+      closePhase();
       ui.busy = true;
       ui.streaming = false;
       startReply();
@@ -728,14 +783,35 @@ backend.listen<AgentEvent>("agent", (e) => {
       }
       break;
     }
+    case "narrate":
+      break; // spoken by the shell; the tool rows already show the step
+    case "phase":
+      closePhase();
+      phaseRow = addFeed(
+        "tool",
+        PHASE_LABELS[e.phase] ?? e.phase,
+        e.model.replace(/:free$/, ""),
+        "run",
+      );
+      break;
+    case "plan":
+      addFeed(
+        "tool",
+        "Plan",
+        e.steps.map((s, i) => `${i + 1}. ${s}`).join("  "),
+        "ok",
+      );
+      break;
     case "done":
+      closePhase();
       ui.busy = ui.streaming = false;
       if (e.provider)
         ui.provider = e.provider === "local" ? ui.provider : e.provider;
       finishReply(e.text);
-      if (e.text) addFeed("reply", e.text, "", "ok");
+      if (e.text) addFeed("reply", stripTags(e.text), "", "ok");
       break;
     case "error":
+      closePhase("fail");
       ui.busy = ui.streaming = false;
       finishReply(e.message, true);
       addFeed("reply", "Request failed", e.message, "fail");
@@ -868,6 +944,8 @@ async function savePrefs(
       | "wake_word"
       | "wake_sensitivity"
       | "autopilot"
+      | "learning"
+      | "proactive"
       | "follow_up"
       | "spoken"
       | "onboarded"
@@ -993,6 +1071,8 @@ function applyPrefs(p: Prefs) {
   $<HTMLInputElement>("#set-spoken").checked = p.spoken;
   $<HTMLInputElement>("#set-follow").checked = p.follow_up;
   $<HTMLInputElement>("#set-autopilot").checked = p.autopilot;
+  $<HTMLInputElement>("#set-learning").checked = p.learning;
+  $<HTMLInputElement>("#set-proactive").checked = p.proactive;
   const sens = $("#set-wake-sens");
   sens
     .querySelectorAll<HTMLButtonElement>("button")
@@ -1226,6 +1306,14 @@ $<HTMLInputElement>("#set-follow").addEventListener(
 $<HTMLInputElement>("#set-autopilot").addEventListener(
   "change",
   (e) => void savePrefs({ autopilot: (e.target as HTMLInputElement).checked }),
+);
+$<HTMLInputElement>("#set-learning").addEventListener(
+  "change",
+  (e) => void savePrefs({ learning: (e.target as HTMLInputElement).checked }),
+);
+$<HTMLInputElement>("#set-proactive").addEventListener(
+  "change",
+  (e) => void savePrefs({ proactive: (e.target as HTMLInputElement).checked }),
 );
 $("#set-wake-sens").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>(
