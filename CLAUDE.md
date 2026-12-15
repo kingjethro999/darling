@@ -1,8 +1,10 @@
 # Darling — agent context & working agreement
 
-Darling is a native Linux desktop assistant (Tauri 2): say "Hey Darling"
-(detected on-device), and it controls the machine through verified tools,
-with spoken replies and an authorization sheet for anything risky.
+Darling is a native desktop assistant (Tauri 2; Linux first, Windows
+supported): say "Hey Darling" (detected on-device), and it controls the
+machine through verified tools, with spoken replies and an authorization
+sheet for anything risky. Big jobs go to a deep team of models, and a
+Hermes-style learning loop grows its memory and skills over time.
 
 ## Commands
 
@@ -15,6 +17,7 @@ with spoken replies and an authorization sheet for anything risky.
 | Rust only                 | `cargo test --workspace`                                 |
 | Format check              | `cargo fmt --check`                                      |
 | Brain/tools smoke (no UI) | `cargo run -p jarvis-core --example smoke -- "question"` |
+| Learner probe             | `cargo run -p jarvis-core --example learn_probe`         |
 | Version-sync check        | `python3 scripts/version_bump.py --check`                |
 | Bump-logic tests          | `python3 scripts/test_version_bump.py`                   |
 | Activate hooks (once)     | `./scripts/setup-hooks.sh`                               |
@@ -47,15 +50,43 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   (Groq -> Groq-fast -> Gemini -> NVIDIA -> OpenRouter, only before any text
   was shown), per-provider cooldowns, context-budget fitting that preserves
   tool-call pairing, Gemini thought-signature adaptation, `vision()`.
-- `agent.rs` — turn loop (max 10 steps, 40-message history, checkpoint
-  rollback on cancel), fastpath first, system prompt rules ("act, don't
-  describe", success only on `ok: true`, spoken-length replies).
-- `tools.rs` — 27 tools behind the `Host` trait (confirm / HUD visibility /
-  timer / voice). Every tool verifies by reading state back. Tool schemas
-  are size-guarded by a test (< ~2,600 tokens): keep descriptions terse.
+- `agent.rs` — `run_loop` shared by every brain (loop guard: repeated
+  near-identical calls, time budgets and the step limit force a text-only
+  report), the quick turn (max 10 steps, 40-message history + rolling
+  summary, checkpoint rollback on cancel, escalation to the team), system
+  prompt rules ("act, don't describe", success only on `ok: true`,
+  spoken-length replies, one optional emotion tag, proactive offers).
+- `llm.rs` also routes a conversation that would only fit Groq by dropping
+  turns to a ready provider that holds all of it (retention over speed).
+- `tools.rs` — tools behind the `Host` trait (confirm / HUD visibility /
+  timer / voice / notice) in three tiers: `quick_schemas` (desktop +
+  memory + recall + delegate; size-guarded by a test, < ~2,600 tokens —
+  keep descriptions terse), `team_schemas` (+ edit/search/find files,
+  skills read-only, MCP) and `learning_schemas` (memory + skill writes).
+  Every tool verifies by reading state back. `narration()` gives the
+  spoken progress phrase for slow tools.
 - `sys.rs` — verified wrappers: `wmctrl`/`xdotool` windows, `wpctl` volume,
   gdbus brightness/MPRIS, `/proc` telemetry. All subprocess calls go through
   `run`/`run_cmd` with hard timeouts.
+- `team.rs` — the deep team behind the quick brain's `delegate` tool:
+  planner (JSON plan) -> worker/coder (`team_schemas`: coding, skills, MCP)
+  -> reviewer (judges the action log) -> one fix round -> optional lesson.
+  Role model chains live in `config::Team` (free OpenRouter models first,
+  then every other provider).
+- `learn.rs` — Hermes' closed loop: background review after turns with
+  signal (memory + skills only, `Tools::learn_call`, never asks), the
+  session archive behind `recall`, and the rolling summary.
+- `memory.rs` — USER.md / MEMORY.md in Hermes' format (§-separated,
+  capped, one entry per fact, injection/secret scan), Hermes' memories
+  merged read-only, the saved session.
+- `skills.rs` — SKILL.md from Darling's folder, ~/.agents, ~/.hermes,
+  ~/.claude; patching an outside skill copies it into Darling's folder.
+- `mcp.rs` — stdio + streamable-HTTP MCP client; servers from
+  ~/.config/darling/mcp.json and Hermes' config.yaml.
+- `watch.rs` — proactive heads-ups (battery, disk, RAM, CPU) with cooldowns.
+- `win.rs` — the Windows back end (PowerShell, UAC, FFmpeg dshow). It
+  compiles everywhere so its parsers are tested on Linux; call sites are
+  `cfg(windows)` / `cfg!(windows)`.
 - `fastpath.rs` — regex intents (volume/brightness/media/mute/lock/
   screenshot/open-app when unambiguous) executed locally, no model call.
 
@@ -76,6 +107,10 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 - Replies are spoken once per finished reply (free-tier TTS quota), not
   per sentence — `voice::Sentences` exists and is tested but intentionally
   unused in the app path.
+- Narration (`Event::Narrate`) is voiced only if the turn is still running
+  after 1.2 s, at most every 4 s, through `Speaker::narrate` (free voices,
+  never Fish) and only into silence; a live turn keeps the follow-up
+  window closed. `watch_loop` speaks proactive alerts when idle.
 
 ## Frontend (`ui/src/`)
 
@@ -162,9 +197,17 @@ docs, and screenshots — refer to keys by name only.
   `voice::Sentences` stays unused until a paid/streaming tier exists.
 - Canvas `shadowBlur` in the reactor core is deliberate (the "light is the
   only effect" look); don't optimize it away without a visual check.
-- GNOME/X11 + PipeWire are assumed throughout (`wmctrl`, `xdotool`,
+- GNOME/X11 + PipeWire are assumed on Linux (`wmctrl`, `xdotool`,
   `wpctl`, gdbus, `pw-record`). Wayland support is a future project, not a
-  bug to patch around in passing.
+  bug to patch around in passing. Windows goes through PowerShell and
+  FFmpeg (installed by install.ps1); no extra native crates.
+- Releases never contain API keys (the owner's decision): users add their
+  own free keys in the first-run sheet. Never bundle `.env` values.
+- Team workers can't write skills; only the learner and the reviewer's
+  lesson can, under Hermes' class-level rules.
+- The pre-commit hook stages the mirrored version files whole
+  (`tauri.conf.json`, `package.json`, Cargo files): commit other edits to
+  those files on their own, or they ride along with whatever commits first.
 - `assets/*.tflite` are legacy openWakeWord variants; the ONNX trio is the
   live path. Keep the `.tflite` files until someone retrains the wake word.
 - Fixed 3-column HUD grid (286 / 1fr / 316) with a 1040px minimum window;
