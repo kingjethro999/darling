@@ -502,7 +502,7 @@ async fn cascade(query: &str, results: &[(String, String)]) -> Option<(String, S
     let fetches = top.iter().map(|u| async move {
         let f = fetch(u, CASCADE).await.ok()?;
         let (_, text) = readable(&f);
-        relevant(query, &text).then(|| (f.url, text))
+        relevant(query, &text).then_some((f.url, text))
     });
     let got = tokio::time::timeout(CASCADE, futures_util::future::join_all(fetches))
         .await
@@ -581,11 +581,12 @@ pub async fn search(http: &reqwest::Client, tavily_key: Option<&str>, query: &st
         out["answer"] = json!(answer);
         out["answer_source"] = json!(url);
     }
-    if instant.is_none() && !results.is_empty() {
-        if let Some((url, text)) = cascade(query, &results).await {
-            out["content"] = json!({ "url": url, "text": clip(&text, EXTRACT_CHARS) });
-            return out;
-        }
+    if instant.is_none()
+        && !results.is_empty()
+        && let Some((url, text)) = cascade(query, &results).await
+    {
+        out["content"] = json!({ "url": url, "text": clip(&text, EXTRACT_CHARS) });
+        return out;
     }
     if instant.is_some() {
         return out;
