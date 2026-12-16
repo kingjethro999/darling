@@ -20,4 +20,5 @@ pub mod tts;
 pub mod voice;
 pub mod wakeword;
 pub mod watch;
+pub mod web;
 pub mod win;

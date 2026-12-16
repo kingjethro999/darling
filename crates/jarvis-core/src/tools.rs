@@ -172,8 +172,13 @@ pub fn schemas() -> Value {
         ),
         f(
             "web_search",
-            "Web search for current facts; returns answer + sources.",
+            "Search the web for current facts: answer, links, best page text.",
             json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})
+        ),
+        f(
+            "read_page",
+            "Read a web page as text; offset continues a long page.",
+            json!({"type":"object","properties":{"url":{"type":"string"},"offset":{"type":"number"}},"required":["url"]})
         ),
         f(
             "look_at_screen",
@@ -617,6 +622,7 @@ pub fn narration(name: &str, a: &Value) -> Option<String> {
             ),
         },
         "web_search" => format!("Checking the web for {}", short("query")),
+        "read_page" => "Reading the page".into(),
         "open_app" => format!("Opening {}", short("name")),
         "window_action" => match s(a, "action") {
             Some("close") => format!("Closing {}", short("query")),
@@ -726,7 +732,21 @@ impl Tools {
                 let o = sys::open(&p.to_string_lossy()).await;
                 json!({ "ok": o.ok || o.timed_out, "path": p })
             }
-            "web_search" => self.web_search(s(a, "query").unwrap_or("")).await,
+            "web_search" => {
+                crate::web::search(
+                    self.llm.http(),
+                    self.cfg.tavily_key.as_deref(),
+                    s(a, "query").unwrap_or(""),
+                )
+                .await
+            }
+            "read_page" => {
+                crate::web::read_page(
+                    s(a, "url").unwrap_or(""),
+                    n(a, "offset").unwrap_or(0.0).max(0.0) as usize,
+                )
+                .await
+            }
             "look_at_screen" => {
                 self.look(s(a, "question").unwrap_or("Describe what is on the screen."))
                     .await
@@ -1074,31 +1094,6 @@ impl Tools {
         }
         let o = sys::open(u.as_str()).await;
         json!({ "ok": o.ok || o.timed_out, "url": u.as_str() })
-    }
-
-    async fn web_search(&self, query: &str) -> Value {
-        let Some(key) = &self.cfg.tavily_key else {
-            return err("No TAVILY_API_KEY set; use open_url with a Google search.");
-        };
-        let res = self
-            .llm
-            .http()
-            .post("https://api.tavily.com/search")
-            .bearer_auth(key)
-            .json(&json!({ "query": query, "max_results": 5, "include_answer": true, "search_depth": "basic" }))
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await;
-        let v: Value = match res {
-            Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
-            Ok(r) => return err(format!("Search failed: HTTP {}", r.status())),
-            Err(e) => return err(format!("Search failed: {e}")),
-        };
-        let results: Vec<_> = v["results"]
-            .as_array()
-            .map(|rs| rs.iter().map(|r| json!({ "title": r["title"], "url": r["url"], "snippet": clip(r["content"].as_str().unwrap_or(""), 500) })).collect())
-            .unwrap_or_default();
-        json!({ "ok": true, "answer": v["answer"], "results": results })
     }
 
     async fn capture(&self) -> Result<screen::Shot, String> {
