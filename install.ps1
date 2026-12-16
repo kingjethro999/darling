@@ -8,10 +8,12 @@
 # permission prompt (UAC) when you approve them; no password is ever stored.
 #   -Version v0.19.0   install a specific release instead of the latest
 #   -DryRun            show what would happen, change nothing
+#   -SkipVerify        install a release that has no SHA256SUMS (older than v0.24)
 
 param(
     [string]$Version = "latest",
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$SkipVerify
 )
 
 $ErrorActionPreference = "Stop"
@@ -73,6 +75,26 @@ Step "Downloading $($asset.name)"
 Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $setup
 if ((Get-Item $setup).Length -le 0) { Die "The download is empty." }
 Ok "downloaded"
+
+# The release lists the SHA-256 of every file; a download that doesn't match is refused.
+if (-not $SkipVerify) {
+    $sums = $release.assets | Where-Object { $_.name -eq "SHA256SUMS" } | Select-Object -First 1
+    if (-not $sums) {
+        Remove-Item $setup -Force -ErrorAction SilentlyContinue
+        Die "Release $($release.tag_name) publishes no SHA256SUMS, so the download can't be verified. Re-run with -SkipVerify only if you trust it."
+    }
+    $listing = (Invoke-WebRequest -Uri $sums.browser_download_url -UseBasicParsing).Content
+    if ($listing -is [byte[]]) { $listing = [System.Text.Encoding]::UTF8.GetString($listing) }
+    $line = ($listing -split "`n") | Where-Object { $_ -match ("\s\*?" + [regex]::Escape($asset.name) + "\s*$") } | Select-Object -First 1
+    if (-not $line) { Remove-Item $setup -Force -ErrorAction SilentlyContinue; Die "SHA256SUMS doesn't list $($asset.name)." }
+    $want = ($line -split "\s+")[0].ToLower()
+    $got = (Get-FileHash -Algorithm SHA256 -Path $setup).Hash.ToLower()
+    if ($want -ne $got) {
+        Remove-Item $setup -Force -ErrorAction SilentlyContinue
+        Die "Checksum mismatch for $($asset.name): the download is corrupt or not the published file. Nothing was installed."
+    }
+    Ok "checksum verified"
+}
 
 Step "Installing"
 $p = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru

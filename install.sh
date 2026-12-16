@@ -8,17 +8,20 @@
 # and PyGObject with AT-SPI for working inside apps).
 # Options:  --version v0.19.0   install a specific release instead of the latest
 #           --dry-run           show what would happen, change nothing
+#           --skip-verify       install a release that has no SHA256SUMS (older than v0.24)
 set -euo pipefail
 
 REPO="kingjethro999/darling"
 VERSION="latest"
 DRY_RUN=0
+VERIFY=1
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:?--version needs a tag, e.g. v0.19.0}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    --skip-verify) VERIFY=0; shift ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -61,6 +64,7 @@ json="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$api")" \
   || die "Could not reach GitHub releases for $REPO ($VERSION)."
 url="$(printf '%s' "$json" | grep -o '"browser_download_url": *"[^"]*_amd64\.deb"' | head -n1 | sed 's/.*"\(https[^"]*\)"/\1/')"
 tag="$(printf '%s' "$json" | grep -o '"tag_name": *"[^"]*"' | head -n1 | sed 's/.*"\([^"]*\)"$/\1/')"
+sums_url="$(printf '%s' "$json" | grep -o '"browser_download_url": *"[^"]*/SHA256SUMS"' | head -n1 | sed 's/.*"\(https[^"]*\)"/\1/')"
 [ -n "$url" ] || die "Release $VERSION has no .deb asset yet."
 ok "found Darling $tag"
 
@@ -78,6 +82,18 @@ step "Downloading $(basename "$url")"
 curl -fL --progress-bar "$url" -o "$deb" || die "Download failed."
 [ -s "$deb" ] || die "The download is empty."
 ok "downloaded"
+
+# The release lists the SHA-256 of every file; a download that doesn't match is refused.
+if [ "$VERIFY" = 1 ]; then
+  [ -n "$sums_url" ] || die "Release $tag publishes no SHA256SUMS, so the download can't be verified. Re-run with --skip-verify only if you trust it."
+  command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required to verify the download (coreutils)."
+  curl -fsSL "$sums_url" -o "$tmp/SHA256SUMS" || die "Could not download SHA256SUMS."
+  want="$(grep " $(basename "$deb")\$" "$tmp/SHA256SUMS" | awk '{print $1}' | head -n1)"
+  [ -n "$want" ] || die "SHA256SUMS doesn't list $(basename "$deb")."
+  got="$(sha256sum "$deb" | awk '{print $1}')"
+  [ "$want" = "$got" ] || die "Checksum mismatch for $(basename "$deb"): the download is corrupt or not the published file. Nothing was installed."
+  ok "checksum verified"
+fi
 
 step "Installing (apt will ask for your password)"
 sudo apt-get install -y "$deb" || die "apt could not install the package."
