@@ -49,6 +49,9 @@ pub struct Tools {
     pub agents: Arc<crate::agents::Agents>,
     /// The last window read by the `ui` tool; ids in the model's hands point into it.
     ui_snap: std::sync::Mutex<Option<crate::ui::Snapshot>>,
+    /// Where the pointer was after Darling's last app action, and when: if it has moved
+    /// since, the user has taken over.
+    ui_pointer: std::sync::Mutex<Option<((i64, i64), std::time::Instant)>>,
 }
 
 pub const HUD_TITLE: &str = "Darling";
@@ -687,6 +690,7 @@ impl Tools {
             schedule,
             agents: Arc::new(crate::agents::Agents::default()),
             ui_snap: std::sync::Mutex::new(None),
+            ui_pointer: std::sync::Mutex::new(None),
         }
     }
 
@@ -948,6 +952,9 @@ impl Tools {
                 return err("steps can't contain steps");
             }
             let r = self.ui_one(&step, false).await;
+            if r["user_took_over"] == json!(true) {
+                return r;
+            }
             let ok = r["ok"] == json!(true);
             done.push(json!({ "step": i + 1, "action": step["action"], "ok": ok, "result": r.get("did").or(r.get("error")).or(r.get("note")).cloned() }));
             if !ok {
@@ -978,9 +985,38 @@ impl Tools {
         }
     }
 
+    /// A new request from the user: wherever they left the mouse is fine.
+    pub fn ui_new_turn(&self) {
+        *self.ui_pointer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Remembers where the pointer is after an action of Darling's.
+    async fn ui_mark_pointer(&self) {
+        let p = crate::ui::pointer().await;
+        *self.ui_pointer.lock().unwrap_or_else(|e| e.into_inner()) =
+            p.map(|p| (p, std::time::Instant::now()));
+    }
+
+    /// True when the user moved the mouse since Darling's last action in this run of work
+    /// (actions more than 30 s apart don't count as one run).
+    async fn ui_user_took_over(&self) -> bool {
+        let last = *self.ui_pointer.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((expected, _)) = last.filter(|(_, at)| at.elapsed() < Duration::from_secs(30))
+        else {
+            return false;
+        };
+        crate::ui::pointer()
+            .await
+            .is_some_and(|now| crate::ui::took_over(expected, now))
+    }
+
     async fn ui_one(&self, a: &Value, reread: bool) -> Value {
         use crate::ui;
         let action = s(a, "action").unwrap_or("read");
+        if action != "read" && self.ui_user_took_over().await {
+            *self.ui_pointer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return json!({ "ok": false, "user_took_over": true, "error": "The user moved the mouse, so Darling stopped and handed control back. Don't continue; say in a few words where you got to." });
+        }
         if action == "read" {
             return match ui::read(s(a, "window")).await {
                 Ok(snap) => {
@@ -1097,6 +1133,7 @@ impl Tools {
             }
             other => return err(format!("Unknown ui action {other}.")),
         };
+        self.ui_mark_pointer().await;
         let ok = did["ok"] == json!(true);
         if !reread {
             return json!({ "ok": ok, "did": did });

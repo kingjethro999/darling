@@ -330,6 +330,49 @@ pub async fn act(el: &Element, op: &str, text: Option<&str>) -> Value {
     json!({ "ok": true, "via": "mouse", "at": [x, y] })
 }
 
+/// Where the mouse pointer is now, in screen pixels.
+pub async fn pointer() -> Option<(i64, i64)> {
+    #[cfg(windows)]
+    {
+        let o = crate::win::ps(
+            "Add-Type -AssemblyName System.Windows.Forms; Add-Type -Namespace D -Name P -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();'; [void][D.P]::SetProcessDPIAware(); $p = [System.Windows.Forms.Cursor]::Position; \"$($p.X) $($p.Y)\"",
+            crate::sys::SHORT,
+        )
+        .await;
+        let mut it = o.stdout.split_whitespace().filter_map(|n| n.parse().ok());
+        return Some((it.next()?, it.next()?));
+    }
+    #[cfg(not(windows))]
+    {
+        let o = crate::sys::run(
+            "xdotool",
+            &["getmouselocation", "--shell"],
+            crate::sys::SHORT,
+        )
+        .await;
+        parse_mouse_location(&o.stdout)
+    }
+}
+
+/// `xdotool getmouselocation --shell` output → (x, y).
+pub fn parse_mouse_location(out: &str) -> Option<(i64, i64)> {
+    let get = |k: &str| {
+        out.lines()
+            .find_map(|l| l.strip_prefix(k))
+            .and_then(|v| v.trim().parse::<i64>().ok())
+    };
+    Some((get("X=")?, get("Y=")?))
+}
+
+/// The user moved the mouse since Darling's last action: they are taking over (Skydive
+/// stops the moment the physical mouse moves).
+pub fn took_over(expected: (i64, i64), now: (i64, i64)) -> bool {
+    (expected.0 - now.0).abs() > TAKEOVER_PX || (expected.1 - now.1).abs() > TAKEOVER_PX
+}
+
+/// Pointer movement that counts as the user's hand, not jitter.
+pub const TAKEOVER_PX: i64 = 40;
+
 /// The screen size in pixels (for the 0–1000 grid).
 pub async fn screen_size() -> Option<(u32, u32)> {
     #[cfg(windows)]
@@ -475,6 +518,17 @@ mod tests {
         assert!(risky("Search flights").is_none());
         assert!(risky("Sender settings").is_none(), "whole words only");
         assert!(risky("Next").is_none());
+    }
+
+    #[test]
+    fn mouse_location_and_takeover() {
+        assert_eq!(
+            parse_mouse_location("X=812\nY=440\nSCREEN=0\nWINDOW=123\n"),
+            Some((812, 440))
+        );
+        assert_eq!(parse_mouse_location("garbage"), None);
+        assert!(!took_over((100, 100), (120, 90)), "jitter isn't a takeover");
+        assert!(took_over((100, 100), (400, 100)));
     }
 
     #[test]

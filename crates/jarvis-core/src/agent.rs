@@ -464,6 +464,7 @@ pub async fn run_loop(
                 tools.call(&call.name, &args).await
             };
             let ok = result["ok"] == json!(true);
+            let took_over = result["user_took_over"] == json!(true);
             let summary = summarize(&result);
             emit(Event::ToolEnd {
                 turn,
@@ -482,6 +483,32 @@ pub async fn run_loop(
                 tools::fence(&call.name, clip_bytes(result.to_string(), cfg.result_limit));
             history.push(json!({ "role": "tool", "tool_call_id": call.id, "content": content }));
             recent.push(call_signature(&call.name, &args));
+            // The user grabbed the mouse: stop now, like Skydive's hardware priority. Any
+            // calls left in this batch are answered as skipped so the history stays paired.
+            if took_over {
+                let done: std::collections::HashSet<&str> = history
+                    .iter()
+                    .filter(|m| m["role"] == "tool")
+                    .filter_map(|m| m["tool_call_id"].as_str())
+                    .collect();
+                let skipped: Vec<String> = reply
+                    .tool_calls
+                    .iter()
+                    .filter(|c| !done.contains(c.id.as_str()))
+                    .map(|c| c.id.clone())
+                    .collect();
+                for id in skipped {
+                    history.push(json!({ "role": "tool", "tool_call_id": id, "content": "{\"ok\":false,\"error\":\"Skipped: the user took over.\"}" }));
+                }
+                let text = "You took the mouse, so I stopped. It's all yours.".to_string();
+                history.push(json!({ "role": "assistant", "content": text }));
+                return Ok(LoopOut {
+                    text,
+                    provider: "local".into(),
+                    finished: true,
+                    actions,
+                });
+            }
         }
         if recent.len() > REPEAT_WINDOW {
             recent.drain(..recent.len() - REPEAT_WINDOW);
@@ -639,6 +666,7 @@ impl Agent {
         }
         let checkpoint = self.history.len();
         self.in_flight = Some(checkpoint);
+        self.tools.ui_new_turn();
         self.history
             .push(json!({ "role": "user", "content": text }));
 
