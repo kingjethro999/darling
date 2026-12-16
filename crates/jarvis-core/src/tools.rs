@@ -202,8 +202,8 @@ pub fn schemas() -> Value {
         ),
         f(
             "look_at_screen",
-            "Look at the screen and answer a question about it.",
-            json!({"type":"object","properties":{"question":{"type":"string"}},"required":["question"]})
+            "Look at the screen (or only one window) and answer a question about it.",
+            json!({"type":"object","properties":{"question":{"type":"string"},"window":{"type":"string","description":"title/app; only that window is seen"}},"required":["question"]})
         ),
         f(
             "take_screenshot",
@@ -790,8 +790,11 @@ impl Tools {
                 .await
             }
             "look_at_screen" => {
-                self.look(s(a, "question").unwrap_or("Describe what is on the screen."))
-                    .await
+                self.look(
+                    s(a, "question").unwrap_or("Describe what is on the screen."),
+                    s(a, "window"),
+                )
+                .await
             }
             "take_screenshot" => match self.capture().await {
                 Ok(shot) => {
@@ -1206,10 +1209,29 @@ impl Tools {
                 {
                     return denied();
                 }
-                let Some((w, h)) = ui::screen_size().await else {
-                    return err("Couldn't read the screen size.");
+                // A grid position from a one-window look is relative to that window.
+                let (px, py) = match s(a, "window") {
+                    Some(q) => {
+                        let Some(win) = sys::match_windows(&sys::windows().await, q)
+                            .into_iter()
+                            .next()
+                        else {
+                            return err(format!("No open window matches \"{q}\"."));
+                        };
+                        let Some(r) = sys::window_rect(&win).await else {
+                            return err("Couldn't find where that window is on screen.");
+                        };
+                        let (dx, dy) =
+                            ui::grid_to_screen(x, y, r[2].max(1) as u32, r[3].max(1) as u32);
+                        (r[0] + dx, r[1] + dy)
+                    }
+                    None => {
+                        let Some((w, h)) = ui::screen_size().await else {
+                            return err("Couldn't read the screen size.");
+                        };
+                        ui::grid_to_screen(x, y, w, h)
+                    }
                 };
-                let (px, py) = ui::grid_to_screen(x, y, w, h);
                 self.host.set_hud_visible(false);
                 self.host.highlight([px - 24, py - 24, 48, 48], what);
                 sleep(Duration::from_millis(HIGHLIGHT_MS)).await;
@@ -1485,11 +1507,31 @@ impl Tools {
     }
 
     async fn capture(&self) -> Result<screen::Shot, String> {
+        self.capture_window(None).await
+    }
+
+    /// A screenshot, cut to `window` when given (other windows and notifications stay out
+    /// of what the model sees).
+    async fn capture_window(&self, window: Option<&str>) -> Result<screen::Shot, String> {
         // Password managers and keyrings are blacked out before the image exists anywhere.
         let hide = sys::sensitive_rects().await;
+        let only = match window {
+            Some(q) => {
+                let w = sys::match_windows(&sys::windows().await, q)
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| format!("No open window matches \"{q}\"."))?;
+                Some(
+                    sys::window_rect(&w)
+                        .await
+                        .ok_or("Couldn't find where that window is on screen.")?,
+                )
+            }
+            None => None,
+        };
         self.host.set_hud_visible(false);
         sleep(Duration::from_millis(280)).await;
-        let shot = tokio::task::spawn_blocking(move || screen::capture_hiding(&hide))
+        let shot = tokio::task::spawn_blocking(move || screen::capture_hiding(&hide, only))
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r.map_err(|e| format!("{e:#}")));
@@ -1497,16 +1539,29 @@ impl Tools {
         shot
     }
 
-    async fn look(&self, question: &str) -> Value {
-        let shot = match self.capture().await {
+    async fn look(&self, question: &str, window: Option<&str>) -> Value {
+        let shot = match self.capture_window(window).await {
             Ok(s) => s,
             Err(e) => return err(e),
         };
         let question = format!(
-            "{question}\n\nWhen asked where something is, give its centre as (x, y) on a 0-1000 grid of the whole screenshot (0,0 top left)."
+            "{question}\n\nWhen asked where something is, give its centre as (x, y) on a 0-1000 grid of the whole screenshot (0,0 top left).{}",
+            if window.is_some() {
+                " This screenshot shows one window only."
+            } else {
+                ""
+            }
         );
         match self.llm.vision(&question, &shot.data_url).await {
-            Ok(answer) => json!({ "ok": true, "answer": answer, "screenshot": shot.path }),
+            Ok(answer) => {
+                let mut v = json!({ "ok": true, "answer": answer, "screenshot": shot.path });
+                if let Some(w) = window {
+                    v["note"] = json!(format!(
+                        "Positions are on a 0-1000 grid of this window; to click one, use ui click_at with window \"{w}\"."
+                    ));
+                }
+                v
+            }
             Err(e) => err(format!("{e:#}")),
         }
     }

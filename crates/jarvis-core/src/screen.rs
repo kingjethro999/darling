@@ -76,13 +76,38 @@ pub fn black_out(img: &mut ImageBuffer<Rgb<u8>, Vec<u8>>, rects: &[[i64; 4]]) {
 }
 
 pub fn capture() -> Result<Shot> {
-    capture_hiding(&[])
+    capture_hiding(&[], None)
 }
 
-/// A screenshot with `hide` rectangles blacked out before it is saved or encoded.
-pub fn capture_hiding(hide: &[[i64; 4]]) -> Result<Shot> {
+/// The part of `img` inside `rect` (clamped to the image); the whole image when empty.
+pub fn crop(img: &ImageBuffer<Rgb<u8>, Vec<u8>>, rect: [i64; 4]) -> ImageBuffer<Rgb<u8>, Vec<u8>> {
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    let (x0, y0) = (rect[0].clamp(0, w), rect[1].clamp(0, h));
+    let (x1, y1) = (
+        (rect[0] + rect[2]).clamp(0, w),
+        (rect[1] + rect[3]).clamp(0, h),
+    );
+    if x1 - x0 < 8 || y1 - y0 < 8 {
+        return img.clone();
+    }
+    image::imageops::crop_imm(
+        img,
+        x0 as u32,
+        y0 as u32,
+        (x1 - x0) as u32,
+        (y1 - y0) as u32,
+    )
+    .to_image()
+}
+
+/// A screenshot with `hide` rectangles blacked out, optionally cut to one window, before it
+/// is saved or encoded.
+pub fn capture_hiding(hide: &[[i64; 4]], only: Option<[i64; 4]>) -> Result<Shot> {
     let mut img = grab()?;
     black_out(&mut img, hide);
+    if let Some(r) = only {
+        img = crop(&img, r);
+    }
     let dir = dirs::picture_dir()
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
         .join("Darling");
@@ -125,5 +150,11 @@ mod tests {
         assert_eq!(img.get_pixel(9, 9), &Rgb([0, 0, 0]));
         assert_eq!(img.get_pixel(0, 0), &Rgb([255, 255, 255]));
         assert_eq!(img.get_pixel(5, 5), &Rgb([255, 255, 255]));
+        assert_eq!(crop(&img, [2, 2, 3, 3]).dimensions(), (3, 3));
+        assert_eq!(
+            crop(&img, [8, 8, 50, 50]).dimensions(),
+            (10, 10),
+            "too small: whole image"
+        );
     }
 }
