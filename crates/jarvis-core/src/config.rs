@@ -275,6 +275,8 @@ pub struct Config {
     /// Gemini native-audio model used as a fallback voice.
     pub gemini_tts_model: String,
     pub tavily_key: Option<String>,
+    /// The user's mail account for `email` (Gmail app password or SMTP_*), if set.
+    pub email: Option<crate::email::Account>,
     /// `DARLING_WAKE_THRESHOLD` (0.3–0.99), which overrides the sensitivity setting.
     wake_threshold_override: Option<f32>,
     pub data_dir: PathBuf,
@@ -485,6 +487,7 @@ impl Config {
             gemini_tts_model: get("DARLING_GEMINI_TTS_MODEL")
                 .unwrap_or_else(|| "gemini-2.5-flash-preview-tts".into()),
             tavily_key: get("TAVILY_API_KEY"),
+            email: crate::email::Account::from_vars(&get),
             wake_threshold_override: get("DARLING_WAKE_THRESHOLD")
                 .and_then(|v| v.parse::<f32>().ok())
                 .map(|t| t.clamp(0.3, 0.99)),

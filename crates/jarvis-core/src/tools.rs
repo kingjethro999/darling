@@ -286,6 +286,11 @@ pub fn schemas() -> Value {
             json!({"type":"object","properties":{"action":{"type":"string","enum":["lock","suspend","logout","reboot","shutdown"]}},"required":["action"]})
         ),
         f(
+            "email",
+            "Send an email from the user's own account (asks first, showing the exact text). Draft from the user's words.",
+            json!({"type":"object","properties":{"to":{"type":"string","description":"addresses, comma-separated"},"cc":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"},"attachments":{"type":"array","items":{"type":"string"},"description":"file paths"}},"required":["to","subject","body"]})
+        ),
+        f(
             "recall",
             "Search past sessions for what was said or decided.",
             json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})
@@ -439,6 +444,10 @@ const GROUPS: &[(&[&str], &[&str])] = &[
             "sound like",
             "speak",
         ],
+    ),
+    (
+        &["email"],
+        &["email", "e-mail", "mail", "gmail", "inbox", "send"],
     ),
     (
         &["agents"],
@@ -837,6 +846,7 @@ impl Tools {
                 json!({ "ok": o.ok })
             }
             "remind" => self.remind(a),
+            "email" => self.email(a).await,
             "ui" => self.ui_tool(a).await,
             "agents" => err("Only the main conversation can start background agents."),
             // Older sessions called the timer tool by its old name.
@@ -2025,6 +2035,94 @@ impl Tools {
                 }
             }
             _ => err("action must be servers, tools or call"),
+        }
+    }
+
+    /// Sends mail from the user's account. Always asks, showing recipients, subject, body
+    /// and attachments exactly as they will go out (even on autopilot: it can't be unsent).
+    async fn email(&self, a: &Value) -> Value {
+        let Some(acct) = self.cfg.email.as_ref() else {
+            return err(
+                "Email isn't set up. Add GMAIL_USER and GMAIL_APP_PASSWORD (a Google app password from myaccount.google.com/apppasswords) to ~/.config/darling/.env, then restart Darling.",
+            );
+        };
+        let to = match crate::email::parse_recipients(s(a, "to").unwrap_or("")) {
+            Ok(v) if !v.is_empty() => v,
+            Ok(_) => return err("to is required"),
+            Err(e) => return err(e),
+        };
+        let cc = match crate::email::parse_recipients(s(a, "cc").unwrap_or("")) {
+            Ok(v) => v,
+            Err(e) => return err(e),
+        };
+        let mut attachments = vec![];
+        let mut total = 0u64;
+        let mut sensitive = false;
+        for p in a
+            .get("attachments")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let path = expand_path(p);
+            match std::fs::metadata(&path) {
+                Ok(m) if m.is_file() => total += m.len(),
+                _ => return err(format!("Attachment not found: {}", path.display())),
+            }
+            sensitive |= safety::is_sensitive_path(&path.to_string_lossy());
+            attachments.push(path);
+        }
+        if total > crate::email::MAX_ATTACH_BYTES {
+            return err(
+                "Attachments are over 18 MB; upload them with cloud and send the link instead.",
+            );
+        }
+        let draft = crate::email::Draft {
+            to,
+            cc,
+            subject: s(a, "subject").unwrap_or("").to_string(),
+            body: a
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            attachments,
+        };
+        let list = |v: &[lettre::message::Mailbox]| {
+            v.iter()
+                .map(|m| m.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut detail = format!("From: {}\nTo: {}\n", acct.user, list(&draft.to));
+        if !draft.cc.is_empty() {
+            detail.push_str(&format!("Cc: {}\n", list(&draft.cc)));
+        }
+        detail.push_str(&format!(
+            "Subject: {}\n\n{}",
+            draft.subject,
+            clip(&draft.body, 1500)
+        ));
+        for p in &draft.attachments {
+            detail.push_str(&format!("\n📎 {}", p.display()));
+        }
+        if sensitive {
+            detail.push_str("\n\n⚠ An attachment is in a sensitive location (keys, credentials or a browser profile).");
+        }
+        if !self.approve(true, "Send this email?", detail).await {
+            return denied();
+        }
+        match crate::email::send(acct, &draft).await {
+            Ok(reply) => json!({
+                "ok": true,
+                "verified": true,
+                "sent_to": list(&draft.to),
+                "subject": draft.subject,
+                "attachments": draft.attachments.len(),
+                "server": clip(&reply, 120),
+            }),
+            Err(e) => err(e),
         }
     }
 

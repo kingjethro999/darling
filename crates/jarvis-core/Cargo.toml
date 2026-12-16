@@ -26,6 +26,7 @@ tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
 tokio = { version = "1.54", features = ["full"] }
 tracing = "0.1"
 zeroize = "1"
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-native-tls"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", features = ["signal", "fs"] }
