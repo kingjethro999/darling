@@ -1130,14 +1130,15 @@ fn wake_dir(app: &AppHandle) -> Option<PathBuf> {
     res.join("hey_darling.onnx").exists().then_some(res)
 }
 
-/// Always-on "Hey Darling" listener. Pauses while Darling is listening, transcribing or speaking,
-/// so it never hears itself. On detection the same mic stream continues into command capture,
-/// so words spoken straight after the wake phrase are not lost.
 /// The wake score needed while Darling is speaking.
 fn barge_in_threshold(normal: f32) -> f32 {
     (normal + 0.2).clamp(0.85, 0.97)
 }
 
+/// Always-on "Hey Darling" listener. Pauses while Darling is listening or transcribing; while
+/// it speaks, it keeps listening at a stricter threshold so the user can interrupt. On
+/// detection the same mic stream continues into command capture, so words spoken straight
+/// after the wake phrase are not lost.
 fn spawn_wake_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let Some(dir) = wake_dir(&app) else {
