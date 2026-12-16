@@ -254,9 +254,45 @@ pub async fn report(cfg: &Config, online: bool, wake_ready: bool) -> String {
     redact(&out)
 }
 
+/// A new GitHub issue, pre-filled with the version, the system and a short template.
+/// Nothing personal goes in the address; the user attaches the saved report themselves,
+/// after reading it (isair/jarvis's issue report, EricTechPro/jarvis's bug template).
+pub fn issue_url(report_file: &str) -> String {
+    let body = format!(
+        "**What happened**\n\n\n**What I expected**\n\n\n**Steps to make it happen again**\n1. \n\n\
+         ---\nDarling {} on {} ({}).\n\n\
+         Diagnostics: please attach `{report_file}` from your Downloads folder (drag it into this box). \
+         Keys, emails and your home folder are already removed; have a look before you attach it.",
+        env!("CARGO_PKG_VERSION"),
+        crate::agent::os_brief(),
+        std::env::consts::ARCH,
+    );
+    reqwest::Url::parse_with_params(
+        &format!("https://github.com/{}/issues/new", crate::update::REPO),
+        &[
+            ("title", "Problem: "),
+            ("body", body.as_str()),
+            ("labels", "bug"),
+        ],
+    )
+    .map(String::from)
+    .unwrap_or_else(|_| format!("https://github.com/{}/issues/new", crate::update::REPO))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_link_is_prefilled_and_private() {
+        let u = issue_url("darling-diagnostics-20261216-1400.log");
+        assert!(u.starts_with("https://github.com/kingjethro999/darling/issues/new?title=Problem"));
+        assert!(u.contains("darling-diagnostics-20261216-1400.log"));
+        assert!(u.contains(env!("CARGO_PKG_VERSION")));
+        if let Some(home) = dirs::home_dir() {
+            assert!(!u.contains(&*home.to_string_lossy()));
+        }
+    }
 
     #[test]
     fn keys_and_personal_details_are_removed() {

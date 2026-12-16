@@ -1473,6 +1473,20 @@ $("#set-diag-btn").addEventListener("click", async () => {
     btn.textContent = "Save diagnostics";
   }
 });
+$("#set-report-btn").addEventListener("click", async () => {
+  const btn = $<HTMLButtonElement>("#set-report-btn");
+  btn.disabled = true;
+  try {
+    const path = await backend.invoke<string>("report_problem");
+    toast(
+      `Opened a new issue on GitHub. Attach ${path.split(/[\\/]/).pop()} from Downloads; keys and personal details are already removed.`,
+    );
+  } catch (e) {
+    toast(`Couldn't start the report: ${e}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
 $("#set-admin-btn").addEventListener("click", () => {
   toggleSettings(false);
   adminBtn.click();

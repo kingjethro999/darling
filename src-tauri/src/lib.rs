@@ -987,7 +987,23 @@ fn remove_local_model() -> Result<(), String> {
 /// Opens a provider's free-key page in the default browser. Only catalog URLs, never arbitrary ones.
 #[tauri::command]
 fn open_key_page(env: String) -> Result<(), String> {
-    let url = keys::spec(&env).ok_or("Unknown key.")?.url;
+    open_link(keys::spec(&env).ok_or("Unknown key.")?.url)
+}
+
+/// Saves the redacted diagnostics report and opens a pre-filled GitHub issue to attach it to.
+#[tauri::command]
+async fn report_problem(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    let path = save_diagnostics(state).await?;
+    let file = std::path::Path::new(&path)
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    open_link(&jarvis_core::diag::issue_url(&file))?;
+    Ok(path)
+}
+
+/// Opens a web address in the default browser.
+fn open_link(url: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let mut cmd = {
         let mut c = std::process::Command::new("cmd");
@@ -1833,6 +1849,7 @@ pub fn run() {
             remove_local_model,
             restart_app,
             open_key_page,
+            report_problem,
             voice_stop
         ])
         .run(tauri::generate_context!())
