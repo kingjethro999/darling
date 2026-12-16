@@ -73,6 +73,10 @@ interface Prefs {
   online: boolean;
   /** The local model Darling can think with offline, if any. */
   local_model: string | null;
+  /** Chosen microphone id or name; "" for the system default. */
+  mic: string;
+  /** ISO 639-1 code; "" to detect. */
+  language: string;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => {
@@ -960,6 +964,8 @@ async function savePrefs(
       | "follow_up"
       | "spoken"
       | "onboarded"
+      | "mic"
+      | "language"
     >
   >,
 ) {
@@ -1085,6 +1091,7 @@ function applyPrefs(p: Prefs) {
   $<HTMLInputElement>("#set-autopilot").checked = p.autopilot;
   $<HTMLInputElement>("#set-learning").checked = p.learning;
   $<HTMLInputElement>("#set-proactive").checked = p.proactive;
+  $<HTMLSelectElement>("#set-lang").value = p.language ?? "";
   const sens = $("#set-wake-sens");
   sens
     .querySelectorAll<HTMLButtonElement>("button")
@@ -1253,6 +1260,7 @@ function toggleSettings(open = settings.hidden) {
     segmenteds.get($("#set-voice"))?.sync(false);
     segmenteds.get($("#set-wake-sens"))?.sync(false);
     void syncKeysSummary();
+    void syncMics();
     // Materializes from the gear that summoned it — and exits back the same way.
     place(settings, { opacity: 0, y: -6, scale: 0.94 });
     springTo(settings, {
@@ -1335,6 +1343,34 @@ $<HTMLInputElement>("#set-learning").addEventListener(
 $<HTMLInputElement>("#set-proactive").addEventListener(
   "change",
   (e) => void savePrefs({ proactive: (e.target as HTMLInputElement).checked }),
+);
+interface MicDevice {
+  id: string;
+  name: string;
+}
+/** Fills the microphone list; a saved mic that's unplugged stays listed as missing. */
+async function syncMics() {
+  const sel = $<HTMLSelectElement>("#set-mic");
+  let mics: MicDevice[] = [];
+  try {
+    mics = await backend.invoke<MicDevice[]>("list_mics");
+  } catch (e) {
+    console.error(e);
+  }
+  const want = prefs?.mic ?? "";
+  sel.replaceChildren(new Option("System default", ""));
+  for (const m of mics) sel.append(new Option(m.name, m.id));
+  if (want && !mics.some((m) => m.id === want || m.name === want))
+    sel.append(new Option(`${want} (not connected)`, want));
+  sel.value = want;
+}
+$<HTMLSelectElement>("#set-mic").addEventListener(
+  "change",
+  (e) => void savePrefs({ mic: (e.target as HTMLSelectElement).value }),
+);
+$<HTMLSelectElement>("#set-lang").addEventListener(
+  "change",
+  (e) => void savePrefs({ language: (e.target as HTMLSelectElement).value }),
 );
 $("#set-wake-sens").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>(

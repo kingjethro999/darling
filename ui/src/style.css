@@ -1263,6 +1263,20 @@ kbd {
     border-color 140ms,
     box-shadow 180ms;
 }
+.field select {
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 11px;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font: 400 14px var(--sans);
+  outline: none;
+}
+.field select:focus {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 4px rgba(116, 226, 255, 0.07);
+}
 .field input:focus {
   border-color: var(--line-strong);
   box-shadow: 0 0 0 4px rgba(116, 226, 255, 0.07);

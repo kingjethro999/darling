@@ -109,6 +109,8 @@ function preview(): Backend {
     providers: ["groq"],
     online: true,
     local_model: null as string | null,
+    mic: "",
+    language: "",
   };
   let vol = 42;
   let bri = 63;
@@ -170,6 +172,11 @@ function preview(): Backend {
         return true as T;
       }
       if (cmd === "remove_local_model") return undefined as T;
+      if (cmd === "list_mics")
+        return [
+          { id: "alsa_input.pci-analog", name: "Built-in Audio Analog Stereo" },
+          { id: "alsa_input.usb-yeti", name: "Yeti Stereo Microphone" },
+        ] as T;
       if (cmd === "set_volume") vol = Number(args?.percent);
       if (cmd === "set_brightness") bri = Number(args?.percent);
       if (cmd === "ask" && /\b(code|build|fix|refactor|project)\b/i.test(String(args?.text))) {
