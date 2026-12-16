@@ -636,6 +636,7 @@ struct PrefsView {
     local_model: Option<String>,
     mic: String,
     language: String,
+    start_at_login: bool,
 }
 
 fn view(st: &AppState, p: &Prefs) -> PrefsView {
@@ -668,6 +669,7 @@ fn view(st: &AppState, p: &Prefs) -> PrefsView {
             .map(|p| p.model.clone()),
         mic: p.mic.clone(),
         language: p.language.clone(),
+        start_at_login: p.start_at_login,
     }
 }
 
@@ -685,6 +687,7 @@ struct PrefsPatch {
     proactive: Option<bool>,
     mic: Option<String>,
     language: Option<String>,
+    start_at_login: Option<bool>,
 }
 
 // ------------------------------------------------------------------ commands
@@ -742,8 +745,7 @@ fn get_prefs(state: tauri::State<'_, AppState>) -> PrefsView {
 #[tauri::command]
 fn save_prefs(app: AppHandle, patch: PrefsPatch) -> Result<PrefsView, String> {
     let st = app.state::<AppState>();
-    let p = st
-        .cfg
+    st.cfg
         .update_prefs(|p| {
             if let Some(n) = patch.name {
                 p.name = n.trim().chars().take(40).collect();
@@ -789,6 +791,19 @@ fn save_prefs(app: AppHandle, patch: PrefsPatch) -> Result<PrefsView, String> {
             }
         })
         .map_err(|e| format!("Could not save preferences: {e}"))?;
+    if let Some(on) = patch.start_at_login {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let result = jarvis_core::autostart::set(on, &exe);
+        let p = st
+            .cfg
+            .update_prefs(|p| p.start_at_login = jarvis_core::autostart::is_on(&exe))
+            .map_err(|e| format!("Could not save preferences: {e}"))?;
+        if let Err(e) = result {
+            let _ = app.emit("prefs", view(&st, &p));
+            return Err(format!("Couldn't change starting at login: {e}"));
+        }
+    }
+    let p = st.cfg.prefs().clone();
     st.apply_speech_prefs(&p);
     let v = view(&st, &p);
     let _ = app.emit("prefs", &v);
@@ -1718,13 +1733,26 @@ pub fn run() {
             let warm = llm.clone();
             tauri::async_runtime::spawn(async move { warm.warm_up().await });
             spawn_wake_loop(handle.clone());
-            if let Some(w) = app.get_webview_window("main") {
-                w.show()?;
-                w.set_focus()?;
-            }
+            // Started at login: stay in the tray, quietly listening for the wake word.
+            let background = std::env::args().any(|a| a == jarvis_core::autostart::BACKGROUND_FLAG);
             let prefs = cfg.prefs().clone();
-            if !cfg.providers.is_empty() && prefs.onboarded {
-                st.speaker.say(&greeting(prefs.title()));
+            if prefs.start_at_login
+                && let Ok(exe) = std::env::current_exe()
+                && !jarvis_core::autostart::is_on(&exe)
+            {
+                // The app moved (an update or a reinstall elsewhere): point the entry here.
+                if let Err(e) = jarvis_core::autostart::set(true, &exe) {
+                    tracing::warn!("start at login: {e}");
+                }
+            }
+            if !background {
+                if let Some(w) = app.get_webview_window("main") {
+                    w.show()?;
+                    w.set_focus()?;
+                }
+                if !cfg.providers.is_empty() && prefs.onboarded {
+                    st.speaker.say(&greeting(prefs.title()));
+                }
             }
             Ok(())
         })

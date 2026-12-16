@@ -214,6 +214,8 @@ pub struct Prefs {
     pub mic: String,
     /// The language the user speaks (ISO 639-1, e.g. "fr"); empty to detect it.
     pub language: String,
+    /// Start Darling (hidden, in the tray) when the user logs in. Off until they choose it.
+    pub start_at_login: bool,
 }
 
 impl Default for Prefs {
@@ -231,6 +233,7 @@ impl Default for Prefs {
             proactive: true,
             mic: String::new(),
             language: String::new(),
+            start_at_login: false,
         }
     }
 }

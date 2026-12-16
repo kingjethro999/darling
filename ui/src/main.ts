@@ -62,6 +62,8 @@ interface Prefs {
   autopilot: boolean;
   learning: boolean;
   proactive: boolean;
+  /** Start in the tray at login (absent in older previews). */
+  start_at_login?: boolean;
   follow_up: boolean;
   spoken: boolean;
   onboarded: boolean;
@@ -969,6 +971,7 @@ async function savePrefs(
       | "onboarded"
       | "mic"
       | "language"
+      | "start_at_login"
     >
   >,
 ) {
@@ -1094,6 +1097,7 @@ function applyPrefs(p: Prefs) {
   $<HTMLInputElement>("#set-autopilot").checked = p.autopilot;
   $<HTMLInputElement>("#set-learning").checked = p.learning;
   $<HTMLInputElement>("#set-proactive").checked = p.proactive;
+  $<HTMLInputElement>("#set-login").checked = !!p.start_at_login;
   $<HTMLSelectElement>("#set-lang").value = p.language ?? "";
   const sens = $("#set-wake-sens");
   sens
@@ -1240,6 +1244,7 @@ async function finishWelcome() {
       name: obName.value.trim(),
       voice: obVoice,
       onboarded: true,
+      start_at_login: $<HTMLInputElement>("#ob-login").checked,
     });
 }
 
@@ -1406,6 +1411,11 @@ $<HTMLInputElement>("#set-learning").addEventListener(
 $<HTMLInputElement>("#set-proactive").addEventListener(
   "change",
   (e) => void savePrefs({ proactive: (e.target as HTMLInputElement).checked }),
+);
+$<HTMLInputElement>("#set-login").addEventListener(
+  "change",
+  (e) =>
+    void savePrefs({ start_at_login: (e.target as HTMLInputElement).checked }),
 );
 interface MicDevice {
   id: string;
