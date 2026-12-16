@@ -140,6 +140,8 @@ struct AppState {
     /// The agent turn now running (0 when idle), so late narration is dropped.
     live_turn: AtomicU64,
     last_narration: Mutex<Option<std::time::Instant>>,
+    /// The chosen microphone was missing and the user has been told.
+    mic_missing: AtomicBool,
 }
 
 impl AppState {
@@ -520,6 +522,8 @@ struct PrefsView {
     online: bool,
     /// The local model in use, when one is set up ("qwen3:8b").
     local_model: Option<String>,
+    mic: String,
+    language: String,
 }
 
 fn view(st: &AppState, p: &Prefs) -> PrefsView {
@@ -550,6 +554,8 @@ fn view(st: &AppState, p: &Prefs) -> PrefsView {
             .iter()
             .find(|p| p.local)
             .map(|p| p.model.clone()),
+        mic: p.mic.clone(),
+        language: p.language.clone(),
     }
 }
 
@@ -565,6 +571,8 @@ struct PrefsPatch {
     onboarded: Option<bool>,
     learning: Option<bool>,
     proactive: Option<bool>,
+    mic: Option<String>,
+    language: Option<String>,
 }
 
 // ------------------------------------------------------------------ commands
@@ -654,6 +662,18 @@ fn save_prefs(app: AppHandle, patch: PrefsPatch) -> Result<PrefsView, String> {
             }
             if let Some(x) = patch.proactive {
                 p.proactive = x;
+            }
+            if let Some(m) = patch.mic {
+                p.mic = m.trim().chars().take(200).collect();
+            }
+            if let Some(l) = patch.language {
+                let l = l.trim().to_lowercase();
+                // Whisper takes ISO 639-1 codes; anything else means "detect".
+                p.language = if l.len() == 2 && l.chars().all(|c| c.is_ascii_lowercase()) {
+                    l
+                } else {
+                    String::new()
+                };
             }
         })
         .map_err(|e| format!("Could not save preferences: {e}"))?;
@@ -929,6 +949,38 @@ fn start_listening(app: &AppHandle) {
     spawn_voice_session(app.clone(), None, Vad::default(), vec![], Source::Manual);
 }
 
+/// The microphone to open: the user's choice when it's connected. When it isn't, the
+/// default is used and the user is told once (never a silent switch).
+async fn mic_device(app: &AppHandle) -> Option<String> {
+    let st = app.state::<AppState>();
+    let wanted = st.cfg.prefs().mic.clone();
+    if wanted.trim().is_empty() {
+        return None;
+    }
+    let devices = voice::microphones().await;
+    match voice::pick_mic(&devices, &wanted) {
+        Some(d) => {
+            st.mic_missing.store(false, Ordering::SeqCst);
+            Some(d.id.clone())
+        }
+        None => {
+            if !st.mic_missing.swap(true, Ordering::SeqCst) {
+                let _ = app.emit(
+                    "notice",
+                    format!("Your microphone “{wanted}” isn't connected; listening on the system default until it's back."),
+                );
+            }
+            None
+        }
+    }
+}
+
+/// The microphones on this computer, for the Settings picker.
+#[tauri::command]
+async fn list_mics() -> Vec<voice::MicDevice> {
+    voice::microphones().await
+}
+
 /// Captures one utterance on `mic`, transcribes it and acts on it. `busy_voice` must already be
 /// set. `mic` is the wake listener's open stream, or None to open a fresh one.
 fn spawn_voice_session(
@@ -950,7 +1002,14 @@ fn spawn_voice_session(
     *lock(&st.recording) = Some(tx);
     tauri::async_runtime::spawn(async move {
         let st = app.state::<AppState>();
-        let mut mic = match mic.map(Ok).unwrap_or_else(Mic::open) {
+        let opened = match mic {
+            Some(m) => Ok(m),
+            None => {
+                let device = mic_device(&app).await;
+                Mic::open(device.as_deref())
+            }
+        };
+        let mut mic = match opened {
             Ok(m) => m,
             Err(e) => {
                 lock(&st.recording).take();
@@ -1102,7 +1161,8 @@ fn spawn_wake_loop(app: AppHandle) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 continue;
             }
-            let mut mic = match Mic::open() {
+            let device = mic_device(&app).await;
+            let mut mic = match Mic::open(device.as_deref()) {
                 Ok(m) => m,
                 Err(e) => {
                     tracing::warn!("wake mic: {e:#}");
@@ -1287,6 +1347,7 @@ pub fn run() {
                 queued: Mutex::new(None),
                 live_turn: AtomicU64::new(0),
                 last_narration: Mutex::new(None),
+                mic_missing: AtomicBool::new(false),
             });
             let st = handle.state::<AppState>();
             st.apply_speech_prefs(&cfg.prefs());
@@ -1374,6 +1435,7 @@ pub fn run() {
             save_key,
             remove_key,
             local_servers,
+            list_mics,
             save_local_model,
             remove_local_model,
             restart_app,
