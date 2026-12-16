@@ -1042,6 +1042,9 @@ fn spawn_voice_session(
         mic.close().await;
         lock(&st.recording).take();
         let result = match cap {
+            Ok(cap) if cap.mic_silent() && source != Source::FollowUp => Err(
+                "Your microphone is sending silence: it may be muted, unplugged, or not the one you speak into. Pick it in Settings › Microphone.".to_string(),
+            ),
             Ok(cap) if source == Source::FollowUp && !cap.heard_speech => Ok(String::new()),
             Ok(cap) => {
                 let _ = app.emit("voice", json!({ "state": "transcribing" }));
