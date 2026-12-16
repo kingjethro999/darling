@@ -471,7 +471,7 @@ fn connectivity_loop(app: AppHandle) {
 }
 
 /// Housekeeping that should never run mid-conversation: once an hour, the skill curator
-/// (weekly, archive-only; see `Skills::maybe_curate`).
+/// (weekly, archive-only; see `Skills::maybe_curate`) and the weekly memory tidy.
 fn maintenance_loop(app: AppHandle, tools: Arc<Tools>) {
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
@@ -491,6 +491,14 @@ fn maintenance_loop(app: AppHandle, tools: Arc<Tools>) {
                         archived.join(", ")
                     ),
                 );
+            }
+            // The weekly memory tidy, only between conversations.
+            let st = app.state::<AppState>();
+            if st.cfg.prefs().learning && st.live_turn.load(Ordering::SeqCst) == 0 {
+                let (llm, tools) = (st.llm.clone(), tools.clone());
+                if let Some(line) = jarvis_core::learn::maybe_consolidate(llm, tools).await {
+                    let _ = app.emit("notice", format!("Tidied memory: {line}"));
+                }
             }
         }
     });
