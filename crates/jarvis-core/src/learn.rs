@@ -256,6 +256,62 @@ pub async fn review_with(
     run_loop(llm, tools, &cfg, &mut history, emit).await
 }
 
+/// The weekly tidy of long-term memory (Hermes #10771, "Auto Dream").
+pub const CONSOLIDATE_PROMPT: &str = "You are tidying Darling's long-term memory. Below are both stores, entries oldest first. Use only the memory tool, one call per change:
+- Entries that say the same thing: keep one (replace it with the merged wording) and remove the others.
+- Entries that contradict each other: the later one is the user's current view; remove the earlier one.
+- Remove entries that record Darling failing, refusing or being unable to do something, and entries that guess a fact from a single request.
+- Relative dates (\"yesterday\", \"next week\") whose day you can't know: remove the date part, keep the fact.
+Never add facts, never reword an entry that needs no change, never touch secrets. If nothing needs tidying, reply 'Nothing to tidy.' Otherwise act, then reply with one short line saying what you tidied.";
+
+/// Entries needed before a tidy is worth a model call.
+const CONSOLIDATE_MIN_ENTRIES: usize = 6;
+
+/// Runs [`CONSOLIDATE_PROMPT`] at most once a week, when memory is big enough. Returns the
+/// line worth showing the user when something changed.
+pub async fn maybe_consolidate(llm: Arc<Llm>, tools: Arc<Tools>) -> Option<String> {
+    let marker = tools.memory.dir().join(".consolidated");
+    let now = chrono::Local::now();
+    let last = std::fs::read_to_string(&marker)
+        .ok()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t.trim()).ok());
+    if last.is_some_and(|t| (now - t.with_timezone(&chrono::Local)).num_days() < 7) {
+        return None;
+    }
+    let count = tools.memory.entries(crate::memory::Target::User).len()
+        + tools.memory.entries(crate::memory::Target::Memory).len();
+    if count < CONSOLIDATE_MIN_ENTRIES {
+        return None;
+    }
+    let _ = std::fs::write(&marker, now.to_rfc3339());
+    let schemas = json!([crate::tools::learning_schemas()[0].clone()]);
+    let live = crate::agent::live_state("");
+    let system = format!(
+        "{CONSOLIDATE_PROMPT}\n\nMemory:{}",
+        tools.memory.prompt_block()
+    );
+    let cfg = LoopCfg {
+        role: Role::Worker,
+        system: &system,
+        schemas: &schemas,
+        max_steps: 10,
+        turn: 0,
+        stream: false,
+        result_limit: 8_000,
+        learning: true,
+        time_budget: Some(std::time::Duration::from_secs(120)),
+        live: Some(&live),
+    };
+    let mut history = vec![json!({ "role": "user", "content": "Tidy the memory above." })];
+    match run_loop(&llm, &tools, &cfg, &mut history, &|_e: Event| {}).await {
+        Ok(out) => learned_line(&out),
+        Err(e) => {
+            tracing::warn!("memory tidy failed: {e}");
+            None
+        }
+    }
+}
+
 /// What to tell the user, if the review changed memory or skills.
 pub fn learned_line(out: &crate::agent::LoopOut) -> Option<String> {
     let wrote = out.actions.iter().any(|a| {
@@ -309,6 +365,16 @@ pub async fn summarize(llm: &Llm, previous: &str, dropped: &[Value]) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consolidation_only_touches_memory() {
+        let schemas = json!([crate::tools::learning_schemas()[0].clone()]);
+        assert_eq!(schemas[0]["function"]["name"], "memory");
+        assert!(
+            CONSOLIDATE_PROMPT.contains("later one")
+                && CONSOLIDATE_PROMPT.contains("Never add facts")
+        );
+    }
 
     #[test]
     fn review_prompt_carries_hygiene_rules() {
