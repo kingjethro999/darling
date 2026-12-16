@@ -150,10 +150,16 @@ mod tests {
         assert_eq!(img.get_pixel(9, 9), &Rgb([0, 0, 0]));
         assert_eq!(img.get_pixel(0, 0), &Rgb([255, 255, 255]));
         assert_eq!(img.get_pixel(5, 5), &Rgb([255, 255, 255]));
-        assert_eq!(crop(&img, [2, 2, 3, 3]).dimensions(), (3, 3));
+        let big = ImageBuffer::from_pixel(40, 40, Rgb([9u8, 9, 9]));
+        assert_eq!(crop(&big, [5, 5, 20, 12]).dimensions(), (20, 12));
         assert_eq!(
-            crop(&img, [8, 8, 50, 50]).dimensions(),
+            crop(&big, [30, 30, 50, 50]).dimensions(),
             (10, 10),
+            "clamped to the image"
+        );
+        assert_eq!(
+            crop(&big, [38, 38, 50, 50]).dimensions(),
+            (40, 40),
             "too small: whole image"
         );
     }
