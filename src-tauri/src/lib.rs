@@ -1005,6 +1005,26 @@ async fn mic_device(app: &AppHandle) -> Option<String> {
     }
 }
 
+/// Writes a redacted diagnostics report to Downloads and returns its path.
+#[tauri::command]
+async fn save_diagnostics(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    let report = jarvis_core::diag::report(
+        &state.cfg,
+        state.llm.is_online(),
+        state.wake_ready.load(Ordering::SeqCst),
+    )
+    .await;
+    let dir = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .ok_or("No Downloads folder.")?;
+    let path = dir.join(format!(
+        "darling-diagnostics-{}.log",
+        chrono::Local::now().format("%Y%m%d-%H%M")
+    ));
+    std::fs::write(&path, report).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 /// The microphones on this computer, for the Settings picker.
 #[tauri::command]
 async fn list_mics() -> Vec<voice::MicDevice> {
@@ -1352,13 +1372,34 @@ fn greeting(name: &str) -> String {
     }
 }
 
+/// The log file diagnostics read: the data folder's darling.log, started fresh when it
+/// passes 2 MB so it never grows without bound.
+fn log_file() -> Option<std::fs::File> {
+    let dir = dirs::data_local_dir()?.join("darling");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("darling.log");
+    let fresh = std::fs::metadata(&path).is_ok_and(|m| m.len() > 2_000_000);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(!fresh)
+        .write(true)
+        .truncate(fresh)
+        .open(path)
+        .ok()
+}
+
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "warn,jarvis_app=info,jarvis_core=info".into()),
-        )
-        .init();
+    use tracing_subscriber::fmt::writer::MakeWriterExt;
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "warn,jarvis_app=info,jarvis_core=info".into());
+    match log_file() {
+        Some(file) => tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(std::io::stderr.and(Mutex::new(file)))
+            .init(),
+        None => tracing_subscriber::fmt().with_env_filter(filter).init(),
+    }
 
     let talk = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
     let toggle = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD);
@@ -1539,6 +1580,7 @@ pub fn run() {
             remove_key,
             local_servers,
             list_mics,
+            save_diagnostics,
             save_local_model,
             remove_local_model,
             restart_app,
