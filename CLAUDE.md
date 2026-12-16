@@ -84,7 +84,11 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 - `ui.rs` + `ui_atspi.py` — app control: AT-SPI (PyGObject helper) on
   Linux, UI Automation (`win::uia_script`) on Windows; indexed controls,
   act by id, re-read after each action, risky-click approval, no password
-  fields; `click_at` on a 0–1000 grid as the vision fallback.
+  fields; `click_at` on a 0–1000 grid (of the screen, or of one window) as
+  the vision fallback. If the pointer moves between actions the user has
+  taken over: the tool returns `user_took_over` and `run_loop` stops the
+  turn. `Tools::note_front_window` keeps the app in front when Darling was
+  summoned and pre-reads it during the utterance.
 - `agents.rs` — background team runs (max 3); reports return through
   `Host::agent_done` and `Agent::note_agent`.
 - `diag.rs` — redacted diagnostics report; `update.rs` — newer-release check.
@@ -184,7 +188,9 @@ no-answer = deny) -> hard blocks (`rm -rf /`, `mkfs`, `dd` to disks, fork
 bombs, `curl|sh` — never run, even approved) -> sensitive-path approval
 (`.ssh`, `.env`, keyrings, browser profiles) -> risky-click approval in apps
 (pay, send, delete, sign out — always asks, even on autopilot; password
-fields never touched) -> SSRF guard on web fetches -> audit log
+fields never touched) -> password managers and keyrings blacked out of
+screenshots and asked about before `ui` reads them (`safety::is_sensitive_window`)
+-> the user moving the mouse stops app work -> SSRF guard on web fetches -> audit log
 (`~/.local/share/darling/actions.log`).
 
 Sudo rules: password verified with `sudo -v`, kept only in memory
