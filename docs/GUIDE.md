@@ -132,6 +132,7 @@ Say it the way you would to a person. Some examples:
 - Search works without any key. Private and local addresses are always refused.
 
 **Weather and time**
+
 - "What's the weather?" · "will it rain tomorrow in Abuja?" · "what time is it in Tokyo?"
 - No key needed. Without a place, Darling uses your area (worked out from your network,
   roughly) or the city it remembers you live in.
@@ -156,6 +157,15 @@ Say it the way you would to a person. Some examples:
 **Email and cloud storage** (with your own accounts, see below)
 
 - "Email Ada the report on my desktop" · "upload this video and give me a link"
+
+**Your own voice shortcuts**
+- "When I say 'work mode', open VS Code and Slack and set the volume to 30."
+- "Make a shortcut called movie night: brightness down, volume 60, open Netflix."
+- After that, saying the phrase runs the steps at once, with no AI involved, so it works
+  offline too. A shortcut can open apps, sites or folders, press keys, set the volume,
+  control music, run a command (which still asks first unless it only reads), say
+  something, or end by asking Darling to do more ("…then summarise my email").
+- "What shortcuts do I have?" · "delete the movie night shortcut"
 
 **Background work**
 
@@ -182,7 +192,7 @@ Open **Settings** with the gear button at the top of the window.
 | Autopilot when admin is unlocked        | Reversible actions run without asking; irreversible ones always ask                                     |
 | Learn from our conversations            | Let Darling save facts and skills after useful conversations                                            |
 | Speak up about battery, disk and memory | Spoken heads-ups when something runs low                                                                |
-| Start when I log in | Darling starts hidden in the tray when you log in, so "Hey Darling" works right after a reboot |
+| Start when I log in                     | Darling starts hidden in the tray when you log in, so "Hey Darling" works right after a reboot          |
 | AI Providers                            | Add, check or remove keys, and set up a local model                                                     |
 | Admin access                            | Unlock sudo for this session (Linux) or turn on admin mode (Windows)                                    |
 | Something not working?                  | Saves a diagnostics report with keys and personal details removed                                       |

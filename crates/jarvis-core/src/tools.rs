@@ -49,6 +49,8 @@ pub struct Tools {
     pub mcp: Arc<Mcp>,
     pub schedule: Arc<crate::schedule::Schedule>,
     pub agents: Arc<crate::agents::Agents>,
+    /// The user's voice shortcuts (phrase → steps, run without the model).
+    pub shortcuts: Arc<crate::shortcuts::Shortcuts>,
     /// The last window read by the `ui` tool; ids in the model's hands point into it.
     ui_snap: std::sync::Mutex<Option<crate::ui::Snapshot>>,
     /// Where the pointer was after Darling's last app action, and when: if it has moved
@@ -303,6 +305,11 @@ pub fn schemas() -> Value {
             json!({"type":"object","properties":{"location":{"type":"string","description":"city, optionally ', region/country'"},"days":{"type":"integer","description":"1-16, default 3"},"units":{"type":"string","enum":["metric","imperial"]}}})
         ),
         f(
+            "shortcuts",
+            "The user's voice shortcuts: a phrase that runs steps at once, no AI. steps: [{open: app|url|path}, {say}, {keys}, {volume: n}, {media: play|pause|next}, {run: command}, {wait: secs}, {ask: a request for you}].",
+            json!({"type":"object","properties":{"action":{"type":"string","enum":["list","save","remove"]},"name":{"type":"string"},"phrases":{"type":"array","items":{"type":"string"}},"steps":{"type":"array","items":{"type":"object"}}},"required":["action"]})
+        ),
+        f(
             "guide",
             "Darling's own manual: setup, what you can do, settings, keys, troubleshooting. Use for questions about Darling itself. setup=true reopens the setup screens.",
             json!({"type":"object","properties":{"topic":{"type":"string"},"setup":{"type":"boolean"}}})
@@ -481,6 +488,18 @@ const GROUPS: &[(&[&str], &[&str])] = &[
             "time is it in",
             "sunrise",
             "sunset",
+        ],
+    ),
+    (
+        &["shortcuts"],
+        &[
+            "shortcut",
+            "when i say",
+            "whenever i say",
+            "if i say",
+            "routine",
+            "macro",
+            "command for",
         ],
     ),
     (
@@ -761,6 +780,9 @@ impl Tools {
         let memory = Arc::new(Memory::new(&cfg.data_dir));
         let mcp = Arc::new(Mcp::new(llm.http().clone()));
         let schedule = Arc::new(crate::schedule::Schedule::new(&cfg.data_dir));
+        let shortcuts = Arc::new(crate::shortcuts::Shortcuts::load(
+            cfg.prefs_path.with_file_name("shortcuts.json"),
+        ));
         Tools {
             cfg,
             llm,
@@ -771,6 +793,7 @@ impl Tools {
             mcp,
             schedule,
             agents: Arc::new(crate::agents::Agents::default()),
+            shortcuts,
             ui_snap: std::sync::Mutex::new(None),
             ui_pointer: std::sync::Mutex::new(None),
             front_hint: std::sync::Mutex::new(None),
@@ -916,6 +939,7 @@ impl Tools {
             }
             "remind" => self.remind(a),
             "guide" => self.guide(a),
+            "shortcuts" => self.shortcuts_tool(a).await,
             "weather" => crate::weather::weather(
                 self.llm.http(),
                 s(a, "location"),
@@ -2158,6 +2182,86 @@ impl Tools {
                 }
             }
             _ => err("action must be servers, tools or call"),
+        }
+    }
+
+    /// Lists, saves or removes the user's voice shortcuts. Saving shows the exact steps for
+    /// approval (always, when a step runs a command).
+    async fn shortcuts_tool(&self, a: &Value) -> Value {
+        use crate::shortcuts::{Shortcut, Step};
+        match s(a, "action").unwrap_or("list") {
+            "list" => {
+                let all = self.shortcuts.all();
+                json!({ "ok": true, "count": all.len(), "shortcuts": all })
+            }
+            "remove" => {
+                let Some(name) = s(a, "name") else {
+                    return err("name is required");
+                };
+                match self.shortcuts.remove(name) {
+                    Ok(true) => json!({ "ok": true, "verified": true, "removed": name }),
+                    Ok(false) => err(format!("No shortcut called {name}.")),
+                    Err(e) => err(e),
+                }
+            }
+            "save" => {
+                let steps: Vec<Step> = match serde_json::from_value(
+                    a.get("steps").cloned().unwrap_or_default(),
+                ) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return err(format!(
+                            "steps: {e}. Each step is one object like {{\"open\": \"firefox\"}}."
+                        ));
+                    }
+                };
+                let sc = Shortcut {
+                    name: s(a, "name").unwrap_or("").to_string(),
+                    phrases: a
+                        .get("phrases")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect(),
+                    steps,
+                };
+                let runs = sc.steps.iter().any(|st| matches!(st, Step::Run(_)));
+                let detail = format!(
+                    "Say: {}\n\n{}",
+                    sc.phrases.join(" / "),
+                    sc.steps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, st)| format!(
+                            "{}. {}",
+                            i + 1,
+                            serde_json::to_string(st).unwrap_or_default()
+                        ))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                );
+                if !self
+                    .approve(
+                        runs,
+                        format!("Save the shortcut \"{}\"?", sc.name.trim()),
+                        detail,
+                    )
+                    .await
+                {
+                    return denied();
+                }
+                let name = sc.name.trim().to_string();
+                match self.shortcuts.put(sc) {
+                    Ok(()) => {
+                        let saved = self.shortcuts.all().into_iter().any(|x| x.name == name);
+                        json!({ "ok": saved, "verified": saved, "saved": name })
+                    }
+                    Err(e) => err(e),
+                }
+            }
+            _ => err("action must be list, save or remove"),
         }
     }
 

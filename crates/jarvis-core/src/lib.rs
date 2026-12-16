@@ -19,6 +19,7 @@ pub mod memory;
 pub mod safety;
 pub mod schedule;
 pub mod screen;
+pub mod shortcuts;
 pub mod skills;
 pub mod stt;
 pub mod sudo;

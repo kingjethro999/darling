@@ -664,6 +664,72 @@ impl Agent {
         Some(text)
     }
 
+    /// Runs a voice shortcut's steps through the normal tools (approvals included). Returns
+    /// what to say, and the request for the model if the shortcut ends with one.
+    async fn run_shortcut(
+        &self,
+        turn: u64,
+        sc: &crate::shortcuts::Shortcut,
+        emit: Emit<'_>,
+    ) -> (String, Option<String>) {
+        use crate::shortcuts::Step;
+        let mut said = vec![];
+        let mut failed = vec![];
+        let mut ask = None;
+        for (i, step) in sc.steps.iter().enumerate() {
+            match step {
+                Step::Say(t) => said.push(t.clone()),
+                Step::Wait(secs) => {
+                    tokio::time::sleep(std::time::Duration::from_secs((*secs).min(10) as u64)).await
+                }
+                Step::Ask(q) => ask = Some(q.clone()),
+                _ => {
+                    let Some((tool, args)) = step.tool_call(&sc.name) else {
+                        continue;
+                    };
+                    let id = format!("shortcut_{turn}_{i}");
+                    emit(Event::ToolStart {
+                        turn,
+                        id: id.clone(),
+                        name: tool.into(),
+                        args: args.clone(),
+                    });
+                    let result = self.tools.call(tool, &args).await;
+                    let ok = result["ok"] == json!(true);
+                    emit(Event::ToolEnd {
+                        turn,
+                        id,
+                        name: tool.into(),
+                        ok,
+                        summary: summarize(&result),
+                    });
+                    if !ok {
+                        failed.push(format!(
+                            "{tool} ({})",
+                            result["error"]
+                                .as_str()
+                                .unwrap_or(if result.get("denied").is_some() {
+                                    "declined"
+                                } else {
+                                    "failed"
+                                })
+                        ));
+                    }
+                }
+            }
+        }
+        let mut reply = said.join(" ");
+        if !failed.is_empty() {
+            reply = format!("{reply} Some steps didn't work: {}.", failed.join("; "))
+                .trim()
+                .to_string();
+        }
+        if reply.is_empty() {
+            reply = format!("Done: {}.", sc.name);
+        }
+        (reply, ask)
+    }
+
     /// Runs one user request to completion. `emit` receives every UI event.
     pub async fn ask(&mut self, text: &str, emit: Emit<'_>) -> Option<String> {
         self.turn += 1;
@@ -677,6 +743,34 @@ impl Agent {
         self.tools.ui_new_turn();
         self.history
             .push(json!({ "role": "user", "content": text }));
+
+        // The user's own voice shortcuts run first, locally, step by step.
+        let mut text = text;
+        let shortcut_ask: String;
+        if let Some(sc) = self.tools.shortcuts.matched(text) {
+            let (reply, ask) = self.run_shortcut(turn, &sc, emit).await;
+            match ask {
+                None => {
+                    self.history.push(json!({ "role": "assistant", "content": format!("{reply} [ran the shortcut \"{}\"]", sc.name) }));
+                    emit(Event::Token {
+                        turn,
+                        text: reply.clone(),
+                    });
+                    return self.finish(turn, reply, "local", emit);
+                }
+                // A shortcut that ends by asking Darling something: the model takes over.
+                Some(ask) => {
+                    if let Some(last) = self.history.last_mut() {
+                        last["content"] = json!(format!(
+                            "{text}\n[My shortcut \"{}\" ran: {reply}. Now: {ask}]",
+                            sc.name
+                        ));
+                    }
+                    shortcut_ask = ask;
+                    text = &shortcut_ask;
+                }
+            }
+        }
 
         // Unambiguous everyday commands run locally: no model round trip.
         if let Some(intent) = crate::fastpath::parse(text) {
