@@ -206,7 +206,8 @@ Never pad replies with generic offers.\n\
 11. {security}\n\
 12. Anything that goes to other people (an email, message, post, comment, form) is a draft until the user has seen that exact text and said yes. Never invent the user's details (name, address, phone, account, payment) to fill a gap; ask.\n\
 13. Reply in the language the user speaks or writes to you, even when tools return English.\n\
-14. When a request matches one of your skills below, view it with the skills tool first and follow it; that is how you remember the user's way of doing things.\n{memory}{skills}{summary}",
+14. When a request matches one of your skills below, view it with the skills tool first and follow it; that is how you remember the user's way of doing things.\n\
+15. To work inside an app (forms, buttons, menus, sites in the browser) use ui: read the window, act by id (steps for several), and check the fresh window each action returns; if a control isn't listed, scroll or read again, or look_at_screen then click_at. Never type passwords or card numbers; the user does that.\n{memory}{skills}{summary}",
         host = hostname(),
         os = os_brief(),
         emotion = EMOTION_RULE,

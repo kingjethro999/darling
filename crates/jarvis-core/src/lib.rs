@@ -18,6 +18,7 @@ pub mod sys;
 pub mod team;
 pub mod tools;
 pub mod tts;
+pub mod ui;
 pub mod voice;
 pub mod wakeword;
 pub mod watch;

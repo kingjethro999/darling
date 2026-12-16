@@ -520,9 +520,150 @@ pub fn say_script(text: &str, male: bool) -> String {
     )
 }
 
+// ---------------------------------------------------------------- UI Automation (apps)
+
+/// The UI Automation side of [`crate::ui`]: `read` lists the front (or named) window's
+/// controls, `act` clicks, focuses or sets the text of one, both as one line of JSON in the
+/// same shape the Linux AT-SPI helper prints. A control's key is the window handle plus its
+/// RuntimeId, re-found before acting. Password fields are never read or typed into.
+const UIA: &str = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -Namespace D -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();'
+[void][D.Dpi]::SetProcessDPIAware()
+$AE = [System.Windows.Automation.AutomationElement]
+$Scope = [System.Windows.Automation.TreeScope]
+$Keep = @('Button','CheckBox','ComboBox','Edit','Hyperlink','ListItem','MenuItem','RadioButton','Slider','Spinner','TabItem','TreeItem','SplitButton','DataItem','Document')
+$Texty = @('Text','Header','HeaderItem','StatusBar','ToolTip','TitleBar','Group')
+function Emit($o) { [Console]::Out.WriteLine(($o | ConvertTo-Json -Depth 6 -Compress)) }
+function Rect($r) { if ($r.IsEmpty) { $null } else { @([int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height) } }
+function Win($q) {
+  if ($q) {
+    $all = $AE::RootElement.FindAll($Scope::Children, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($w in $all) { if ($w.Current.Name -like "*$q*" -and $w.Current.Name -notlike '*Darling*') { return $w } }
+    return $null
+  }
+  return $AE::FromHandle([D.Dpi]::GetForegroundWindow())
+}
+function ReadWin($a) {
+  $w = Win $a.window
+  if (-not $w) { return @{ ok = $false; error = "No window matches `"$($a.window)`"." } }
+  $cr = New-Object System.Windows.Automation.CacheRequest
+  foreach ($p in @($AE::NameProperty, $AE::ControlTypeProperty, $AE::BoundingRectangleProperty, $AE::IsOffscreenProperty, $AE::IsEnabledProperty, $AE::HasKeyboardFocusProperty, $AE::IsPasswordProperty, $AE::IsKeyboardFocusableProperty)) { $cr.Add($p) }
+  $cr.Add([System.Windows.Automation.ValuePattern]::Pattern)
+  $cr.Add([System.Windows.Automation.TogglePattern]::Pattern)
+  $cr.Push()
+  try { $found = $w.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition) } finally { $cr.Pop() }
+  $hwnd = $w.Current.NativeWindowHandle
+  $els = New-Object System.Collections.ArrayList
+  $text = New-Object System.Collections.ArrayList
+  $tlen = 0
+  foreach ($e in $found) {
+    if ($els.Count -ge 300) { break }
+    $c = $e.Cached
+    if ($c.IsOffscreen) { continue }
+    $type = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+    $name = "$($c.Name)".Trim()
+    if ($Keep -contains $type -or ($c.IsKeyboardFocusable -and $name -and $type -ne 'Pane' -and $type -ne 'Window')) {
+      if (-not $name -and $type -ne 'Edit' -and $type -ne 'Document') { continue }
+      $states = @()
+      if ($c.HasKeyboardFocus) { $states += 'focused' }
+      if (-not $c.IsEnabled) { $states += 'disabled' }
+      $el = @{ key = @{ hwnd = [int64]$hwnd; rid = @($e.GetRuntimeId()) }; role = $type.ToLower(); name = $name.Substring(0, [Math]::Min(120, $name.Length)); states = $states; rect = (Rect $c.BoundingRectangle) }
+      if ($c.IsPassword) { $el.value = '(hidden)'; $el.secret = $true }
+      elseif ($type -eq 'Edit' -or $type -eq 'ComboBox') {
+        $vp = $null
+        if ($e.TryGetCachedPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { $v = "$($vp.Cached.Value)"; $el.value = $v.Substring(0, [Math]::Min(200, $v.Length)) }
+      }
+      $tp = $null
+      if ($e.TryGetCachedPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) { if ("$($tp.Cached.ToggleState)" -eq 'On') { $el.states += 'checked' } }
+      [void]$els.Add($el)
+    } elseif ($Texty -contains $type -and $name -and $tlen -lt 2500) {
+      [void]$text.Add($name.Substring(0, [Math]::Min(300, $name.Length))); $tlen += $name.Length
+    }
+  }
+  return @{ ok = $true; window = $w.Current.Name; app = $w.Current.ClassName; elements = @($els); text = @($text); partial = $false }
+}
+function FindEl($key) {
+  $w = $AE::FromHandle([IntPtr][int64]$key.hwnd)
+  $cond = New-Object System.Windows.Automation.PropertyCondition($AE::RuntimeIdProperty, [int[]]@($key.rid))
+  return $w.FindFirst($Scope::Descendants, $cond)
+}
+function ActOn($a) {
+  try { $e = FindEl $a.key } catch { $e = $null }
+  if (-not $e) { return @{ ok = $false; error = 'That control is gone; the window changed. Read it again.' } }
+  $name = "$($e.Current.Name)".Trim()
+  if ($a.expect.name -and $name.Substring(0, [Math]::Min(120, $name.Length)) -ne $a.expect.name) { return @{ ok = $false; error = 'The window changed since it was read. Read it again.' } }
+  $out = @{ ok = $true; name = $name; role = ($e.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '').ToLower() }
+  $p = $null
+  switch ($a.op) {
+    'click' {
+      if ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); $out.via = 'invoke' }
+      elseif ($e.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle(); $out.via = 'toggle' }
+      elseif ($e.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select(); $out.via = 'select' }
+      elseif ($e.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$p)) { $p.Expand(); $out.via = 'expand' }
+      else { $out.ok = $false; $out.via = 'none'; $out.rect = (Rect $e.Current.BoundingRectangle) }
+    }
+    'focus' { $e.SetFocus(); $out.via = 'focus' }
+    'set_text' {
+      if ($e.Current.IsPassword) { return @{ ok = $false; error = 'Darling never types into password fields; ask the user to type it.' } }
+      if ($e.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) {
+        $p.SetValue([string]$a.text); Start-Sleep -Milliseconds 150
+        $out.value = "$($p.Current.Value)"; $out.ok = ($out.value -eq [string]$a.text); $out.via = 'value'
+      } else { $out.ok = $false; $out.via = 'none'; $out.rect = (Rect $e.Current.BoundingRectangle) }
+    }
+    default { return @{ ok = $false; error = "unknown op $($a.op)" } }
+  }
+  Start-Sleep -Milliseconds 250
+  return $out
+}
+try {
+  $a = ConvertFrom-Json $ArgsJson
+  if ($Cmd -eq 'read') { Emit (ReadWin $a) } else { Emit (ActOn $a) }
+} catch { Emit @{ ok = $false; error = "$($_.Exception.Message)" } }
+"#;
+
+pub fn uia_script(cmd: &str, args_json: &str) -> String {
+    format!(
+        "$Cmd = {}\n$ArgsJson = {}\n{UIA}",
+        quote(cmd),
+        quote(args_json)
+    )
+}
+
+const MOUSE: &str = r#"Add-Type -Namespace D -Name M -MemberDefinition '
+[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, System.UIntPtr e);
+'; [void][D.M]::SetProcessDPIAware();"#;
+
+/// A left click at physical screen pixels.
+pub async fn click_at(x: i64, y: i64) -> Out {
+    let script = format!(
+        "{MOUSE} [void][D.M]::SetCursorPos({x}, {y}); Start-Sleep -Milliseconds 40; [D.M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [D.M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)"
+    );
+    ps(&script, Duration::from_secs(10)).await
+}
+
+/// The mouse wheel at a point; `delta` is in wheel units (120 per notch, negative = down).
+pub async fn scroll_at(x: i64, y: i64, delta: i32) -> Out {
+    let script = format!(
+        "{MOUSE} [void][D.M]::SetCursorPos({x}, {y}); [D.M]::mouse_event(0x0800, 0, 0, {delta}, [UIntPtr]::Zero)"
+    );
+    ps(&script, Duration::from_secs(10)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uia_script_quotes_its_arguments() {
+        let s = uia_script("read", r#"{"window":"it's Notepad"}"#);
+        assert!(s.starts_with("$Cmd = 'read'\n$ArgsJson = '{\"window\":\"it''s Notepad\"}'"));
+        assert!(s.contains("function ReadWin") && s.contains("SetProcessDPIAware"));
+        assert!(!s.contains("function Find("), "Find would shadow find.exe");
+    }
 
     #[test]
     fn encodes_utf16le_base64() {

@@ -41,6 +41,8 @@ pub struct Tools {
     pub skills: Arc<Skills>,
     pub mcp: Arc<Mcp>,
     pub schedule: Arc<crate::schedule::Schedule>,
+    /// The last window read by the `ui` tool; ids in the model's hands point into it.
+    ui_snap: std::sync::Mutex<Option<crate::ui::Snapshot>>,
 }
 
 pub const HUD_TITLE: &str = "Darling";
@@ -193,6 +195,11 @@ pub fn schemas() -> Value {
             none.clone()
         ),
         f(
+            "ui",
+            "Operate an app. read: the window's controls as [id] role \"name\". click/type(text,enter)/focus/scroll by id; key; click_at x,y (0-1000 grid from look_at_screen) + what; steps: several in a row. Returns the window afresh.",
+            json!({"type":"object","properties":{"action":{"type":"string","enum":["read","click","type","focus","scroll","key","click_at","steps"]},"window":{"type":"string"},"id":{"type":"number"},"text":{"type":"string"},"enter":{"type":"boolean"},"keys":{"type":"string"},"down":{"type":"boolean"},"x":{"type":"number"},"y":{"type":"number"},"what":{"type":"string"},"steps":{"type":"array","items":{"type":"object"}}},"required":["action"]})
+        ),
+        f(
             "type_text",
             "Type text into a window.",
             json!({"type":"object","properties":{"text":{"type":"string"},"window":{"type":"string","description":"title/app substring"}},"required":["text","window"]})
@@ -214,7 +221,7 @@ pub fn schemas() -> Value {
         ),
         f(
             "remind",
-            "Reminders, commitments and scheduled jobs; kept across restarts. add (kind reminder|commitment|job; job: you do text as a task then), list, update (id; status done|dropped; due; repeat; paused), snooze (id optional; due). due: 'in 10m', 'tomorrow 9:00', 'tonight', YYYY-MM-DDTHH:MM. repeat: daily, weekdays, weekly, 'every 2 hours', 'mon,fri'.",
+            "Reminders, commitments, scheduled jobs (job: you do text as a task at due). Kept across restarts. due: 'in 10m', 'tomorrow 9:00', 'tonight', ISO. repeat: daily, weekdays, 'every 2 hours', 'mon,fri'.",
             json!({"type":"object","properties":{"action":{"type":"string","enum":["add","list","update","snooze"]},"kind":{"type":"string","enum":["reminder","commitment","job"]},"text":{"type":"string"},"due":{"type":"string"},"repeat":{"type":"string"},"id":{"type":"string"},"status":{"type":"string","enum":["done","dropped","open"]},"paused":{"type":"boolean"}},"required":["action"]})
         ),
         f(
@@ -631,6 +638,11 @@ pub fn narration(name: &str, a: &Value) -> Option<String> {
             _ => return None,
         },
         "look_at_screen" => "Looking at your screen".into(),
+        "ui" => match s(a, "action") {
+            Some("read") => "Reading the window".into(),
+            Some("steps") => "Working in the app".into(),
+            _ => return None,
+        },
         "system_status" => "Checking your system".into(),
         "processes" => "Checking what's running".into(),
         "kill_process" => format!("Stopping {}", s(a, "name").unwrap_or("that process")),
@@ -659,6 +671,7 @@ impl Tools {
             skills: Arc::new(Skills::new()),
             mcp,
             schedule,
+            ui_snap: std::sync::Mutex::new(None),
         }
     }
 
@@ -796,6 +809,7 @@ impl Tools {
                 json!({ "ok": o.ok })
             }
             "remind" => self.remind(a),
+            "ui" => self.ui_tool(a).await,
             // Older sessions called the timer tool by its old name.
             "set_timer" => {
                 let secs = n(a, "seconds").unwrap_or(0.0).round().max(1.0);
@@ -889,6 +903,185 @@ impl Tools {
             },
             other => err(format!("Unknown tool {other}")),
         }
+    }
+
+    fn ui_remember(&self, snap: crate::ui::Snapshot) -> String {
+        let text = crate::ui::render(&snap, 5_000);
+        *self.ui_snap.lock().unwrap_or_else(|e| e.into_inner()) = Some(snap);
+        text
+    }
+
+    /// The `ui` tool: one action, or `steps` (up to 8, stopping at the first failure).
+    async fn ui_tool(&self, a: &Value) -> Value {
+        if s(a, "action") != Some("steps") {
+            return self.ui_one(a, true).await;
+        }
+        let steps: Vec<Value> = a["steps"].as_array().cloned().unwrap_or_default();
+        if steps.is_empty() {
+            return err("steps needs a list of actions, e.g. [{\"action\":\"click\",\"id\":3}]");
+        }
+        let mut done = vec![];
+        for (i, step) in steps.iter().take(8).enumerate() {
+            let mut step = step.clone();
+            if step.get("window").is_none()
+                && let Some(w) = a.get("window")
+            {
+                step["window"] = w.clone();
+            }
+            if s(&step, "action") == Some("steps") {
+                return err("steps can't contain steps");
+            }
+            let r = self.ui_one(&step, false).await;
+            let ok = r["ok"] == json!(true);
+            done.push(json!({ "step": i + 1, "action": step["action"], "ok": ok, "result": r.get("did").or(r.get("error")).or(r.get("note")).cloned() }));
+            if !ok {
+                break;
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+        let all_ok = done.iter().all(|d| d["ok"] == json!(true));
+        let window = self.ui_reread().await;
+        json!({ "ok": all_ok, "verified": true, "steps": done, "window": window })
+    }
+
+    async fn ui_reread(&self) -> Value {
+        let title = self
+            .ui_snap
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|s| s.window.clone());
+        sleep(Duration::from_millis(350)).await;
+        match crate::ui::read(title.as_deref()).await {
+            Ok(snap) => json!(self.ui_remember(snap)),
+            // The window may have closed or changed title (a dialog, a new page).
+            Err(_) => match crate::ui::read(None).await {
+                Ok(snap) => json!(self.ui_remember(snap)),
+                Err(e) => json!(format!("Couldn't read the window afterwards: {e}")),
+            },
+        }
+    }
+
+    async fn ui_one(&self, a: &Value, reread: bool) -> Value {
+        use crate::ui;
+        let action = s(a, "action").unwrap_or("read");
+        if action == "read" {
+            return match ui::read(s(a, "window")).await {
+                Ok(snap) => {
+                    let window = self.ui_remember(snap);
+                    json!({ "ok": true, "verified": true, "window": window })
+                }
+                Err(e) => err(e),
+            };
+        }
+        let snap = self
+            .ui_snap
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let did = match action {
+            "click" | "type" | "focus" | "scroll" => {
+                let Some(snap) = snap else {
+                    return err(
+                        "Read the window first (ui read), then act on a control by its id.",
+                    );
+                };
+                let id = n(a, "id").unwrap_or(0.0) as usize;
+                let Some(el) = snap.elements.iter().find(|e| e.id == id).cloned() else {
+                    return err(format!(
+                        "No control [{id}] in the last read of {}. Read the window again.",
+                        snap.window
+                    ));
+                };
+                if action == "click"
+                    && let Some(why) = ui::risky(&el.name)
+                    && !self
+                        .approve(
+                            true,
+                            format!("Click “{}” in {}?", el.name, clip(&snap.window, 60)),
+                            format!("{why} Darling stops here and waits for your yes."),
+                        )
+                        .await
+                {
+                    return denied();
+                }
+                let _ = sys::focus(&snap.window).await;
+                match action {
+                    "click" => ui::act(&el, "click", None).await,
+                    "focus" => ui::act(&el, "focus", None).await,
+                    "scroll" => match el.center() {
+                        Some((x, y)) => ui::scroll_at(x, y, b(a, "down").unwrap_or(true), 5).await,
+                        None => err("That control has no position to scroll at."),
+                    },
+                    _ => {
+                        if el.secret {
+                            return err(
+                                "Darling never types into password fields; ask the user to type it themselves.",
+                            );
+                        }
+                        let text = a.get("text").and_then(Value::as_str).unwrap_or("");
+                        let mut r = ui::act(&el, "set_text", Some(text)).await;
+                        if b(a, "enter").unwrap_or(false) && r["ok"] == json!(true) {
+                            let keys = if cfg!(windows) {
+                                "{ENTER}".to_string()
+                            } else {
+                                "Return".into()
+                            };
+                            let o = if cfg!(windows) {
+                                crate::win::send_keys(&keys).await
+                            } else {
+                                run("xdotool", &["key", "--clearmodifiers", "Return"], SHORT).await
+                            };
+                            r["enter"] = json!(o.ok);
+                        }
+                        r
+                    }
+                }
+            }
+            "key" => {
+                let window = s(a, "window")
+                    .map(str::to_string)
+                    .or_else(|| snap.as_ref().map(|s| s.window.clone()))
+                    .unwrap_or_default();
+                self.press_keys(s(a, "keys").unwrap_or(""), &window).await
+            }
+            "click_at" => {
+                let (Some(x), Some(y)) = (n(a, "x"), n(a, "y")) else {
+                    return err("click_at needs x and y on a 0-1000 grid of the screen.");
+                };
+                let what = s(a, "what").unwrap_or("");
+                if what.is_empty() {
+                    return err("Say what you're clicking in what (e.g. \"the Search button\").");
+                }
+                if let Some(why) = ui::risky(what)
+                    && !self
+                        .approve(
+                            true,
+                            format!("Click {what}?"),
+                            format!("{why} Darling stops here and waits for your yes."),
+                        )
+                        .await
+                {
+                    return denied();
+                }
+                let Some((w, h)) = ui::screen_size().await else {
+                    return err("Couldn't read the screen size.");
+                };
+                let (px, py) = ui::grid_to_screen(x, y, w, h);
+                self.host.set_hud_visible(false);
+                sleep(Duration::from_millis(200)).await;
+                let r = ui::click_point(px, py).await;
+                self.host.set_hud_visible(true);
+                r
+            }
+            other => return err(format!("Unknown ui action {other}.")),
+        };
+        let ok = did["ok"] == json!(true);
+        if !reread {
+            return json!({ "ok": ok, "did": did });
+        }
+        let window = self.ui_reread().await;
+        json!({ "ok": ok, "verified": true, "did": did, "window": window })
     }
 
     fn remind(&self, a: &Value) -> Value {
@@ -1163,7 +1356,10 @@ impl Tools {
             Ok(s) => s,
             Err(e) => return err(e),
         };
-        match self.llm.vision(question, &shot.data_url).await {
+        let question = format!(
+            "{question}\n\nWhen asked where something is, give its centre as (x, y) on a 0-1000 grid of the whole screenshot (0,0 top left)."
+        );
+        match self.llm.vision(&question, &shot.data_url).await {
             Ok(answer) => json!({ "ok": true, "answer": answer, "screenshot": shot.path }),
             Err(e) => err(format!("{e:#}")),
         }
@@ -2054,7 +2250,7 @@ mod tests {
             crate::llm::estimate_tokens(chars),
             crate::llm::estimate_tokens(quick_schemas().to_string().len())
         );
-        assert!(crate::llm::estimate_tokens(chars) < 2_000, "{chars} chars");
+        assert!(crate::llm::estimate_tokens(chars) < 2_200, "{chars} chars");
     }
 
     #[test]
