@@ -95,7 +95,22 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   `SMTP_*`; always confirmed); `cloud.rs` — Cloudinary upload/list/delete,
   requests signed locally (secret never sent). Both secrets are zeroized and
   redacted from Debug.
-- `diag.rs` — redacted diagnostics report; `update.rs` — newer-release check.
+- `diag.rs` — redacted diagnostics report and the pre-filled GitHub issue link;
+  `update.rs` — newer-release check.
+- `guide.rs` — `docs/GUIDE.md` compiled in; the `guide` tool answers questions
+  about Darling from it and reopens setup (`Host::open_setup`). Keep the guide's
+  `## ` headings stable (tests look them up).
+- `weather.rs` — Open-Meteo (no key), approximate area from the network address
+  when no place is named. `calendar.rs` — private iCal addresses
+  (`CALENDAR_ICS_URLS`, secrets: redacted Debug), RRULE expansion.
+- `docs.rs` — `read_file` for PDFs (`pdftotext`), .docx/.odt/.pptx/.odp (zip XML)
+  and pictures (vision). `notes.rs` — Markdown notes folder (`DARLING_NOTES_DIR`).
+- `shortcuts.rs` — user-defined phrase → steps, run in `Agent::ask` before the
+  fast path, through `Tools::call` (approvals apply); `focus.rs` — focus sessions,
+  checked by the shell's `focus_loop`.
+- `stt.rs` — speech-to-text chain: Groq → OpenAI → local Whisper server
+  (`LOCAL_STT_*`). `autostart.rs` — start at login (XDG entry / Run key,
+  `--background` starts in the tray).
 - `sys.rs` — verified wrappers: `wmctrl`/`xdotool` windows, `wpctl` volume,
   gdbus brightness/MPRIS, `/proc` telemetry. All subprocess calls go through
   `run`/`run_cmd` with hard timeouts.
@@ -135,16 +150,19 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   `preview_voice`, `unlock_admin`, `lock_admin`, `voice_start`, `voice_stop`,
   `keys_status`, `save_key`, `remove_key`, `open_key_page`, `restart_app`,
   `local_servers`, `save_local_model`, `remove_local_model`, `list_mics`,
-  `save_diagnostics`.
+  `save_diagnostics`, `report_problem`.
 - Events to the HUD: `agent`, `prefs`, `confirm`, `confirm_closed`, `voice`,
-  `voice_level`, `speech`, `notice`, `timer`, `connectivity`.
-- Background loops: `watch_loop` (alerts), `schedule_loop` (reminders and
+  `voice_level`, `speech`, `notice`, `timer`, `connectivity`, `open_setup`.
+- Background loops: `watch_loop` (alerts), `focus_loop` (focus sessions, every
+  20 s), `schedule_loop` (reminders and
   jobs every 15 s; jobs run as turns only when idle), `connectivity_loop`
   (20 s internet check → `Llm::set_online`), `maintenance_loop` (hourly:
   skill curator, weekly memory tidy), `update_loop` (daily release check).
 - Hotkeys: Ctrl+Alt+Space (talk), Ctrl+Alt+D (show/hide), hold
   Ctrl+Alt+Shift+Space (dictate into the focused app). Closing the window
   hides to tray; quiet from the tray.
+- A transcript that repeats Darling's own speech from the last 20 s (4+ words, 80%
+  in order: `voice::is_echo`) is dropped as an echo; short answers always pass.
 - Wake loop pauses while listening or transcribing; while Darling speaks it
   keeps listening at `barge_in_threshold` (stricter) so "Hey Darling"
   interrupts. On detect the same mic stream feeds capture with the 2 s ring
