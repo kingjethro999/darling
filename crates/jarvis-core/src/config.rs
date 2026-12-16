@@ -10,7 +10,7 @@ use std::{
 
 pub const NAME: &str = "Darling";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Provider {
     pub name: &'static str,
     pub base: String,
@@ -21,7 +21,33 @@ pub struct Provider {
     pub budget: usize,
     /// OpenRouter `models` fallbacks tried server-side, in order, when `model` errors.
     pub fallbacks: Vec<String>,
+    /// Runs on this computer or LAN (Ollama, LM Studio, llama.cpp…): works offline.
+    pub local: bool,
 }
+
+/// Local model servers Darling can find on this computer: (name, OpenAI-compatible base,
+/// model-list URL). Any other OpenAI-compatible server can be entered by hand.
+pub const LOCAL_SERVERS: &[(&str, &str, &str)] = &[
+    (
+        "Ollama",
+        "http://127.0.0.1:11434/v1",
+        "http://127.0.0.1:11434/api/tags",
+    ),
+    (
+        "LM Studio",
+        "http://127.0.0.1:1234/v1",
+        "http://127.0.0.1:1234/v1/models",
+    ),
+    (
+        "llama.cpp",
+        "http://127.0.0.1:8080/v1",
+        "http://127.0.0.1:8080/v1/models",
+    ),
+];
+
+/// Prompt budget for a local model when `LOCAL_LLM_CONTEXT` isn't set. Ollama's default
+/// context window is small; tool routing keeps the quick brain's prompt inside this.
+pub const LOCAL_BUDGET: usize = 8_000;
 
 /// Which brain a request runs on. `Quick` is the low-latency voice loop; the rest form the
 /// deep team that plans, carries out and reviews long or technical tasks.
@@ -90,6 +116,7 @@ impl Team {
                     vision: None,
                     budget: TEAM_BUDGET,
                     fallbacks,
+                    local: false,
                 });
             }
             // Bigger budgets first: Gemini and NVIDIA hold long tasks better than Groq.
@@ -276,6 +303,29 @@ fn parse_env_file(text: &str, out: &mut HashMap<String, String>) {
     }
 }
 
+/// The user's local model: `LOCAL_LLM_BASE_URL` + `LOCAL_LLM_MODEL` (optional
+/// `LOCAL_LLM_API_KEY`, `LOCAL_LLM_VISION_MODEL`, `LOCAL_LLM_CONTEXT` in tokens).
+fn local_provider(get: &dyn Fn(&str) -> Option<String>) -> Option<Provider> {
+    let base = get("LOCAL_LLM_BASE_URL")?
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+    let model = get("LOCAL_LLM_MODEL")?;
+    Some(Provider {
+        name: "local",
+        base,
+        key: get("LOCAL_LLM_API_KEY").unwrap_or_else(|| "local".into()),
+        vision: get("LOCAL_LLM_VISION_MODEL"),
+        model,
+        budget: get("LOCAL_LLM_CONTEXT")
+            .and_then(|c| c.parse::<usize>().ok())
+            .map(|c| c.clamp(2_000, 1_000_000) * 4 / 5)
+            .unwrap_or(LOCAL_BUDGET),
+        fallbacks: vec![],
+        local: true,
+    })
+}
+
 impl Config {
     /// Process env wins, then `~/.config/darling/.env`, then `<project>/.env`.
     pub fn load(project_dir: Option<PathBuf>) -> Self {
@@ -304,6 +354,7 @@ impl Config {
                 vision: get("GROQ_VISION_MODEL"),
                 budget: 5_500,
                 fallbacks: vec![],
+                local: false,
             });
             // A second Groq model has its own rate-limit bucket and is very fast.
             let fast = get("GROQ_FALLBACK_MODEL").unwrap_or_else(|| "openai/gpt-oss-20b".into());
@@ -316,6 +367,7 @@ impl Config {
                     vision: None,
                     budget: 5_500,
                     fallbacks: vec![],
+                    local: false,
                 });
             }
         }
@@ -329,6 +381,7 @@ impl Config {
                 model,
                 budget: 60_000,
                 fallbacks: vec![],
+                local: false,
             });
         }
         if let Some(key) = get("NVIDIA_API_KEY") {
@@ -343,6 +396,34 @@ impl Config {
                 model,
                 budget: 30_000,
                 fallbacks: vec![],
+                local: false,
+            });
+        }
+        if let Some(key) = get("OPENAI_API_KEY") {
+            let model = get("OPENAI_MODEL").unwrap_or_else(|| "gpt-5.6-terra".into());
+            providers.push(Provider {
+                name: "openai",
+                base: get("OPENAI_BASE_URL").unwrap_or_else(|| "https://api.openai.com/v1".into()),
+                key,
+                vision: Some(model.clone()),
+                model,
+                budget: 60_000,
+                fallbacks: vec![],
+                local: false,
+            });
+        }
+        if let Some(key) = get("ANTHROPIC_API_KEY") {
+            // Claude's OpenAI-compatible endpoint.
+            let model = get("ANTHROPIC_MODEL").unwrap_or_else(|| "claude-haiku-5-5".into());
+            providers.push(Provider {
+                name: "claude",
+                base: "https://api.anthropic.com/v1".into(),
+                key,
+                vision: Some(model.clone()),
+                model,
+                budget: 60_000,
+                fallbacks: vec![],
+                local: false,
             });
         }
         if let Some(key) = get("OPENROUTER_API_KEY") {
@@ -354,7 +435,17 @@ impl Config {
                 vision: get("OPENROUTER_VISION_MODEL"),
                 budget: 30_000,
                 fallbacks: vec![],
+                local: false,
             });
+        }
+
+        if let Some(local) = local_provider(&get) {
+            // Last by default (offline fallback); first when the user prefers local.
+            if get("DARLING_PREFER_LOCAL").is_some_and(|v| v == "1" || v == "true") {
+                providers.insert(0, local);
+            } else {
+                providers.push(local);
+            }
         }
 
         let openrouter_key = get("OPENROUTER_API_KEY");
@@ -458,6 +549,26 @@ mod tests {
         std::fs::write(&path, "{\"name\":\"X\"}").unwrap(); // missing fields fall back to defaults
         assert_eq!(Prefs::load(&path).voice, Voice::Female);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn local_model_is_a_provider_last_unless_preferred() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let p = local_provider(&env(&[
+            ("LOCAL_LLM_BASE_URL", "http://127.0.0.1:11434/v1/"),
+            ("LOCAL_LLM_MODEL", "qwen3:8b"),
+            ("LOCAL_LLM_CONTEXT", "16000"),
+        ]))
+        .unwrap();
+        assert!(p.local && p.base == "http://127.0.0.1:11434/v1" && p.budget == 12_800);
+        assert!(local_provider(&env(&[("LOCAL_LLM_MODEL", "x")])).is_none());
     }
 
     #[test]

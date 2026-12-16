@@ -44,6 +44,22 @@ pub const CATALOG: &[KeySpec] = &[
         prefix: Some("AIza"),
     },
     KeySpec {
+        env: "OPENAI_API_KEY",
+        name: "OpenAI",
+        purpose: "ChatGPT's models as a brain and for screen reading. Paid, billed to your OpenAI account.",
+        url: "https://platform.openai.com/api-keys",
+        tier: Tier::Optional,
+        prefix: Some("sk-"),
+    },
+    KeySpec {
+        env: "ANTHROPIC_API_KEY",
+        name: "Anthropic Claude",
+        purpose: "Claude as a brain and for screen reading. Paid, billed to your Anthropic account.",
+        url: "https://console.anthropic.com/settings/keys",
+        tier: Tier::Optional,
+        prefix: Some("sk-ant-"),
+    },
+    KeySpec {
         env: "OPENROUTER_API_KEY",
         name: "OpenRouter",
         purpose: "Powers the deep team (free large-context models for coding and long tasks) and the Fish Audio voice.",
@@ -196,6 +212,13 @@ pub async fn verify(http: &reqwest::Client, env: &str, value: &str) -> Result<bo
         "OPENROUTER_API_KEY" => http
             .get("https://openrouter.ai/api/v1/key")
             .bearer_auth(value),
+        "OPENAI_API_KEY" => http
+            .get("https://api.openai.com/v1/models")
+            .bearer_auth(value),
+        "ANTHROPIC_API_KEY" => http
+            .get("https://api.anthropic.com/v1/models")
+            .header("x-api-key", value)
+            .header("anthropic-version", "2023-06-01"),
         _ => return Ok(false),
     };
     let res = req

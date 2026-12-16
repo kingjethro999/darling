@@ -31,6 +31,9 @@ pub struct Llm {
     providers: Vec<Provider>,
     team: Team,
     cooldown: Mutex<HashMap<&'static str, Instant>>,
+    /// False when the shell's connectivity check finds no internet: cloud providers are
+    /// skipped (no 8-second connect timeouts each) and a local model answers.
+    online: std::sync::atomic::AtomicBool,
 }
 
 const IDLE: Duration = Duration::from_secs(40);
@@ -208,6 +211,7 @@ impl Llm {
             providers,
             team: Team::default(),
             cooldown: Mutex::new(HashMap::new()),
+            online: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -252,17 +256,34 @@ impl Llm {
         self.available_in(&self.providers)
     }
 
+    pub fn set_online(&self, online: bool) {
+        self.online
+            .store(online, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn is_online(&self) -> bool {
+        self.online.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A model on this computer is configured, so Darling can think offline.
+    pub fn has_local(&self) -> bool {
+        self.providers.iter().any(|p| p.local)
+    }
+
     fn available_in<'a>(&self, chain: &'a [Provider]) -> Vec<&'a Provider> {
+        // Offline: only local models can answer, so don't wait on cloud timeouts.
+        let chain: Vec<&'a Provider> = if !self.is_online() && chain.iter().any(|p| p.local) {
+            chain.iter().filter(|p| p.local).collect()
+        } else {
+            chain.iter().collect()
+        };
         let cd = self.cooldown.lock().unwrap_or_else(|e| e.into_inner());
-        let ready: Vec<_> = chain
+        let ready: Vec<&'a Provider> = chain
             .iter()
             .filter(|p| cd.get(p.name).is_none_or(|t| Instant::now() >= *t))
+            .copied()
             .collect();
-        if ready.is_empty() {
-            chain.iter().collect()
-        } else {
-            ready
-        }
+        if ready.is_empty() { chain } else { ready }
     }
 
     fn cool(&self, p: &Provider, secs: u64) {
@@ -325,7 +346,7 @@ impl Llm {
         let chain = self.chain(role);
         if chain.is_empty() {
             bail!(
-                "No AI provider key found. Add GROQ_API_KEY (or GEMINI/NVIDIA/OPENROUTER) to .env"
+                "No AI provider connected. Add a key or a local model in Settings › AI Providers."
             );
         }
         let mut errors = vec![];
@@ -552,6 +573,7 @@ mod tests {
             vision: None,
             budget,
             fallbacks: vec![],
+            local: false,
         }
     }
 
@@ -656,6 +678,21 @@ mod tests {
         let mut p = provider(name, budget);
         p.base = "http://127.0.0.1:9".into();
         p
+    }
+
+    #[test]
+    fn offline_keeps_only_local_models() {
+        let mut local = provider("local", 8_000);
+        local.local = true;
+        let llm = Llm::new(vec![provider("groq", 5_500), local]);
+        assert_eq!(llm.available().len(), 2);
+        llm.set_online(false);
+        let names: Vec<_> = llm.available().iter().map(|p| p.name).collect();
+        assert_eq!(names, vec!["local"]);
+        // Without a local model, offline changes nothing (the error says why).
+        let cloud = Llm::new(vec![provider("groq", 5_500)]);
+        cloud.set_online(false);
+        assert_eq!(cloud.available().len(), 1);
     }
 
     #[test]
