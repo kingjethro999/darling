@@ -27,9 +27,28 @@ Built since this analysis was written, each as its own commit:
 | Lesson 4 (checksums) | Done: `SHA256SUMS` in releases, verified by both installers. Private vulnerability reporting must be switched on in the repository settings |
 | Also | AI Providers sheet with OpenAI, Claude and local models; Online/Offline status with automatic local fallback |
 
-Not built yet: drawing explanations on screen, a messaging gateway, a notes folder,
-focus sessions, prompt evals and the ambient transcript (all Tier 3), and non-English
-fast-path commands (the model itself answers in any language).
+### Second pass (2026-12-16), from reading each variant file by file
+
+| Item | From | Status |
+| ---- | ---- | ------ |
+| Setup and usage guide; "how to use me" page; setup again on request | isair#5, sukeesh#1067/#1141/#1178/#1200 | Done: `docs/GUIDE.md`, `guide` tool, welcome how-to page, Settings › Setup guide |
+| Start at login, in the tray | EricTechPro (autostart), isair | Done: `autostart.rs`, `--background` |
+| Weather and local time without a key | isair (Open-Meteo), Gladiator07, Priler (wttr.in) | Done: `weather` tool |
+| Read PDFs, Word/LibreOffice/PowerPoint and photos | sukeesh (readpdf), EricTechPro (see_photo) | Done: `read_file` via `docs.rs` |
+| Offline speech-to-text | isair (local Whisper), EricTechPro (on-device model), Priler (Vosk) | Done: Groq → OpenAI → local Whisper server chain |
+| Ignore Darling's own voice in the mic | isair (echo detection) | Done: `voice::is_echo` |
+| User-defined voice commands and routines | Priler (command packs, fuzzy match), sukeesh (routines) | Done: `shortcuts` tool, run before the fast path |
+| Notes folder / second brain | EricTechPro, isair (document search), sukeesh, Gladiator07 | Done: `notes` tool |
+| Focus sessions | EricTechPro | Done: `focus` tool + `focus_loop` |
+| Morning brief on the first talk of the day | EricTechPro (brief.mjs) | Done |
+| Calendar | Gladiator07 (Google Calendar), EricTechPro | Done: private iCal address, read-only |
+| Screen off; "email me" | sukeesh (screen off), Gladiator07 ("myself") | Done |
+| Report a problem with a pre-filled issue | isair (issue report), EricTechPro (bug template) | Done: Settings › Report a problem |
+
+Not built yet: drawing explanations on screen, a messaging gateway (Telegram), asking
+about a dragged screen area, a memory viewer in Settings, installing skills from a link,
+a lite mode for very small local models, prompt evals, the ambient transcript, and
+non-English fast-path commands (the model itself answers in any language).
 
 ## The projects
 
