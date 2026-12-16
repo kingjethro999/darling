@@ -1,0 +1,79 @@
+<!doctype html>
+<!-- The highlight Darling shows around a control just before it clicks or types there.
+     The shell sizes this transparent, click-through window to the control; nothing here
+     talks to the backend. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Darling highlight</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        pointer-events: none;
+        font-family: system-ui, sans-serif;
+      }
+      .ring {
+        position: absolute;
+        inset: 6px;
+        border-radius: 10px;
+        border: 2px solid #74e2ff;
+        box-shadow:
+          0 0 0 4px rgba(116, 226, 255, 0.18),
+          0 0 18px rgba(116, 226, 255, 0.55);
+        animation: in 220ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+      }
+      .label {
+        position: absolute;
+        left: 6px;
+        bottom: 100%;
+        transform: translateY(26px);
+        max-width: calc(100% - 12px);
+        padding: 2px 8px;
+        border-radius: 6px;
+        background: rgba(5, 8, 11, 0.86);
+        color: #74e2ff;
+        font-size: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .label:empty {
+        display: none;
+      }
+      @keyframes in {
+        from {
+          opacity: 0;
+          transform: scale(1.08);
+        }
+        to {
+          opacity: 1;
+          transform: scale(1);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .ring {
+          animation: fade 160ms linear both;
+        }
+        @keyframes fade {
+          from {
+            opacity: 0;
+          }
+        }
+      }
+      @media (prefers-contrast: more) {
+        .ring {
+          border-width: 3px;
+          box-shadow: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="ring"></div>
+    <div class="label" id="label"></div>
+  </body>
+</html>
