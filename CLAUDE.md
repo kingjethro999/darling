@@ -44,13 +44,18 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 ## Core (`crates/jarvis-core/src/`)
 
 - `config.rs` — providers from env (process > `~/.config/darling/.env` >
-  project `.env`), `Prefs` (name/voice/toggles, atomic JSON save, never
-  secrets), `Voice` (Fish Audio ids), per-provider token budgets.
+  project `.env`): Groq, Gemini, OpenAI, Claude (its OpenAI-compatible
+  endpoint), NVIDIA, OpenRouter, and a local model (`LOCAL_LLM_*`, provider
+  name `local-model` — "local" means fast-path replies); `Prefs`
+  (name/voice/toggles/mic/language, atomic JSON save, never secrets),
+  `Voice` (Fish Audio ids), per-provider token budgets.
 - `llm.rs` — OpenAI-compatible streaming, provider fallback
-  (Groq -> Groq-fast -> Gemini -> NVIDIA -> OpenRouter, only before any text
-  was shown), per-provider cooldowns, context-budget fitting that preserves
+  (Groq -> Groq-fast -> Gemini -> OpenAI -> Claude -> NVIDIA -> OpenRouter ->
+  local, only before any text was shown; offline, only local models run), per-provider cooldowns, context-budget fitting that preserves
   tool-call pairing, Gemini thought-signature adaptation, `vision()`.
-- `agent.rs` — `run_loop` shared by every brain (loop guard: repeated
+- `agent.rs` — the system prompt is byte-stable (no clock): time, front
+  window, open reminders and running agents ride in a `<live-state>` block
+  on the newest user message. `run_loop` is shared by every brain (loop guard: repeated
   near-identical calls, time budgets and the step limit force a text-only
   report), the quick turn (max 10 steps, 40-message history + rolling
   summary, checkpoint rollback on cancel, escalation to the team), system
@@ -59,12 +64,30 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 - `llm.rs` also routes a conversation that would only fit Groq by dropping
   turns to a ready provider that holds all of it (retention over speed).
 - `tools.rs` — tools behind the `Host` trait (confirm / HUD visibility /
-  timer / voice / notice) in three tiers: `quick_schemas` (desktop +
-  memory + recall + delegate; size-guarded by a test, < ~2,600 tokens —
-  keep descriptions terse), `team_schemas` (+ edit/search/find files,
-  skills read-only, MCP) and `learning_schemas` (memory + skill writes).
-  Every tool verifies by reading state back. `narration()` gives the
-  spoken progress phrase for slow tools.
+  voice / notice / scheduled / agent_done / highlight) in three tiers:
+  `quick_schemas` (desktop + web + ui + remind + memory + recall + skills
+  view + delegate + agents + `more_tools`), `team_schemas` (+ edit/search/
+  find files, skills, MCP) and `learning_schemas` (memory + skill writes).
+  The quick brain gets a routed subset per request (`route`: a core set,
+  keyword groups, every tool already in the history); `more_tools` widens
+  it mid-turn. The core set is size-guarded by a test (< 2,200 tokens —
+  keep descriptions terse). Results from web, files, screen, apps, shell
+  and MCP are wrapped in an UNTRUSTED DATA fence (`fence`). Every tool
+  verifies by reading state back. `narration()` gives the spoken progress
+  phrase for slow tools.
+- `web.rs` — keyless search (DuckDuckGo instant answer + lite links, Bing
+  fallback, top 3 pages fetched in parallel, Wikipedia last; Tavily first
+  when keyed) and `read_page`; every fetch and redirect hop passes the SSRF
+  guard (public addresses only, pinned connection, 512 KB cap).
+- `schedule.rs` — reminders, commitments and jobs in `schedule.json`
+  (due/repeat parsing, wall-clock repeats, one catch-up for missed runs).
+- `ui.rs` + `ui_atspi.py` — app control: AT-SPI (PyGObject helper) on
+  Linux, UI Automation (`win::uia_script`) on Windows; indexed controls,
+  act by id, re-read after each action, risky-click approval, no password
+  fields; `click_at` on a 0–1000 grid as the vision fallback.
+- `agents.rs` — background team runs (max 3); reports return through
+  `Host::agent_done` and `Agent::note_agent`.
+- `diag.rs` — redacted diagnostics report; `update.rs` — newer-release check.
 - `sys.rs` — verified wrappers: `wmctrl`/`xdotool` windows, `wpctl` volume,
   gdbus brightness/MPRIS, `/proc` telemetry. All subprocess calls go through
   `run`/`run_cmd` with hard timeouts.
@@ -74,13 +97,17 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   Role model chains live in `config::Team` (free OpenRouter models first,
   then every other provider).
 - `learn.rs` — Hermes' closed loop: background review after turns with
-  signal (memory + skills only, `Tools::learn_call`, never asks), the
-  session archive behind `recall`, and the rolling summary.
+  signal (memory + skills only, `Tools::learn_call`, never asks; hygiene
+  rules: no saved failures, no facts inferred from requests, newer wins),
+  the weekly memory tidy, the session archive behind `recall`, and the
+  rolling summary.
 - `memory.rs` — USER.md / MEMORY.md in Hermes' format (§-separated,
   capped, one entry per fact, injection/secret scan), Hermes' memories
   merged read-only, the saved session.
 - `skills.rs` — SKILL.md from Darling's folder, ~/.agents, ~/.hermes,
   ~/.claude; patching an outside skill copies it into Darling's folder.
+  `index` feeds the quick prompt (own skills first); the curator archives
+  Darling's own skills unused for 30 days to `.archive/` (pinned exempt).
 - `mcp.rs` — stdio + streamable-HTTP MCP client; servers from
   ~/.config/darling/mcp.json and Hermes' config.yaml.
 - `watch.rs` — proactive heads-ups (battery, disk, RAM, CPU) with cooldowns.
@@ -97,13 +124,26 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   oneshot channels (90 s timeout = deny), timers speak when they fire.
 - Commands: `ask`, `cancel`, `confirm_reply`, `stats`, `set_volume`,
   `set_brightness`, `reset_conversation`, `get_prefs`, `save_prefs`,
-  `preview_voice`, `unlock_admin`, `lock_admin`, `voice_start`, `voice_stop`.
+  `preview_voice`, `unlock_admin`, `lock_admin`, `voice_start`, `voice_stop`,
+  `keys_status`, `save_key`, `remove_key`, `open_key_page`, `restart_app`,
+  `local_servers`, `save_local_model`, `remove_local_model`, `list_mics`,
+  `save_diagnostics`.
 - Events to the HUD: `agent`, `prefs`, `confirm`, `confirm_closed`, `voice`,
-  `voice_level`, `speech`, `notice`, `timer`.
-- Hotkeys: Ctrl+Alt+Space (talk), Ctrl+Alt+D (show/hide). Closing the window
+  `voice_level`, `speech`, `notice`, `timer`, `connectivity`.
+- Background loops: `watch_loop` (alerts), `schedule_loop` (reminders and
+  jobs every 15 s; jobs run as turns only when idle), `connectivity_loop`
+  (20 s internet check → `Llm::set_online`), `maintenance_loop` (hourly:
+  skill curator, weekly memory tidy), `update_loop` (daily release check).
+- Hotkeys: Ctrl+Alt+Space (talk), Ctrl+Alt+D (show/hide), hold
+  Ctrl+Alt+Shift+Space (dictate into the focused app). Closing the window
   hides to tray; quiet from the tray.
-- Wake loop pauses while listening/speaking (never hears itself); on detect
-  the same mic stream feeds capture with the 2 s ring buffer as prefix.
+- Wake loop pauses while listening or transcribing; while Darling speaks it
+  keeps listening at `barge_in_threshold` (stricter) so "Hey Darling"
+  interrupts. On detect the same mic stream feeds capture with the 2 s ring
+  buffer as prefix. The wake models are first run in a `--wake-probe` child
+  (once per version) so an unsupported CPU can't crash the app.
+- The highlight overlay is a second, click-through window (`overlay.html`,
+  a separate Vite entry) shown for 420 ms before ui actions.
 - Replies are spoken once per finished reply (free-tier TTS quota), not
   per sentence — `voice::Sentences` exists and is tested but intentionally
   unused in the app path.
@@ -136,12 +176,15 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 
 ## Safety model (do not weaken)
 
-Layers, in order: verified tools (read state back; the model never claims
+Layers, in order: untrusted-content fence (outside text is data) ->
+verified tools (read state back; the model never claims
 success without `ok: true`) -> authorization sheet (sudo, close window,
 write file, kill, non-read-only shell, radios off, power actions; 90 s
 no-answer = deny) -> hard blocks (`rm -rf /`, `mkfs`, `dd` to disks, fork
 bombs, `curl|sh` — never run, even approved) -> sensitive-path approval
-(`.ssh`, `.env`, keyrings, browser profiles) -> audit log
+(`.ssh`, `.env`, keyrings, browser profiles) -> risky-click approval in apps
+(pay, send, delete, sign out — always asks, even on autopilot; password
+fields never touched) -> SSRF guard on web fetches -> audit log
 (`~/.local/share/darling/actions.log`).
 
 Sudo rules: password verified with `sudo -v`, kept only in memory
@@ -198,7 +241,7 @@ docs, and screenshots — refer to keys by name only.
 - Canvas `shadowBlur` in the reactor core is deliberate (the "light is the
   only effect" look); don't optimize it away without a visual check.
 - GNOME/X11 + PipeWire are assumed on Linux (`wmctrl`, `xdotool`,
-  `wpctl`, gdbus, `pw-record`). Wayland support is a future project, not a
+  `wpctl`, gdbus, `pw-record`, `pw-dump`, PyGObject + AT-SPI for `ui`). Wayland support is a future project, not a
   bug to patch around in passing. Windows goes through PowerShell and
   FFmpeg (installed by install.ps1); no extra native crates.
 - Releases never contain API keys (the owner's decision): users add their
