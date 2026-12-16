@@ -1165,17 +1165,20 @@ kbd {
 
 .sheet pre::-webkit-scrollbar,
 .onboard::-webkit-scrollbar,
+.popover::-webkit-scrollbar,
 .feed::-webkit-scrollbar {
   width: 8px;
 }
 .sheet pre::-webkit-scrollbar-thumb,
 .onboard::-webkit-scrollbar-thumb,
+.popover::-webkit-scrollbar-thumb,
 .feed::-webkit-scrollbar-thumb {
   background: var(--line-strong);
   border-radius: 4px;
 }
 .sheet pre::-webkit-scrollbar-track,
 .onboard::-webkit-scrollbar-track,
+.popover::-webkit-scrollbar-track,
 .feed::-webkit-scrollbar-track {
   background: transparent;
 }
@@ -1567,6 +1570,9 @@ kbd {
   top: 56px;
   right: 148px;
   width: 320px;
+  max-height: calc(100vh - 72px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 18px;
   border-radius: 16px;
   display: grid;
