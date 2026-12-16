@@ -378,6 +378,10 @@ pub async fn open(target: &str) -> Out {
 pub fn power_script(action: &str) -> Option<&'static str> {
     Some(match action {
         "lock" => "rundll32.exe user32.dll,LockWorkStation",
+        // SC_MONITORPOWER 2 = off, posted (not sent) so a hung window can't block it.
+        "screen_off" => {
+            "Add-Type -Namespace D -Name M -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool PostMessage(int h, int m, int w, int l);'; [void][D.M]::PostMessage(0xFFFF, 0x0112, 0xF170, 2)"
+        }
         "suspend" => {
             "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)"
         }

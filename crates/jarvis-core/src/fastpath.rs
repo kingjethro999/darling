@@ -39,6 +39,9 @@ static OPEN: LazyLock<Regex> = re!(
 );
 static LOCK: LazyLock<Regex> = re!(r"^lock(?: (?:the|my))?(?: screen| computer| pc| laptop)?$");
 static SHOT: LazyLock<Regex> = re!(r"^(?:take a |grab a )?screenshot$");
+static SCREEN_OFF: LazyLock<Regex> = re!(
+    r"^(?:(?:turn|switch|shut) off (?:the |my )?(?:screen|display|monitor)|(?:screen|display|monitor) off)$"
+);
 
 fn normalize(text: &str) -> String {
     let t = text.trim().to_lowercase();
@@ -152,6 +155,12 @@ pub fn parse(text: &str) -> Option<Intent> {
             args: json!({ "action": "lock" }),
         });
     }
+    if SCREEN_OFF.is_match(&t) {
+        return Some(Intent {
+            tool: "power",
+            args: json!({ "action": "screen_off" }),
+        });
+    }
     if SHOT.is_match(&t) {
         return Some(Intent {
             tool: "take_screenshot",
@@ -216,6 +225,9 @@ pub fn reply(intent: &Intent, r: &Value, name: &str) -> String {
             r["app"].as_str().unwrap_or("The app")
         ),
         "open_app" => format!("{} is up.", r["app"].as_str().unwrap_or("It")),
+        "power" if intent.args["action"] == "screen_off" => {
+            "Screen off. Move the mouse to wake it.".into()
+        }
         "power" => "Locking now.".into(),
         "take_screenshot" => "Screenshot saved to Pictures, in the Darling folder.".into(),
         _ => format!("Done{addr}."),
@@ -279,6 +291,18 @@ mod tests {
             tool("lock the screen"),
             Some(("power", json!({"action":"lock"})))
         );
+        for say in [
+            "turn off the screen",
+            "Switch off my display.",
+            "screen off",
+        ] {
+            assert_eq!(
+                tool(say),
+                Some(("power", json!({"action":"screen_off"}))),
+                "{say}"
+            );
+        }
+        assert_eq!(tool("turn off the screen reader"), None);
     }
 
     #[test]

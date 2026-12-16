@@ -289,8 +289,8 @@ pub fn schemas() -> Value {
         ),
         f(
             "power",
-            "Lock, suspend, logout, reboot or shutdown.",
-            json!({"type":"object","properties":{"action":{"type":"string","enum":["lock","suspend","logout","reboot","shutdown"]}},"required":["action"]})
+            "Lock, turn the screen off (any key or mouse wakes it), suspend, logout, reboot or shutdown.",
+            json!({"type":"object","properties":{"action":{"type":"string","enum":["lock","screen_off","suspend","logout","reboot","shutdown"]}},"required":["action"]})
         ),
         f(
             "email",
@@ -2912,13 +2912,15 @@ impl Tools {
         let win_script = crate::win::power_script(action);
         let (prog, args): (&str, &[&str]) = match action {
             "lock" => ("loginctl", &["lock-session"]),
+            "screen_off" => ("xset", &["dpms", "force", "off"]),
             "suspend" => ("systemctl", &["suspend"]),
             "logout" => ("gnome-session-quit", &["--logout", "--no-prompt"]),
             "reboot" => ("systemctl", &["reboot"]),
             "shutdown" => ("systemctl", &["poweroff"]),
             _ => return err("Unknown power action."),
         };
-        if action != "lock" {
+        // Locking and blanking the screen are undone by the user in a second; no need to ask.
+        if action != "lock" && action != "screen_off" {
             let title = format!(
                 "{}{} the computer?",
                 action[..1].to_uppercase(),
