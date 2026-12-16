@@ -736,7 +736,7 @@ impl Agent {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-        let live = live_state_with(&crate::sys::active_window().await.1, &agenda);
+        let live = live_state_with(&self.tools.front_window().await, &agenda);
         let cfg = LoopCfg {
             role: Role::Quick,
             system: &system,

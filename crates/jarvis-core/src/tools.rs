@@ -52,6 +52,10 @@ pub struct Tools {
     /// Where the pointer was after Darling's last app action, and when: if it has moved
     /// since, the user has taken over.
     ui_pointer: std::sync::Mutex<Option<((i64, i64), std::time::Instant)>>,
+    /// The app the user was in when they summoned Darling (Darling's HUD is in front
+    /// while they talk), and that window read in advance while they spoke.
+    front_hint: std::sync::Mutex<Option<(String, std::time::Instant)>>,
+    ui_prefetched: std::sync::Mutex<Option<(crate::ui::Snapshot, std::time::Instant)>>,
 }
 
 pub const HUD_TITLE: &str = "Darling";
@@ -691,6 +695,8 @@ impl Tools {
             agents: Arc::new(crate::agents::Agents::default()),
             ui_snap: std::sync::Mutex::new(None),
             ui_pointer: std::sync::Mutex::new(None),
+            front_hint: std::sync::Mutex::new(None),
+            ui_prefetched: std::sync::Mutex::new(None),
         }
     }
 
@@ -985,6 +991,48 @@ impl Tools {
         }
     }
 
+    /// Remembers the window the user was in when they summoned Darling, and reads its
+    /// controls in the background while they speak, so the first `ui read` is instant
+    /// (the speculative prefetch Skydive-style agents use to hide latency).
+    pub fn note_front_window(self: &Arc<Self>, title: String) {
+        let title = title.trim().to_string();
+        if title.is_empty() || title.contains(HUD_TITLE) {
+            return;
+        }
+        *self.front_hint.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((title.clone(), std::time::Instant::now()));
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            if let Ok(snap) = crate::ui::read(Some(&title)).await {
+                *me.ui_prefetched.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((snap, std::time::Instant::now()));
+            }
+        });
+    }
+
+    /// The window the user means by "this app" when Darling's own HUD is in front.
+    pub fn front_hint(&self) -> Option<String> {
+        self.front_hint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(600))
+            .map(|(t, _)| t.clone())
+    }
+
+    /// The front window as the user sees it: the active one, unless that's Darling.
+    pub async fn front_window(&self) -> String {
+        let active = sys::active_window().await.1;
+        if active.trim().is_empty() || active.contains(HUD_TITLE) {
+            self.front_hint().unwrap_or_default()
+        } else {
+            active
+        }
+    }
+
     /// A new request from the user: wherever they left the mouse is fine.
     pub fn ui_new_turn(&self) {
         *self.ui_pointer.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -1018,7 +1066,32 @@ impl Tools {
             return json!({ "ok": false, "user_took_over": true, "error": "The user moved the mouse, so Darling stopped and handed control back. Don't continue; say in a few words where you got to." });
         }
         if action == "read" {
-            return match ui::read(s(a, "window")).await {
+            let target = match s(a, "window") {
+                Some(w) => Some(w.to_string()),
+                None => Some(self.front_window().await).filter(|w| !w.is_empty()),
+            };
+            // Read while the user was speaking: use it if it's fresh and the same window.
+            let pre = self
+                .ui_prefetched
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .filter(|(snap, at)| {
+                    at.elapsed() < Duration::from_secs(8)
+                        && target.as_deref().is_some_and(|t| {
+                            snap.window.contains(t) || t.contains(snap.window.as_str())
+                        })
+                });
+            if let Some((snap, _)) = pre {
+                let window = self.ui_remember(snap);
+                return json!({ "ok": true, "verified": true, "window": window });
+            }
+            if target.is_none() {
+                return err(
+                    "Darling's own window is in front. Say which window to read (window: part of its title, from list_windows).",
+                );
+            }
+            return match ui::read(target.as_deref()).await {
                 Ok(snap) => {
                     let window = self.ui_remember(snap);
                     json!({ "ok": true, "verified": true, "window": window })
