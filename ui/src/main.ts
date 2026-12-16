@@ -622,7 +622,8 @@ const PHASE_LABELS: Record<string, string> = {
 
 /** Delivery tags like [laugh] are for the voice; the screen never shows them. */
 const TAG = /\[[a-z][a-z ]{1,24}\]\s?/g;
-const stripTags = (t: string) => t.replace(TAG, "").replace(/\s+([.,!?])/g, "$1");
+const stripTags = (t: string) =>
+  t.replace(TAG, "").replace(/\s+([.,!?])/g, "$1");
 
 const now = () =>
   new Date().toLocaleTimeString([], {
@@ -736,7 +737,8 @@ function finishReply(text: string, error = false) {
   replyEl.classList.remove("streaming");
   replyEl.classList.toggle("error", error);
   pendingTag = "";
-  if (error || !replyEl.textContent?.trim()) replyEl.textContent = stripTags(text);
+  if (error || !replyEl.textContent?.trim())
+    replyEl.textContent = stripTags(text);
 }
 
 /** The deep team's current phase row, finished when the next phase starts. */
@@ -1129,18 +1131,55 @@ const obPass = $<HTMLInputElement>("#ob-pass");
 const obErr = $("#ob-error");
 const obGo = $<HTMLButtonElement>("#ob-go");
 let obVoice: VoiceName = "female";
-let obMode: "welcome" | "unlock" = "welcome";
+type ObMode = "welcome" | "unlock" | "howto";
+let obMode: ObMode = "welcome";
 /** Windows has no sudo password: admin mode asks through the Windows permission prompt. */
 const onWindows = /Windows/i.test(navigator.userAgent);
 
 async function enableWindowsAdmin() {
   applyPrefs(await backend.invoke<Prefs>("unlock_admin", { password: "" }));
-  toast("Admin mode on. Windows will ask your permission for each admin command.");
+  toast(
+    "Admin mode on. Windows will ask your permission for each admin command.",
+  );
+}
+
+/** The last welcome page: how to talk to Darling, and things to try. */
+function howtoCopy() {
+  $("#ob-profile").hidden = true;
+  $("#ob-admin").hidden = true;
+  $("#ob-howto").hidden = false;
+  $("#ob-skip").hidden = true;
+  $("#ob-title").textContent = prefs?.name
+    ? `Here's how to use me, ${prefs.name}.`
+    : "Here's how to use me.";
+  $("#ob-sub").textContent =
+    "Talk to me like you would to a person. I act on your computer and check my work.";
+  obGo.textContent = "Start";
+}
+
+/** Welcome → how-to: the card dips and comes back with the new page. */
+function showHowto() {
+  obMode = "howto";
+  const card = onboard.querySelector<HTMLElement>(".onboard")!;
+  springTo(card, {
+    opacity: 0,
+    y: -8,
+    response: 0.22,
+    onDone: () => {
+      howtoCopy();
+      card.scrollTop = 0;
+      place(card, { opacity: 0, y: 10 });
+      springTo(card, { opacity: 1, y: 0, response: 0.34 });
+      obGo.focus();
+    },
+  });
 }
 
 function openOnboarding(mode: "welcome" | "unlock") {
   obMode = mode;
   const p = prefs;
+  $("#ob-howto").hidden = true;
+  $("#ob-skip").hidden = false;
   $("#ob-profile").hidden = mode === "unlock";
   $("#ob-admin").hidden = onWindows;
   $("#ob-title").textContent =
@@ -1207,6 +1246,10 @@ async function finishWelcome() {
 obForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   obErr.textContent = "";
+  if (obMode === "howto") {
+    closeOnboarding();
+    return;
+  }
   const password = obPass.value;
   if (!password) {
     if (obMode === "unlock") {
@@ -1214,17 +1257,21 @@ obForm.addEventListener("submit", async (e) => {
       obPass.focus();
       return;
     }
+    const welcome = obMode === "welcome";
     await finishWelcome();
-    closeOnboarding();
+    if (welcome) showHowto();
+    else closeOnboarding();
     return;
   }
   obGo.disabled = true;
   obGo.textContent = "Checking…";
   try {
     applyPrefs(await backend.invoke<Prefs>("unlock_admin", { password }));
+    const welcome = obMode === "welcome";
     await finishWelcome();
-    closeOnboarding();
     toast("Admin access unlocked for this session.");
+    if (welcome) showHowto();
+    else closeOnboarding();
   } catch (err) {
     obErr.textContent = String(err);
     obPass.select();
@@ -1233,13 +1280,28 @@ obForm.addEventListener("submit", async (e) => {
     obForm.classList.add("shake");
   } finally {
     obGo.disabled = false;
-    obGo.textContent = obMode === "welcome" ? "Continue" : "Unlock";
+    // showHowto() may have changed the mode while we waited.
+    if ((obMode as ObMode) !== "howto")
+      obGo.textContent = obMode === "welcome" ? "Continue" : "Unlock";
   }
 });
 
 $("#ob-skip").addEventListener("click", async () => {
+  const welcome = obMode === "welcome";
   await finishWelcome();
+  if (welcome) showHowto();
+  else closeOnboarding();
+});
+
+// A "Try saying" chip closes the welcome and puts its words in the command bar.
+$("#ob-try").addEventListener("click", (e) => {
+  const chip = (e.target as HTMLElement).closest<HTMLButtonElement>(
+    ".try-chip",
+  );
+  if (!chip) return;
   closeOnboarding();
+  input.value = chip.textContent?.trim() ?? "";
+  input.focus();
 });
 
 adminBtn.addEventListener("click", async () => {
@@ -1380,6 +1442,11 @@ $("#set-wake-sens").addEventListener("click", (e) => {
   if (!b) return;
   void savePrefs({ wake_sensitivity: b.dataset.sens as WakeSensitivity });
 });
+$("#set-guide-btn").addEventListener("click", () => {
+  toggleSettings(false);
+  openOnboarding("welcome");
+});
+
 $("#set-diag-btn").addEventListener("click", async () => {
   const btn = $<HTMLButtonElement>("#set-diag-btn");
   btn.disabled = true;

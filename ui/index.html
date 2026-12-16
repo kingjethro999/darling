@@ -318,6 +318,63 @@
           <p class="ob-error" id="ob-error" role="alert"></p>
         </section>
 
+        <section class="ob-step" id="ob-howto" hidden>
+          <ul class="howto">
+            <li>
+              <span class="howto-key">“Hey Darling”</span>
+              <span>Say it from anywhere, wait for the chime, then speak.</span>
+            </li>
+            <li>
+              <span class="howto-key"
+                ><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Space</kbd></span
+              >
+              <span>Talk without the wake word. Press again to stop.</span>
+            </li>
+            <li>
+              <span class="howto-key"><kbd>/</kbd></span>
+              <span>Type to me instead, then press Enter.</span>
+            </li>
+            <li>
+              <span class="howto-key"
+                >hold <kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Shift</kbd
+                ><kbd>Space</kbd></span
+              >
+              <span
+                >Dictate: your words are typed into whatever app you're
+                in.</span
+              >
+            </li>
+            <li>
+              <span class="howto-key"><kbd>Esc</kbd></span>
+              <span>Stop me talking, or cancel what I'm doing.</span>
+            </li>
+          </ul>
+          <div class="field">
+            <span class="label">Try saying</span>
+            <div class="try-chips" id="ob-try">
+              <button type="button" class="try-chip">What can you do?</button>
+              <button type="button" class="try-chip">
+                Open the file manager
+              </button>
+              <button type="button" class="try-chip">
+                Remind me to stretch in 20 minutes
+              </button>
+              <button type="button" class="try-chip">
+                What's using my memory?
+              </button>
+            </div>
+          </div>
+          <ul class="assurances">
+            <li>
+              Anything risky waits for your yes. Move your mouse to take over at
+              any time.
+            </li>
+            <li>
+              Ask “how do I…” whenever you're stuck, or say “run setup again”.
+            </li>
+          </ul>
+        </section>
+
         <div class="ob-actions">
           <button type="button" class="btn ghost" id="ob-skip">
             Skip admin
@@ -453,10 +510,20 @@
           Unlock
         </button>
       </div>
+      <div class="set-row set-guide">
+        <span
+          ><span class="set-row-title">Setup guide</span
+          ><span class="set-row-sub"
+            >Your name, my voice, and how to talk to me</span
+          ></span
+        ><button type="button" class="text-btn" id="set-guide-btn">Open</button>
+      </div>
       <div class="set-row set-diag">
         <span
           ><span class="set-row-title">Something not working?</span
-          ><span class="set-row-sub">A report for bug reports, keys removed</span></span
+          ><span class="set-row-sub"
+            >A report for bug reports, keys removed</span
+          ></span
         ><button type="button" class="text-btn" id="set-diag-btn">
           Save diagnostics
         </button>

@@ -1479,6 +1479,59 @@ kbd {
   border-radius: 50%;
   border: 1.5px solid var(--accent);
 }
+.howto {
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+.howto li {
+  display: grid;
+  grid-template-columns: minmax(118px, auto) 1fr;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+.howto-key {
+  color: var(--text);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.howto-key kbd + kbd {
+  margin-left: 3px;
+}
+.try-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.try-chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    border-color 160ms var(--ease-out),
+    background-color 160ms var(--ease-out);
+}
+.try-chip:hover {
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 10%, transparent);
+}
+.try-chip:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (prefers-contrast: more) {
+  .try-chip {
+    border-color: var(--text-2);
+  }
+}
 .ob-error {
   color: var(--amber);
   font-size: 13px;
