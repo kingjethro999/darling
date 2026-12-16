@@ -57,9 +57,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
+      # The installers refuse a download whose hash isn't listed here.
+      - name: Checksums
+        run: sha256sum *.deb *-setup.exe > SHA256SUMS && cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
             *.deb
             *-setup.exe
+            SHA256SUMS
