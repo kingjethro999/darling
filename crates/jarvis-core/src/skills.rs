@@ -167,6 +167,28 @@ impl Skills {
         out
     }
 
+    /// The quick brain's index: Darling's own skills first (they were learned for this
+    /// user), then the other folders in root order, one short line each, capped.
+    pub fn index(&self, max_chars: usize) -> String {
+        let mut all = self.all();
+        let rank = |src: &str| self.roots.iter().position(|(s, _)| *s == src).unwrap_or(99);
+        all.sort_by(|a, b| {
+            rank(a.source)
+                .cmp(&rank(b.source))
+                .then(a.name.cmp(&b.name))
+        });
+        let mut out = String::new();
+        for s in all {
+            let line = format!("- {}: {}\n", s.name, clip(&s.description, 70));
+            if out.len() + line.len() > max_chars {
+                out.push_str("- … more: skills search\n");
+                break;
+            }
+            out.push_str(&line);
+        }
+        out
+    }
+
     pub fn search(&self, query: &str) -> Vec<Skill> {
         let words: Vec<String> = query
             .to_lowercase()
@@ -415,6 +437,9 @@ mod tests {
         assert_eq!(saved["ok"], true);
         assert_eq!(saved["name"], "release-darling");
         assert!(s.catalog(10_000).contains("release-darling"));
+        // Darling's own skills lead the quick index, ahead of the alphabet.
+        assert!(s.index(10_000).starts_with("- release-darling"));
+        assert!(s.index(60).contains("more: skills search"));
         assert_eq!(s.save("x", "d", "token gsk_123")["ok"], false);
         // Patching an outside skill copies it into Darling's folder; the original is untouched.
         let p = s.patch("ffmpeg", "x", "Cut with -c copy first");
