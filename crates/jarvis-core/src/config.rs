@@ -312,7 +312,8 @@ fn local_provider(get: &dyn Fn(&str) -> Option<String>) -> Option<Provider> {
         .to_string();
     let model = get("LOCAL_LLM_MODEL")?;
     Some(Provider {
-        name: "local",
+        // Not "local": that name already marks replies from the fast path (no model).
+        name: "local-model",
         base,
         key: get("LOCAL_LLM_API_KEY").unwrap_or_else(|| "local".into()),
         vision: get("LOCAL_LLM_VISION_MODEL"),
