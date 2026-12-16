@@ -5,6 +5,32 @@ what their 1,346 GitHub issues show about where these assistants break. Written
 2026-12-15 from the source in `~/Desktop/variants` and the full issue history
 of each repository (pulled with `gh`), checked against Darling v0.20.8.
 
+## Status (2026-12-16)
+
+Built since this analysis was written, each as its own commit:
+
+| Item | Status |
+| ---- | ------ |
+| 1. Reminders and scheduled jobs | Done: `remind` tool, `schedule.rs`, jobs run as turns when idle |
+| 2. Keyless web search and page reading | Done: `web.rs` with the SSRF guard |
+| 3. Untrusted content, security and draft rules | Done: fence on tool results, prompt rules 11–13 |
+| 4. Quick brain sees skills | Done: skill index in the quick prompt |
+| 5. Memory hygiene and upkeep | Done: learner rules, weekly tidy, skill curator |
+| 6. Stable prompt and reply language | Done: `<live-state>` block, language rule and picker |
+| 7. Working inside apps | Done: `ui` tool (AT-SPI on Linux, UI Automation on Windows) plus a highlight ring |
+| 8. Speech robustness | Done: mic picker, silent-mic check, no-speech gate, "Hey Darling" interrupts speech |
+| 9. Diagnostics | Done: redacted report, Settings button, log file |
+| 10. Auto-update | Partly: daily notice of newer releases; a signed updater needs the maintainer's key |
+| 11. Background agents | Done: `agents` tool |
+| Dictation | Done: hold Ctrl+Alt+Shift+Space |
+| Lesson 3 (old CPUs) | Done: wake word probed in a child process |
+| Lesson 4 (checksums) | Done: `SHA256SUMS` in releases, verified by both installers. Private vulnerability reporting must be switched on in the repository settings |
+| Also | AI Providers sheet with OpenAI, Claude and local models; Online/Offline status with automatic local fallback |
+
+Not built yet: drawing explanations on screen, a messaging gateway, a notes folder,
+focus sessions, prompt evals and the ambient transcript (all Tier 3), and non-English
+fast-path commands (the model itself answers in any language).
+
 ## The projects
 
 | # | Repo | Stars | Issues (open/closed) | Stack | Last push | What it is |
