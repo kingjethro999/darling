@@ -1165,6 +1165,14 @@ fn stop_dictation(app: &AppHandle) {
     }
 }
 
+/// Records the app in front before Darling's HUD covers it (see `Tools::note_front_window`).
+fn note_front(app: &AppHandle) {
+    let title = tauri::async_runtime::block_on(sys::active_window()).1;
+    // The pre-read is spawned onto Tokio; the shortcut handler isn't inside its runtime.
+    let _rt = tauri::async_runtime::handle().inner().enter();
+    app.state::<AppState>().tools.note_front_window(title);
+}
+
 /// The microphones on this computer, for the Settings picker.
 #[tauri::command]
 async fn list_mics() -> Vec<voice::MicDevice> {
@@ -1475,6 +1483,8 @@ fn spawn_wake_loop(app: AppHandle) {
                 st.speaker.stop();
             }
             ww.suppress(25);
+            // Before the HUD comes forward: which app the user is in ("click Save here").
+            st.tools.note_front_window(sys::active_window().await.1);
             show_main(&app);
             play(&st.earcon, 0.6);
             let prefix: Vec<i16> = ring.iter().copied().collect();
@@ -1567,6 +1577,7 @@ pub fn run() {
                         return;
                     }
                     if shortcut == &talk {
+                        note_front(app);
                         show_main(app);
                         toggle_listening(app);
                     } else if shortcut == &toggle {
