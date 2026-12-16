@@ -298,6 +298,11 @@ pub fn schemas() -> Value {
             json!({"type":"object","properties":{"action":{"type":"string","enum":["upload","list","delete"]},"path":{"type":"string","description":"file path or URL to upload"},"folder":{"type":"string"},"query":{"type":"string","description":"list: name filter"},"public_id":{"type":"string"},"type":{"type":"string","enum":["image","video","raw"]}},"required":["action"]})
         ),
         f(
+            "weather",
+            "Weather now and forecast for a place (default: the user's area), plus its local time. Use a place from memory if you know where they live.",
+            json!({"type":"object","properties":{"location":{"type":"string","description":"city, optionally ', region/country'"},"days":{"type":"integer","description":"1-16, default 3"},"units":{"type":"string","enum":["metric","imperial"]}}})
+        ),
+        f(
             "guide",
             "Darling's own manual: setup, what you can do, settings, keys, troubleshooting. Use for questions about Darling itself. setup=true reopens the setup screens.",
             json!({"type":"object","properties":{"topic":{"type":"string"},"setup":{"type":"boolean"}}})
@@ -455,6 +460,27 @@ const GROUPS: &[(&[&str], &[&str])] = &[
             "voice",
             "sound like",
             "speak",
+        ],
+    ),
+    (
+        &["weather"],
+        &[
+            "weather",
+            "rain",
+            "temperature",
+            "forecast",
+            "sunny",
+            "cold",
+            "hot outside",
+            "umbrella",
+            "snow",
+            "wind",
+            "humid",
+            "degrees",
+            "time in",
+            "time is it in",
+            "sunrise",
+            "sunset",
         ],
     ),
     (
@@ -703,6 +729,7 @@ pub fn narration(name: &str, a: &Value) -> Option<String> {
         },
         "web_search" => format!("Checking the web for {}", short("query")),
         "read_page" => "Reading the page".into(),
+        "weather" => "Checking the weather".into(),
         "cloud" if s(a, "action") == Some("upload") => format!("Uploading {}", leaf("path")),
         "open_app" => format!("Opening {}", short("name")),
         "window_action" => match s(a, "action") {
@@ -889,6 +916,14 @@ impl Tools {
             }
             "remind" => self.remind(a),
             "guide" => self.guide(a),
+            "weather" => crate::weather::weather(
+                self.llm.http(),
+                s(a, "location"),
+                n(a, "days").unwrap_or(3.0).max(1.0) as u32,
+                s(a, "units") == Some("imperial"),
+            )
+            .await
+            .unwrap_or_else(err),
             "email" => self.email(a).await,
             "cloud" => self.cloud(a).await,
             "ui" => self.ui_tool(a).await,

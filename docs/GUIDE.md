@@ -52,14 +52,14 @@ Want to run setup again later? Say "run setup again", or open **Settings** and c
 
 ### Which keys do what
 
-| Provider | Gives Darling | Needed? |
-| --- | --- | --- |
-| Groq (console.groq.com/keys) | The fast brain and speech-to-text | Yes, for voice |
-| OpenRouter (openrouter.ai/settings/keys) | The deep team's free large models, the Fish Audio voice | Recommended |
-| Google Gemini (aistudio.google.com/apikey) | Long-context brain, reading the screen, backup voice | Recommended |
-| OpenAI, Anthropic Claude | Their models as a brain (paid) | Optional |
-| NVIDIA NIM | A backup brain | Optional |
-| Tavily | Sharper web search (search works without it) | Optional |
+| Provider                                   | Gives Darling                                           | Needed?        |
+| ------------------------------------------ | ------------------------------------------------------- | -------------- |
+| Groq (console.groq.com/keys)               | The fast brain and speech-to-text                       | Yes, for voice |
+| OpenRouter (openrouter.ai/settings/keys)   | The deep team's free large models, the Fish Audio voice | Recommended    |
+| Google Gemini (aistudio.google.com/apikey) | Long-context brain, reading the screen, backup voice    | Recommended    |
+| OpenAI, Anthropic Claude                   | Their models as a brain (paid)                          | Optional       |
+| NVIDIA NIM                                 | A backup brain                                          | Optional       |
+| Tavily                                     | Sharper web search (search works without it)            | Optional       |
 
 Keys live only on your computer, in `~/.config/darling/.env`, readable by your account
 only. Change them any time in **Settings → AI Providers**.
@@ -70,18 +70,18 @@ Install [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai), downlo
 model that can call tools (about 8B parameters or larger, for example `qwen3:8b`), then
 open **Settings → AI Providers → Local model → Set up**. Darling finds it on its own.
 When the internet drops, the status reads **Offline** and Darling keeps working on the
-local model. Turn on *Prefer it over cloud models* to use it all the time.
+local model. Turn on _Prefer it over cloud models_ to use it all the time.
 
 ## Talking to Darling
 
-| How | What to do |
-| --- | --- |
-| Wake word | Say **"Hey Darling"**, wait for the chime, then speak. |
-| Hotkey | Press **Ctrl+Alt+Space**, speak, and press it again to stop early. |
-| Type | Press **/** in the window, or click the bar at the bottom, type, then Enter. |
+| How                  | What to do                                                                              |
+| -------------------- | --------------------------------------------------------------------------------------- |
+| Wake word            | Say **"Hey Darling"**, wait for the chime, then speak.                                  |
+| Hotkey               | Press **Ctrl+Alt+Space**, speak, and press it again to stop early.                      |
+| Type                 | Press **/** in the window, or click the bar at the bottom, type, then Enter.            |
 | Dictate into any app | Hold **Ctrl+Alt+Shift+Space**, speak, let go: your words are typed where the cursor is. |
-| Interrupt | Say "Hey Darling" while it talks, or press **Esc**. |
-| Show or hide | **Ctrl+Alt+D**. Closing the window keeps Darling running in the tray. |
+| Interrupt            | Say "Hey Darling" while it talks, or press **Esc**.                                     |
+| Show or hide         | **Ctrl+Alt+D**. Closing the window keeps Darling running in the tray.                   |
 
 After a reply Darling keeps listening for a few seconds, so you can answer or say
 "yes" without the wake word. Speak naturally and in full sentences; it understands
@@ -97,12 +97,14 @@ seconds counts as no.
 Say it the way you would to a person. Some examples:
 
 **Your computer**
+
 - "Open Firefox" · "close VLC" · "switch to Terminal" · "maximise this window"
 - "Set the volume to 40" · "mute" · "brightness down a bit" · "pause the music"
 - "How's my battery?" · "what's using all my memory?" · "how much disk space is left?"
 - "Turn off Bluetooth" · "lock the screen" · "restart the computer"
 
 **Inside apps**
+
 - "Click Save" · "fill in the name field with Ada Lovelace" · "pick Monday in the date picker"
 - Darling reads the app's buttons and fields, acts on them, and checks the result.
   A ring flashes around each control just before it acts. Move your mouse at any time
@@ -112,28 +114,39 @@ Say it the way you would to a person. Some examples:
   and a restart of that app.
 
 **The web**
+
 - "What's the news on the Artemis mission?" · "read this page" · "search for cheap flights to Lagos"
 - Search works without any key. Private and local addresses are always refused.
 
+**Weather and time**
+- "What's the weather?" · "will it rain tomorrow in Abuja?" · "what time is it in Tokyo?"
+- No key needed. Without a place, Darling uses your area (worked out from your network,
+  roughly) or the city it remembers you live in.
+
 **Files and work**
+
 - "What's in my Downloads folder?" · "read notes.txt on my desktop"
 - "Write a shopping list to a file" · "find the PDF about taxes"
 - "Fix the failing test in ~/projects/app": coding jobs go to the deep team, which
   plans, edits, runs the tests and reviews the result.
 
 **Reminders, to-dos and routines**
+
 - "Remind me to call mum at 6" · "every weekday at 8, sum up the tech news"
 - "Add buy milk to my list" · "what's on my list?" · "snooze that till tonight"
 - Reminders survive restarts; a missed one comes back once.
 
 **Email and cloud storage** (with your own accounts, see below)
+
 - "Email Ada the report on my desktop" · "upload this video and give me a link"
 
 **Background work**
+
 - "Research laptops under 800 dollars in the background" — keep talking while it works;
   the report arrives when it's done.
 
 **Memory**
+
 - "Remember that my sister's name is Ife" · "what do you know about me?" · "forget that"
 - Darling also learns from your conversations by itself (turn this off in Settings).
 
@@ -141,20 +154,20 @@ Say it the way you would to a person. Some examples:
 
 Open **Settings** with the gear button at the top of the window.
 
-| Setting | What it does |
-| --- | --- |
-| Name, Voice | What Darling calls you and how it sounds |
-| "Hey Darling" wake word, sensitivity | Turn hands-free listening on or off; raise sensitivity if it misses you, lower it if it wakes by itself |
-| Microphone | Which mic to use (System default follows your system choice) |
-| I speak | Your language, for better transcription and replies |
-| Spoken replies | Speak answers aloud, or only show them |
-| Keep listening after I reply | The few-second window for answering without the wake word |
-| Autopilot when admin is unlocked | Reversible actions run without asking; irreversible ones always ask |
-| Learn from our conversations | Let Darling save facts and skills after useful conversations |
-| Speak up about battery, disk and memory | Spoken heads-ups when something runs low |
-| AI Providers | Add, check or remove keys, and set up a local model |
-| Admin access | Unlock sudo for this session (Linux) or turn on admin mode (Windows) |
-| Something not working? | Saves a diagnostics report with keys and personal details removed |
+| Setting                                 | What it does                                                                                            |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Name, Voice                             | What Darling calls you and how it sounds                                                                |
+| "Hey Darling" wake word, sensitivity    | Turn hands-free listening on or off; raise sensitivity if it misses you, lower it if it wakes by itself |
+| Microphone                              | Which mic to use (System default follows your system choice)                                            |
+| I speak                                 | Your language, for better transcription and replies                                                     |
+| Spoken replies                          | Speak answers aloud, or only show them                                                                  |
+| Keep listening after I reply            | The few-second window for answering without the wake word                                               |
+| Autopilot when admin is unlocked        | Reversible actions run without asking; irreversible ones always ask                                     |
+| Learn from our conversations            | Let Darling save facts and skills after useful conversations                                            |
+| Speak up about battery, disk and memory | Spoken heads-ups when something runs low                                                                |
+| AI Providers                            | Add, check or remove keys, and set up a local model                                                     |
+| Admin access                            | Unlock sudo for this session (Linux) or turn on admin mode (Windows)                                    |
+| Something not working?                  | Saves a diagnostics report with keys and personal details removed                                       |
 
 ## Email and cloud storage
 
@@ -206,7 +219,7 @@ minute; Darling moves to the next provider by itself when it can.
 model; otherwise it can still run instant commands like volume and opening apps.
 
 **It can't see the buttons inside an app.** Some apps hide their controls from the
-accessibility system. See the GNOME note under *Inside apps*. Darling then falls back
+accessibility system. See the GNOME note under _Inside apps_. Darling then falls back
 to looking at the screen.
 
 **Windows: the mic doesn't work.** Open Settings → Privacy & security → Microphone and

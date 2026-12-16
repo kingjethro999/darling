@@ -28,5 +28,6 @@ pub mod update;
 pub mod voice;
 pub mod wakeword;
 pub mod watch;
+pub mod weather;
 pub mod web;
 pub mod win;
