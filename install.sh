@@ -4,7 +4,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/kingjethro999/darling/main/install.sh | bash
 #
 # Downloads the latest .deb from GitHub Releases and installs it with apt, which also pulls
-# in what Darling uses to control the desktop (wmctrl, xdotool, ffmpeg, PipeWire tools).
+# in what Darling uses to control the desktop (wmctrl, xdotool, ffmpeg, PipeWire tools,
+# and PyGObject with AT-SPI for working inside apps).
 # Options:  --version v0.19.0   install a specific release instead of the latest
 #           --dry-run           show what would happen, change nothing
 set -euo pipefail
