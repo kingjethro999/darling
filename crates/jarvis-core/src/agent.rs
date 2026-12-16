@@ -837,14 +837,18 @@ impl Agent {
                 .map(|s| s.name.clone())
                 .collect::<Vec<_>>(),
         );
-        let agenda = [
-            self.tools.schedule.brief(chrono::Local::now(), 6),
-            self.tools.agents.brief(),
-        ]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
+        let now = chrono::Local::now();
+        let mut agenda = [self.tools.schedule.brief(now, 6), self.tools.agents.brief()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        // The first talk of the day opens with what's on (EricTechPro's morning brief).
+        if first_talk_today(&self.tools.cfg.data_dir.join("last-talk-day"), now)
+            && !agenda.is_empty()
+        {
+            agenda.push_str("\nFirst conversation today: start your reply with one short sentence on what's on today from the list above, then answer.");
+        }
         let live = live_state_with(&self.tools.front_window().await, &agenda);
         let cfg = LoopCfg {
             role: Role::Quick,
@@ -910,9 +914,39 @@ impl Agent {
     }
 }
 
+/// True once per day, on the first conversation (the day turns over at 4 am, so a late
+/// night still counts as the day before). The day is kept in `marker`.
+pub fn first_talk_today(marker: &std::path::Path, now: chrono::DateTime<chrono::Local>) -> bool {
+    let day = (now - chrono::Duration::hours(4))
+        .format("%Y-%m-%d")
+        .to_string();
+    if std::fs::read_to_string(marker).is_ok_and(|d| d.trim() == day) {
+        return false;
+    }
+    let _ = std::fs::write(marker, &day);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_talk_of_the_day_turns_over_at_4am() {
+        use chrono::TimeZone;
+        let marker = std::env::temp_dir().join(format!("darling-day-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let at = |d: u32, h: u32| {
+            chrono::Local
+                .with_ymd_and_hms(2026, 12, d, h, 0, 0)
+                .unwrap()
+        };
+        assert!(first_talk_today(&marker, at(16, 9)));
+        assert!(!first_talk_today(&marker, at(16, 23)));
+        assert!(!first_talk_today(&marker, at(17, 2))); // 2 am still counts as the 16th
+        assert!(first_talk_today(&marker, at(17, 7)));
+        let _ = std::fs::remove_file(marker);
+    }
 
     #[test]
     fn summaries() {

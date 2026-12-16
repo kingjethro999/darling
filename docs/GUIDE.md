@@ -153,6 +153,7 @@ Say it the way you would to a person. Some examples:
 - "Remind me to call mum at 6" · "every weekday at 8, sum up the tech news"
 - "Add buy milk to my list" · "what's on my list?" · "snooze that till tonight"
 - Reminders survive restarts; a missed one comes back once.
+- The first time you talk to Darling each day, it starts with one line on what's on today.
 
 **Email and cloud storage** (with your own accounts, see below)
 
