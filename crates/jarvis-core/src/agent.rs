@@ -318,6 +318,8 @@ pub async fn run_loop(
     let report_at_end = cfg.role != Role::Quick;
     let mut wrap_up = false;
     let mut delegated = false;
+    // The quick brain's routed tool set grows when it asks for more_tools.
+    let mut schemas = cfg.schemas.clone();
     for step in 0..=cfg.max_steps {
         if step == cfg.max_steps {
             if !report_at_end || wrap_up {
@@ -342,7 +344,7 @@ pub async fn run_loop(
             }
         };
         let reply = llm
-            .chat_opts(cfg.role, &messages, cfg.schemas, wrap_up, &mut on_text)
+            .chat_opts(cfg.role, &messages, &schemas, wrap_up, &mut on_text)
             .await
             .map_err(|e| format!("{e:#}"))?;
 
@@ -402,7 +404,19 @@ pub async fn run_loop(
             if let Some(words) = tools::narration(&call.name, &args) {
                 emit(Event::Narrate { turn, text: words });
             }
-            let result = if call.name == "delegate" && cfg.role == Role::Quick && delegated {
+            let result = if call.name == tools::MORE_TOOLS {
+                let have: Vec<String> = schemas
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
+                    .collect();
+                let added = tools::more_tools(args["need"].as_str().unwrap_or(""), &have);
+                let mut names = have;
+                names.extend(added.iter().cloned());
+                schemas = tools::pick(&names);
+                json!({ "ok": true, "added": added, "note": "These tools are available from your next step; call the one you need." })
+            } else if call.name == "delegate" && cfg.role == Role::Quick && delegated {
                 json!({ "ok": false, "error": "Your team already worked on this request this turn. Answer the user from its report now; don't delegate again." })
             } else if call.name == "delegate" && cfg.role == Role::Quick {
                 delegated = true;
@@ -624,7 +638,7 @@ impl Agent {
             return self.finish(turn, reply, "team", emit);
         }
 
-        let schemas = tools::quick_schemas();
+        let schemas = tools::pick(&tools::route(text, &self.history));
         let (name, autopilot) = {
             let p = self.tools.cfg.prefs();
             (p.title().to_string(), p.autopilot)

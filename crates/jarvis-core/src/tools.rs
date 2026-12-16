@@ -268,13 +268,269 @@ pub fn schemas() -> Value {
     ])
 }
 
-/// The fast voice loop's tools plus `delegate`, which hands big jobs to the deep team.
+/// Every tool the quick brain may use: the desktop set plus `delegate` (hand big jobs to
+/// the deep team), read-only `skills`, and `more_tools` (widen the routed set mid-turn).
 pub fn quick_schemas() -> Value {
+    let f = |name: &str, desc: &str, params: Value| json!({ "type": "function", "function": { "name": name, "description": desc, "parameters": params } });
     let mut all = schemas();
     if let Some(a) = all.as_array_mut() {
-        a.push(json!({ "type": "function", "function": { "name": "delegate", "description": "Hand big jobs (code, projects, research, many steps) to your deep team; returns their report.", "parameters": {"type":"object","properties":{"task":{"type":"string","description":"full task, every detail"},"kind":{"type":"string","enum":["code","general"]}},"required":["task"]} } }));
+        a.extend([
+            f(
+                "delegate",
+                "Hand big jobs (code, projects, research, many steps) to your deep team; returns their report.",
+                json!({"type":"object","properties":{"task":{"type":"string","description":"full task, every detail"},"kind":{"type":"string","enum":["code","general"]}},"required":["task"]}),
+            ),
+            f(
+                "skills",
+                "Your learned playbooks: view one before that kind of task.",
+                json!({"type":"object","properties":{"action":{"type":"string","enum":["search","view"]},"name":{"type":"string"},"query":{"type":"string"}},"required":["action"]}),
+            ),
+            f(
+                MORE_TOOLS,
+                "Get tools you don't have yet (files, shell, apps, power, network…). Say what you need to do.",
+                json!({"type":"object","properties":{"need":{"type":"string"}},"required":["need"]}),
+            ),
+        ]);
     }
     all
+}
+
+pub const MORE_TOOLS: &str = "more_tools";
+
+/// Sent on every quick request: enough for conversation, the desktop, the web and memory.
+const CORE: &[&str] = &[
+    "system_status",
+    "open_app",
+    "list_windows",
+    "focus_window",
+    "window_action",
+    "set_volume",
+    "media",
+    "open_url",
+    "web_search",
+    "read_page",
+    "look_at_screen",
+    "type_text",
+    "press_keys",
+    "remind",
+    "ui",
+    "memory",
+    "recall",
+    "skills",
+    "delegate",
+    MORE_TOOLS,
+];
+
+/// Tool groups added when the request mentions them (isair's keyword router). Single
+/// words match at the start of a word ("install" matches "installing"); phrases match
+/// anywhere.
+const GROUPS: &[(&[&str], &[&str])] = &[
+    (
+        &["list_dir", "read_file", "write_file", "open_path"],
+        &[
+            "file", "folder", "director", "document", "desktop", "download", "picture", "music",
+            "video", "note", "save", "write", "read", "open", "path", "txt", "pdf", "csv", "json",
+            "~/", "/home", ":\\",
+        ],
+    ),
+    (
+        &["run_shell", "processes", "kill_process", "find_apps"],
+        &[
+            "run",
+            "command",
+            "terminal",
+            "shell",
+            "install",
+            "uninstall",
+            "update",
+            "upgrade",
+            "package",
+            "apt",
+            "winget",
+            "process",
+            "kill",
+            "running",
+            "git",
+            "npm",
+            "cargo",
+            "python",
+            "docker",
+            "service",
+            "port",
+            "disk",
+            "space",
+            "script",
+            "build",
+            "apps",
+            "program",
+            "slow",
+            "cpu",
+            "ram",
+        ],
+    ),
+    (
+        &["network", "power", "set_brightness"],
+        &[
+            "wifi",
+            "wi-fi",
+            "bluetooth",
+            "internet",
+            "network",
+            "shutdown",
+            "shut down",
+            "reboot",
+            "restart",
+            "lock",
+            "suspend",
+            "sleep",
+            "log out",
+            "logout",
+            "brightness",
+            "bright",
+            "dim",
+        ],
+    ),
+    (
+        &["clipboard", "notify", "take_screenshot", "set_voice"],
+        &[
+            "clipboard",
+            "copy",
+            "paste",
+            "copied",
+            "notif",
+            "screenshot",
+            "capture",
+            "voice",
+            "sound like",
+            "speak",
+        ],
+    ),
+    (
+        &["agents"],
+        &[
+            "background",
+            "agent",
+            "meanwhile",
+            "while i",
+            "in parallel",
+            "keep working",
+        ],
+    ),
+];
+
+fn words_of(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '-'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn mentions(text: &str, words: &[String], trigger: &str) -> bool {
+    if trigger.contains(' ') || !trigger.chars().all(|c| c.is_alphanumeric() || c == '-') {
+        text.contains(trigger)
+    } else {
+        words.iter().any(|w| w.starts_with(trigger))
+    }
+}
+
+/// Names of the tools to send for this request: the core set, the groups the request
+/// mentions, and every tool already called in the history (so follow-ups keep their tools
+/// and providers never see a call to an undeclared function).
+pub fn route(text: &str, history: &[Value]) -> Vec<String> {
+    let lower = text.to_lowercase();
+    let words = words_of(text);
+    let mut names: Vec<String> = CORE.iter().map(|s| s.to_string()).collect();
+    let mut add = |n: &str| {
+        if !names.iter().any(|x| x == n) {
+            names.push(n.to_string());
+        }
+    };
+    for (tools, triggers) in GROUPS {
+        if triggers.iter().any(|t| mentions(&lower, &words, t)) {
+            tools.iter().for_each(|t| add(t));
+        }
+    }
+    for m in history {
+        for c in m["tool_calls"].as_array().into_iter().flatten() {
+            if let Some(n) = c["function"]["name"].as_str() {
+                add(n);
+            }
+        }
+    }
+    let known = quick_schemas();
+    names.retain(|n| {
+        known
+            .as_array()
+            .is_some_and(|a| a.iter().any(|t| t["function"]["name"] == *n.as_str()))
+    });
+    names
+}
+
+/// The quick schemas restricted to `names`, in catalogue order.
+pub fn pick(names: &[String]) -> Value {
+    let all = quick_schemas();
+    Value::Array(
+        all.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| {
+                t["function"]["name"]
+                    .as_str()
+                    .is_some_and(|n| names.iter().any(|x| x == n))
+            })
+            .cloned()
+            .collect(),
+    )
+}
+
+/// `more_tools`: the tools (not yet in `have`) that fit what the model says it needs.
+/// When nothing matches, every remaining tool, so the model is never left stuck.
+pub fn more_tools(need: &str, have: &[String]) -> Vec<String> {
+    let lower = need.to_lowercase();
+    let words = words_of(need);
+    let all = quick_schemas();
+    let missing: Vec<(String, String)> = all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let n = t["function"]["name"].as_str()?;
+            (!have.iter().any(|h| h == n)).then(|| {
+                (
+                    n.to_string(),
+                    format!(
+                        "{n} {}",
+                        t["function"]["description"].as_str().unwrap_or("")
+                    )
+                    .to_lowercase(),
+                )
+            })
+        })
+        .collect();
+    let mut hits: Vec<String> = vec![];
+    for (tools, triggers) in GROUPS {
+        if triggers.iter().any(|t| mentions(&lower, &words, t)) {
+            for t in tools.iter() {
+                if missing.iter().any(|(n, _)| n == t) && !hits.iter().any(|h| h == t) {
+                    hits.push(t.to_string());
+                }
+            }
+        }
+    }
+    for (n, hay) in &missing {
+        let score = words
+            .iter()
+            .filter(|w| w.len() > 3 && hay.contains(w.as_str()))
+            .count();
+        if score > 0 && !hits.contains(n) {
+            hits.push(n.clone());
+        }
+    }
+    if hits.is_empty() {
+        return missing.into_iter().map(|(n, _)| n).collect();
+    }
+    hits
 }
 
 /// The deep team's tools: everything in [`schemas`] plus coding, skills and MCP.
@@ -1742,14 +1998,40 @@ mod tests {
     }
 
     /// Tool schemas ride along on every request; keep them small enough for free-tier token limits.
+    /// Tool schemas ride along on every request; the routed core set must stay small
+    /// enough for free-tier token limits (Groq's ~5.5k prompt budget).
     #[test]
     fn schemas_fit_token_budget() {
-        let chars = quick_schemas().to_string().len();
+        let chars = pick(&route("hello there", &[])).to_string().len();
         println!(
-            "tool schemas: {chars} chars ≈ {} tokens",
-            crate::llm::estimate_tokens(chars)
+            "core tool schemas: {chars} chars ≈ {} tokens (all: {})",
+            crate::llm::estimate_tokens(chars),
+            crate::llm::estimate_tokens(quick_schemas().to_string().len())
         );
-        assert!(crate::llm::estimate_tokens(chars) < 2_600, "{chars} chars");
+        assert!(crate::llm::estimate_tokens(chars) < 2_000, "{chars} chars");
+    }
+
+    #[test]
+    fn router_adds_groups_history_and_more_tools() {
+        let core = route("what's the weather in Lagos", &[]);
+        assert!(core.contains(&"web_search".into()) && core.contains(&MORE_TOOLS.into()));
+        assert!(!core.contains(&"run_shell".into()) && !core.contains(&"read_file".into()));
+        let files = route("read the notes file on my desktop", &[]);
+        assert!(files.contains(&"read_file".into()) && files.contains(&"list_dir".into()));
+        let shell = route("install htop for me", &[]);
+        assert!(shell.contains(&"run_shell".into()));
+        let hist = vec![
+            json!({"role":"assistant","tool_calls":[{"function":{"name":"kill_process","arguments":"{}"}}]}),
+        ];
+        assert!(route("and the other one", &hist).contains(&"kill_process".into()));
+        let more = more_tools("I need to turn off bluetooth", &core);
+        assert!(more.contains(&"network".into()));
+        assert!(!more.contains(&"web_search".into()));
+        // Nothing matches: everything missing comes back, never an empty dead end.
+        let all = more_tools("zzzz", &core);
+        assert!(all.contains(&"run_shell".into()) && all.contains(&"power".into()));
+        let picked = pick(&core);
+        assert_eq!(picked.as_array().unwrap().len(), core.len());
     }
 
     #[test]
