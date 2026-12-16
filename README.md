@@ -26,6 +26,8 @@ curl -fsSL https://raw.githubusercontent.com/kingjethro999/darling/main/install.
 irm https://raw.githubusercontent.com/kingjethro999/darling/main/install.ps1 | iex
 ```
 
+New here? The **[setup and usage guide](docs/GUIDE.md)** walks through installing, the first run, talking to Darling, what to ask for, and fixing common problems.
+
 Both installers fetch the latest release from [GitHub Releases](https://github.com/kingjethro999/darling/releases) (`.deb` for Linux, `-setup.exe` for Windows) and print what they will do with `--dry-run` / `-DryRun`. You can also download the package from the releases page and install it by hand.
 
 ### Your AI providers
