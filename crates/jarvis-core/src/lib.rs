@@ -16,6 +16,7 @@ pub mod learn;
 pub mod llm;
 pub mod mcp;
 pub mod memory;
+pub mod notes;
 pub mod safety;
 pub mod schedule;
 pub mod screen;

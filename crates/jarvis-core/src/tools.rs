@@ -81,6 +81,7 @@ pub const UNTRUSTED: &[&str] = &[
     "run_shell",
     "mcp",
     "ui",
+    "notes",
 ];
 
 const FENCE_OPEN: &str = "<<<UNTRUSTED DATA";
@@ -305,6 +306,11 @@ pub fn schemas() -> Value {
             json!({"type":"object","properties":{"location":{"type":"string","description":"city, optionally ', region/country'"},"days":{"type":"integer","description":"1-16, default 3"},"units":{"type":"string","enum":["metric","imperial"]}}})
         ),
         f(
+            "notes",
+            "The user's notes folder (Markdown). add: text to today's note, or to the note named title; list; read title; search words.",
+            json!({"type":"object","properties":{"action":{"type":"string","enum":["add","list","read","search"]},"text":{"type":"string"},"title":{"type":"string"},"query":{"type":"string"}},"required":["action"]})
+        ),
+        f(
             "shortcuts",
             "The user's voice shortcuts: a phrase that runs steps at once, no AI. steps: [{open: app|url|path}, {say}, {keys}, {volume: n}, {media: play|pause|next}, {run: command}, {wait: secs}, {ask: a request for you}].",
             json!({"type":"object","properties":{"action":{"type":"string","enum":["list","save","remove"]},"name":{"type":"string"},"phrases":{"type":"array","items":{"type":"string"}},"steps":{"type":"array","items":{"type":"object"}}},"required":["action"]})
@@ -488,6 +494,20 @@ const GROUPS: &[(&[&str], &[&str])] = &[
             "time is it in",
             "sunrise",
             "sunset",
+        ],
+    ),
+    (
+        &["notes"],
+        &[
+            "note",
+            "jot",
+            "write down",
+            "write this down",
+            "journal",
+            "diary",
+            "obsidian",
+            "vault",
+            "notebook",
         ],
     ),
     (
@@ -940,6 +960,20 @@ impl Tools {
             "remind" => self.remind(a),
             "guide" => self.guide(a),
             "shortcuts" => self.shortcuts_tool(a).await,
+            "notes" => {
+                let notes = crate::notes::Notes::new(self.cfg.notes_dir.clone());
+                match s(a, "action").unwrap_or("list") {
+                    "add" => notes.add(
+                        a.get("text").and_then(Value::as_str).unwrap_or(""),
+                        s(a, "title"),
+                        chrono::Local::now(),
+                    ),
+                    "read" => notes.read(s(a, "title").unwrap_or("")),
+                    "search" => notes.search(s(a, "query").unwrap_or(""), 20),
+                    "list" => notes.list(15),
+                    _ => err("action must be add, list, read or search"),
+                }
+            }
             "weather" => crate::weather::weather(
                 self.llm.http(),
                 s(a, "location"),

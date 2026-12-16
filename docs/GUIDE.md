@@ -158,7 +158,15 @@ Say it the way you would to a person. Some examples:
 
 - "Email Ada the report on my desktop" · "upload this video and give me a link"
 
+**Notes**
+- "Make a note: the plumber comes Thursday" · "add eggs to my Shopping note"
+- "What did I note about the landlord?" · "read my Shopping note"
+- Notes are Markdown files in `~/Documents/Darling Notes`, one per day plus any you name.
+  To use an Obsidian vault or another folder instead, add
+  `DARLING_NOTES_DIR=/path/to/vault` to `~/.config/darling/.env`.
+
 **Your own voice shortcuts**
+
 - "When I say 'work mode', open VS Code and Slack and set the volume to 30."
 - "Make a shortcut called movie night: brightness down, volume 60, open Netflix."
 - After that, saying the phrase runs the steps at once, with no AI involved, so it works

@@ -282,6 +282,8 @@ pub struct Config {
     pub tavily_key: Option<String>,
     /// The user's mail account for `email` (Gmail app password or SMTP_*), if set.
     pub email: Option<crate::email::Account>,
+    /// The user's notes folder (`DARLING_NOTES_DIR`, else ~/Documents/Darling Notes).
+    pub notes_dir: PathBuf,
     /// The user's Cloudinary storage for `cloud`, if set.
     pub cloud: Option<crate::cloud::Account>,
     /// `DARLING_WAKE_THRESHOLD` (0.3–0.99), which overrides the sensitivity setting.
@@ -497,6 +499,7 @@ impl Config {
             tavily_key: get("TAVILY_API_KEY"),
             email: crate::email::Account::from_vars(&get),
             cloud: crate::cloud::Account::from_vars(&get),
+            notes_dir: crate::notes::Notes::default_dir(&get),
             wake_threshold_override: get("DARLING_WAKE_THRESHOLD")
                 .and_then(|v| v.parse::<f32>().ok())
                 .map(|t| t.clamp(0.3, 0.99)),
