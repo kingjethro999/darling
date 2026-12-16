@@ -291,6 +291,11 @@ pub fn schemas() -> Value {
             json!({"type":"object","properties":{"to":{"type":"string","description":"addresses, comma-separated"},"cc":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"},"attachments":{"type":"array","items":{"type":"string"},"description":"file paths"}},"required":["to","subject","body"]})
         ),
         f(
+            "cloud",
+            "The user's cloud storage: upload a file or URL and get a share link; list files; delete one.",
+            json!({"type":"object","properties":{"action":{"type":"string","enum":["upload","list","delete"]},"path":{"type":"string","description":"file path or URL to upload"},"folder":{"type":"string"},"query":{"type":"string","description":"list: name filter"},"public_id":{"type":"string"},"type":{"type":"string","enum":["image","video","raw"]}},"required":["action"]})
+        ),
+        f(
             "recall",
             "Search past sessions for what was said or decided.",
             json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})
@@ -448,6 +453,10 @@ const GROUPS: &[(&[&str], &[&str])] = &[
     (
         &["email"],
         &["email", "e-mail", "mail", "gmail", "inbox", "send"],
+    ),
+    (
+        &["cloud"],
+        &["upload", "cloud", "cloudinary", "share", "storage", "link"],
     ),
     (
         &["agents"],
@@ -662,6 +671,7 @@ pub fn narration(name: &str, a: &Value) -> Option<String> {
         },
         "web_search" => format!("Checking the web for {}", short("query")),
         "read_page" => "Reading the page".into(),
+        "cloud" if s(a, "action") == Some("upload") => format!("Uploading {}", leaf("path")),
         "open_app" => format!("Opening {}", short("name")),
         "window_action" => match s(a, "action") {
             Some("close") => format!("Closing {}", short("query")),
@@ -847,6 +857,7 @@ impl Tools {
             }
             "remind" => self.remind(a),
             "email" => self.email(a).await,
+            "cloud" => self.cloud(a).await,
             "ui" => self.ui_tool(a).await,
             "agents" => err("Only the main conversation can start background agents."),
             // Older sessions called the timer tool by its old name.
@@ -2124,6 +2135,84 @@ impl Tools {
             }),
             Err(e) => err(e),
         }
+    }
+
+    /// Cloudinary storage. Uploading sends a file off the machine (the link is public), so
+    /// it asks unless autopilot is on, and always for sensitive paths; deleting always asks.
+    async fn cloud(&self, a: &Value) -> Value {
+        let Some(acct) = self.cfg.cloud.as_ref() else {
+            return err(
+                "Cloud storage isn't set up. Add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_SECRET (cloudinary.com, Settings > API Keys) to ~/.config/darling/.env, then restart Darling.",
+            );
+        };
+        let http = self.llm.http();
+        let res = match s(a, "action").unwrap_or("") {
+            "upload" => {
+                let Some(src) = s(a, "path") else {
+                    return err("path is required");
+                };
+                let is_url = src.starts_with("https://") || src.starts_with("http://");
+                let source = if is_url {
+                    src.to_string()
+                } else {
+                    let p = expand_path(src);
+                    match std::fs::metadata(&p) {
+                        Ok(m) if m.is_file() && m.len() > crate::cloud::MAX_UPLOAD_BYTES => {
+                            return err("That file is over 100 MB, Cloudinary's upload limit.");
+                        }
+                        Ok(m) if m.is_file() => {}
+                        _ => return err(format!("File not found: {}", p.display())),
+                    }
+                    p.to_string_lossy().into_owned()
+                };
+                let sensitive = !is_url && safety::is_sensitive_path(&source);
+                let mut detail = format!(
+                    "{source}\n→ Cloudinary ({}){}\nAnyone with the link will be able to open it.",
+                    acct.cloud,
+                    s(a, "folder")
+                        .map(|f| format!(", folder {f}"))
+                        .unwrap_or_default()
+                );
+                if sensitive {
+                    detail.push_str("\n\n⚠ This is a sensitive location (keys, credentials or a browser profile).");
+                }
+                if !self
+                    .approve(sensitive, "Upload to your cloud?", detail)
+                    .await
+                {
+                    return denied();
+                }
+                crate::cloud::upload(http, acct, &source, s(a, "folder")).await
+            }
+            "list" => {
+                crate::cloud::list(
+                    http,
+                    acct,
+                    s(a, "query"),
+                    n(a, "max").unwrap_or(20.0) as u32,
+                )
+                .await
+            }
+            "delete" => {
+                let Some(id) = s(a, "public_id") else {
+                    return err("public_id is required (from list)");
+                };
+                let kind = s(a, "type").unwrap_or("image");
+                if !self
+                    .approve(
+                        true,
+                        "Delete from your cloud?",
+                        format!("{id} ({kind}) on Cloudinary. This can't be undone."),
+                    )
+                    .await
+                {
+                    return denied();
+                }
+                crate::cloud::delete(http, acct, id, kind).await
+            }
+            _ => return err("action must be upload, list or delete"),
+        };
+        res.unwrap_or_else(err)
     }
 
     async fn write_file(&self, path: &str, content: &str, append: bool) -> Value {

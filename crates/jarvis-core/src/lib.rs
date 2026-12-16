@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod agents;
 pub mod apps;
+pub mod cloud;
 pub mod config;
 pub mod diag;
 pub mod email;
