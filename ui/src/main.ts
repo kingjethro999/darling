@@ -1379,6 +1379,22 @@ $("#set-wake-sens").addEventListener("click", (e) => {
   if (!b) return;
   void savePrefs({ wake_sensitivity: b.dataset.sens as WakeSensitivity });
 });
+$("#set-diag-btn").addEventListener("click", async () => {
+  const btn = $<HTMLButtonElement>("#set-diag-btn");
+  btn.disabled = true;
+  btn.textContent = "Saving…";
+  try {
+    const path = await backend.invoke<string>("save_diagnostics");
+    toast(
+      `Saved ${path.split(/[\\/]/).pop()} to Downloads. Keys and personal details are removed; attach it to your GitHub issue.`,
+    );
+  } catch (e) {
+    toast(`Couldn't save diagnostics: ${e}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Save diagnostics";
+  }
+});
 $("#set-admin-btn").addEventListener("click", () => {
   toggleSettings(false);
   adminBtn.click();

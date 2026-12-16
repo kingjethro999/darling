@@ -172,6 +172,8 @@ function preview(): Backend {
         return true as T;
       }
       if (cmd === "remove_local_model") return undefined as T;
+      if (cmd === "save_diagnostics")
+        return "/home/you/Downloads/darling-diagnostics-20261216-0900.log" as T;
       if (cmd === "list_mics")
         return [
           { id: "alsa_input.pci-analog", name: "Built-in Audio Analog Stereo" },
