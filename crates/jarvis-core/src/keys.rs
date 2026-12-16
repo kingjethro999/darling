@@ -173,12 +173,19 @@ pub fn save(env: &str, value: Option<&str>) -> Result<()> {
     {
         bail!("That key contains spaces or quotes. Paste the key itself.");
     }
+    write_env(&[(env, value.map(str::trim))])
+}
+
+/// Rewrites several entries of the user's key file at once (atomic, owner-only).
+fn write_env(entries: &[(&str, Option<&str>)]) -> Result<()> {
     let path = user_env_path();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let current = std::fs::read_to_string(&path).unwrap_or_default();
-    let next = upsert(&current, env, value.map(str::trim));
+    let mut next = std::fs::read_to_string(&path).unwrap_or_default();
+    for (env, value) in entries {
+        next = upsert(&next, env, *value);
+    }
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, next).context("writing key file")?;
     #[cfg(unix)]
@@ -188,6 +195,122 @@ pub fn save(env: &str, value: Option<&str>) -> Result<()> {
     }
     std::fs::rename(&tmp, &path).context("saving key file")?;
     Ok(())
+}
+
+// ------------------------------------------------------------------ local models
+
+/// A local model server that answered, with the models it has.
+#[derive(Debug, Serialize)]
+pub struct LocalServer {
+    pub name: String,
+    pub base: String,
+    pub models: Vec<String>,
+}
+
+/// Model names from Ollama's `/api/tags` or an OpenAI-style `/v1/models` listing.
+pub fn parse_models(body: &serde_json::Value) -> Vec<String> {
+    let mut out: Vec<String> = body["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["name"].as_str().or(m["model"].as_str()))
+        .chain(
+            body["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m["id"].as_str()),
+        )
+        .map(str::to_string)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Asks each known local server (Ollama, LM Studio, llama.cpp) for its models; servers
+/// that aren't running are left out. Takes about a second at most.
+pub async fn local_servers(http: &reqwest::Client) -> Vec<LocalServer> {
+    let probes = crate::config::LOCAL_SERVERS
+        .iter()
+        .map(|(name, base, list)| async move {
+            let r = http
+                .get(*list)
+                .timeout(Duration::from_millis(1_200))
+                .send()
+                .await
+                .ok()?;
+            let body: serde_json::Value = r.error_for_status().ok()?.json().await.ok()?;
+            Some(LocalServer {
+                name: name.to_string(),
+                base: base.to_string(),
+                models: parse_models(&body),
+            })
+        });
+    futures_util::future::join_all(probes)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn clean_setting(what: &str, v: &str) -> Result<String> {
+    let v = v.trim();
+    if v.is_empty()
+        || v.chars()
+            .any(|c| c.is_whitespace() || c == '"' || c == '\'')
+    {
+        bail!("{what} can't be empty or contain spaces or quotes.");
+    }
+    Ok(v.to_string())
+}
+
+/// Saves the user's local model: an OpenAI-compatible server address and a model name,
+/// optionally a key, a vision model, the context size and whether to prefer it.
+pub fn save_local(
+    base: &str,
+    model: &str,
+    api_key: Option<&str>,
+    vision: Option<&str>,
+    context: Option<u32>,
+    prefer: bool,
+) -> Result<()> {
+    let base = clean_setting("The server address", base)?;
+    let url = reqwest::Url::parse(&base)
+        .map_err(|_| anyhow::anyhow!("That server address isn't a URL."))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("The server address must start with http:// or https://.");
+    }
+    let model = clean_setting("The model name", model)?;
+    let key = api_key
+        .filter(|k| !k.trim().is_empty())
+        .map(|k| clean_setting("The key", k))
+        .transpose()?;
+    let vision = vision
+        .filter(|k| !k.trim().is_empty())
+        .map(|k| clean_setting("The vision model", k))
+        .transpose()?;
+    let context = context.map(|c| c.clamp(2_000, 1_000_000).to_string());
+    write_env(&[
+        ("LOCAL_LLM_BASE_URL", Some(base.trim_end_matches('/'))),
+        ("LOCAL_LLM_MODEL", Some(&model)),
+        ("LOCAL_LLM_API_KEY", key.as_deref()),
+        ("LOCAL_LLM_VISION_MODEL", vision.as_deref()),
+        ("LOCAL_LLM_CONTEXT", context.as_deref()),
+        ("DARLING_PREFER_LOCAL", prefer.then_some("1")),
+    ])
+}
+
+/// Forgets the local model.
+pub fn remove_local() -> Result<()> {
+    write_env(&[
+        ("LOCAL_LLM_BASE_URL", None),
+        ("LOCAL_LLM_MODEL", None),
+        ("LOCAL_LLM_API_KEY", None),
+        ("LOCAL_LLM_VISION_MODEL", None),
+        ("LOCAL_LLM_CONTEXT", None),
+        ("DARLING_PREFER_LOCAL", None),
+    ])
 }
 
 /// Checks a key with the provider where that costs nothing (listing models or key info).
@@ -280,6 +403,26 @@ mod tests {
     fn rejects_unknown_and_malformed() {
         assert!(save("NOT_A_KEY", Some("x")).is_err());
         assert!(save("GROQ_API_KEY", Some("two words")).is_err());
+    }
+
+    #[test]
+    fn reads_ollama_and_openai_model_lists() {
+        let ollama = serde_json::json!({"models":[{"name":"qwen3:8b"},{"name":"llama3.2:3b"}]});
+        assert_eq!(parse_models(&ollama), vec!["llama3.2:3b", "qwen3:8b"]);
+        let lms = serde_json::json!({"data":[{"id":"google/gemma-4-12b"}]});
+        assert_eq!(parse_models(&lms), vec!["google/gemma-4-12b"]);
+        assert!(save_local("ftp://x", "m", None, None, None, false).is_err());
+        assert!(
+            save_local(
+                "http://127.0.0.1:11434/v1",
+                "two words",
+                None,
+                None,
+                None,
+                false
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]
