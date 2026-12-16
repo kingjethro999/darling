@@ -4,6 +4,7 @@ pub mod agent;
 pub mod agents;
 pub mod apps;
 pub mod config;
+pub mod diag;
 pub mod fastpath;
 pub mod keys;
 pub mod learn;
