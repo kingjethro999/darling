@@ -106,6 +106,10 @@ impl Host for TauriHost {
         let _ = self.app.emit("notice", text);
     }
 
+    fn highlight(&self, rect: [i64; 4], label: &str) {
+        show_highlight(&self.app, rect, label);
+    }
+
     fn agent_done(&self, job: &jarvis_core::agents::Job) {
         let st = self.app.state::<AppState>();
         let what = match job.state {
@@ -467,6 +471,52 @@ fn connectivity_loop(app: AppHandle) {
                 let _ = app.emit("notice", msg);
             }
         }
+    });
+}
+
+/// The transparent, click-through ring around the control Darling is about to use
+/// (Skydive draws on screen while it works; this is the smallest useful version). The
+/// window is created on first use and hidden again after 420 ms, before the action runs.
+fn show_highlight(app: &AppHandle, rect: [i64; 4], label: &str) {
+    use tauri::{PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
+    const PAD: i64 = 6;
+    let w = match app.get_webview_window("overlay") {
+        Some(w) => w,
+        None => {
+            match WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+                .title("Darling highlight")
+                .transparent(true)
+                .decorations(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .focused(false)
+                .resizable(false)
+                .shadow(false)
+                .visible(false)
+                .build()
+            {
+                Ok(w) => w,
+                Err(e) => {
+                    tracing::warn!("highlight window: {e}");
+                    return;
+                }
+            }
+        }
+    };
+    let (x, y) = (rect[0] - PAD, rect[1] - PAD);
+    let (width, height) = ((rect[2] + 2 * PAD).max(36), (rect[3] + 2 * PAD).max(36));
+    let _ = w.set_ignore_cursor_events(true);
+    let _ = w.set_position(PhysicalPosition::new(x as i32, y as i32));
+    let _ = w.set_size(PhysicalSize::new(width as u32, height as u32));
+    let text =
+        serde_json::to_string(&label.chars().take(60).collect::<String>()).unwrap_or_default();
+    let _ = w.eval(format!(
+        "document.getElementById('label').textContent = {text}; document.querySelector('.ring').style.animation='none'; void document.body.offsetWidth; document.querySelector('.ring').style.animation='';"
+    ));
+    let _ = w.show();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(420)).await;
+        let _ = w.hide();
     });
 }
 
