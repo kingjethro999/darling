@@ -64,10 +64,20 @@ pub struct Draft {
 
 /// Splits "a@x.com, Bo <b@y.org>; c@z.net" into addresses, rejecting anything that isn't one.
 pub fn parse_recipients(list: &str) -> Result<Vec<Mailbox>, String> {
+    parse_recipients_for(list, None)
+}
+
+/// As [`parse_recipients`], with "me", "myself" and "my email" meaning `own` (the user's
+/// own address).
+pub fn parse_recipients_for(list: &str, own: Option<&str>) -> Result<Vec<Mailbox>, String> {
     list.split([',', ';'])
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| {
+            let s = match (s.to_lowercase().as_str(), own) {
+                ("me" | "myself" | "my email" | "my address" | "my inbox", Some(o)) => o,
+                _ => s,
+            };
             s.parse::<Mailbox>()
                 .map_err(|_| format!("'{s}' is not an email address"))
         })
@@ -203,6 +213,9 @@ mod tests {
         assert_eq!(r[1].email.to_string(), "b@y.org");
         assert!(parse_recipients("not an address").is_err());
         assert!(parse_recipients("").unwrap().is_empty());
+        let mine = parse_recipients_for("Myself, a@x.com", Some("me@gmail.com")).unwrap();
+        assert_eq!(mine[0].email.to_string(), "me@gmail.com");
+        assert!(parse_recipients("me").is_err());
     }
 
     #[test]

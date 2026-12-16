@@ -294,7 +294,7 @@ pub fn schemas() -> Value {
         ),
         f(
             "email",
-            "Send an email from the user's own account (asks first, showing the exact text). Draft from the user's words.",
+            "Send an email from the user's own account (asks first, showing the exact text). Draft from the user's words. to: addresses, or \"me\" for the user.",
             json!({"type":"object","properties":{"to":{"type":"string","description":"addresses, comma-separated"},"cc":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"},"attachments":{"type":"array","items":{"type":"string"},"description":"file paths"}},"required":["to","subject","body"]})
         ),
         f(
@@ -2391,12 +2391,13 @@ impl Tools {
                 "Email isn't set up. Add GMAIL_USER and GMAIL_APP_PASSWORD (a Google app password from myaccount.google.com/apppasswords) to ~/.config/darling/.env, then restart Darling.",
             );
         };
-        let to = match crate::email::parse_recipients(s(a, "to").unwrap_or("")) {
+        let own = Some(acct.user.as_str());
+        let to = match crate::email::parse_recipients_for(s(a, "to").unwrap_or(""), own) {
             Ok(v) if !v.is_empty() => v,
             Ok(_) => return err("to is required"),
             Err(e) => return err(e),
         };
-        let cc = match crate::email::parse_recipients(s(a, "cc").unwrap_or("")) {
+        let cc = match crate::email::parse_recipients_for(s(a, "cc").unwrap_or(""), own) {
             Ok(v) => v,
             Err(e) => return err(e),
         };
