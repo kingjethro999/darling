@@ -159,6 +159,14 @@ Say it the way you would to a person. Some examples:
 
 - "Email Ada the report on my desktop" · "upload this video and give me a link"
 
+**Your calendar** (read-only)
+- "What's on my calendar today?" · "am I free on Friday?" · "what do I have this week?"
+- Add your calendar's private iCal address to `~/.config/darling/.env` and restart:
+  `CALENDAR_ICS_URLS=https://calendar.google.com/calendar/ical/.../basic.ics`.
+  In Google Calendar it's under Settings › your calendar › Integrate calendar ›
+  *Secret address in iCal format*; Outlook and iCloud can publish one too. Keep it
+  private: anyone with the address can read your calendar.
+
 **Focus sessions**
 - "Help me focus on the report for 45 minutes" · "focus for 25 minutes, and Discord counts too"
 - While it runs, Darling glances at the window in front every 20 seconds. Stay on a

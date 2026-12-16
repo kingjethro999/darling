@@ -84,6 +84,7 @@ pub const UNTRUSTED: &[&str] = &[
     "mcp",
     "ui",
     "notes",
+    "calendar",
 ];
 
 const FENCE_OPEN: &str = "<<<UNTRUSTED DATA";
@@ -308,6 +309,11 @@ pub fn schemas() -> Value {
             json!({"type":"object","properties":{"location":{"type":"string","description":"city, optionally ', region/country'"},"days":{"type":"integer","description":"1-16, default 3"},"units":{"type":"string","enum":["metric","imperial"]}}})
         ),
         f(
+            "calendar",
+            "The user's calendar, read-only: events from day (today, tomorrow, a weekday or YYYY-MM-DD) for days (1-31, default 1).",
+            json!({"type":"object","properties":{"day":{"type":"string"},"days":{"type":"integer"}}})
+        ),
+        f(
             "focus",
             "Focus session: start (minutes 5-240, default 25; task; distractions to watch for, default sites like YouTube and games), stop, status. While it runs you nudge them back if they drift.",
             json!({"type":"object","properties":{"action":{"type":"string","enum":["start","stop","status"]},"minutes":{"type":"integer"},"task":{"type":"string"},"distractions":{"type":"array","items":{"type":"string"}}},"required":["action"]})
@@ -501,6 +507,22 @@ const GROUPS: &[(&[&str], &[&str])] = &[
             "time is it in",
             "sunrise",
             "sunset",
+        ],
+    ),
+    (
+        &["calendar"],
+        &[
+            "calendar",
+            "meeting",
+            "appointment",
+            "agenda",
+            "am i busy",
+            "am i free",
+            "free on",
+            "what do i have",
+            "plans",
+            "event",
+            "schedule",
         ],
     ),
     (
@@ -788,6 +810,7 @@ pub fn narration(name: &str, a: &Value) -> Option<String> {
         "web_search" => format!("Checking the web for {}", short("query")),
         "read_page" => "Reading the page".into(),
         "weather" => "Checking the weather".into(),
+        "calendar" => "Checking your calendar".into(),
         "cloud" if s(a, "action") == Some("upload") => format!("Uploading {}", leaf("path")),
         "open_app" => format!("Opening {}", short("name")),
         "window_action" => match s(a, "action") {
@@ -981,6 +1004,14 @@ impl Tools {
             "guide" => self.guide(a),
             "shortcuts" => self.shortcuts_tool(a).await,
             "focus" => self.focus_tool(a),
+            "calendar" => crate::calendar::agenda(
+                self.llm.http(),
+                &self.cfg.calendars.0,
+                crate::calendar::day_from(s(a, "day"), chrono::Local::now()),
+                n(a, "days").unwrap_or(1.0) as i64,
+            )
+            .await
+            .unwrap_or_else(err),
             "notes" => {
                 let notes = crate::notes::Notes::new(self.cfg.notes_dir.clone());
                 match s(a, "action").unwrap_or("list") {
