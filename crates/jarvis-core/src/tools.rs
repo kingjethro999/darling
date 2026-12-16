@@ -28,6 +28,9 @@ pub trait Host: Send + Sync {
     fn scheduled(&self, _item: &crate::schedule::Item) {}
     /// A background agent finished, failed or was stopped (its report is on the job).
     fn agent_done(&self, _job: &crate::agents::Job) {}
+    /// Rings the screen rectangle `[x, y, w, h]` Darling is about to act on, for about
+    /// half a second; it must be gone again before the action (it can't take the click).
+    fn highlight(&self, _rect: [i64; 4], _label: &str) {}
     /// Switch the speaking voice (persisted by the host).
     fn set_voice(&self, voice: Voice);
     /// A quiet one-line notice for the activity feed (e.g. what the learner saved).
@@ -49,6 +52,9 @@ pub struct Tools {
 }
 
 pub const HUD_TITLE: &str = "Darling";
+
+/// How long the highlight shows before Darling acts (the shell hides it sooner).
+const HIGHLIGHT_MS: u64 = 500;
 
 /// Tools whose results carry words written by someone other than the user: web pages,
 /// files, the screen, other apps, command output, MCP servers. Their results reach the
@@ -1015,6 +1021,10 @@ impl Tools {
                 {
                     return denied();
                 }
+                if let Some(rect) = el.rect.filter(|r| r[2] > 0 && r[3] > 0) {
+                    self.host.highlight(rect, &el.name);
+                    sleep(Duration::from_millis(HIGHLIGHT_MS)).await;
+                }
                 let _ = sys::focus(&snap.window).await;
                 match action {
                     "click" => ui::act(&el, "click", None).await,
@@ -1079,7 +1089,8 @@ impl Tools {
                 };
                 let (px, py) = ui::grid_to_screen(x, y, w, h);
                 self.host.set_hud_visible(false);
-                sleep(Duration::from_millis(200)).await;
+                self.host.highlight([px - 24, py - 24, 48, 48], what);
+                sleep(Duration::from_millis(HIGHLIGHT_MS)).await;
                 let r = ui::click_point(px, py).await;
                 self.host.set_hud_visible(true);
                 r
