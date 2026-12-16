@@ -806,6 +806,44 @@ pub struct Speaker {
     tts: Arc<crate::tts::Tts>,
     /// Items queued or playing; narration only speaks into silence.
     pending: Arc<std::sync::atomic::AtomicUsize>,
+    /// What was said lately, to tell the user's words from Darling's own echo.
+    said: Arc<Mutex<Vec<(String, std::time::Instant)>>>,
+}
+
+/// How long after speaking a transcript can still be Darling's own voice coming back.
+const ECHO_WINDOW: Duration = Duration::from_secs(20);
+
+fn speech_words(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// True when `heard` is Darling's own `spoken` words picked up by the mic: at least four
+/// words, 80% of them in the same order in what was said (isair/jarvis's echo detection).
+/// Short answers ("yes", "open it") are never treated as echo.
+pub fn is_echo(heard: &str, spoken: &str) -> bool {
+    let h = speech_words(heard);
+    let s = speech_words(spoken);
+    if h.len() < 4 || s.is_empty() {
+        return false;
+    }
+    // Longest common subsequence of words.
+    let mut prev = vec![0usize; s.len() + 1];
+    for hw in &h {
+        let mut cur = vec![0usize; s.len() + 1];
+        for (j, sw) in s.iter().enumerate() {
+            cur[j + 1] = if hw == sw {
+                prev[j] + 1
+            } else {
+                prev[j + 1].max(cur[j])
+            };
+        }
+        prev = cur;
+    }
+    prev[s.len()] * 10 >= h.len() * 8
 }
 
 impl Speaker {
@@ -930,7 +968,15 @@ impl Speaker {
             limit: Arc::new(tokio::sync::Semaphore::new(2)),
             tts,
             pending,
+            said: Arc::default(),
         }
+    }
+
+    /// Whether a transcript is just Darling's own recent speech coming back through the mic.
+    pub fn echoes(&self, heard: &str) -> bool {
+        let said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        said.iter()
+            .any(|(text, at)| at.elapsed() < ECHO_WINDOW && is_echo(heard, text))
     }
 
     /// True while anything is queued or playing.
@@ -955,6 +1001,11 @@ impl Speaker {
     }
 
     fn send(&self, text: String, audio: Option<JoinHandle<Option<Vec<u8>>>>) {
+        {
+            let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+            said.retain(|(_, at)| at.elapsed() < ECHO_WINDOW);
+            said.push((text.clone(), std::time::Instant::now()));
+        }
         let system_voice = if self.voice() == Voice::Male {
             "male1"
         } else {
@@ -1109,6 +1160,17 @@ mod tests {
             out,
             vec!["Your CPU is at 3.5 GHz, e.g. quite fast for a laptop."]
         );
+    }
+
+    #[test]
+    fn echo_is_long_and_in_order_but_answers_are_not() {
+        let said = "Done. I opened Firefox and set the volume to forty percent. Shall I also open your email?";
+        assert!(is_echo("shall I also open your email", said));
+        assert!(is_echo("the volume to forty percent shall", said));
+        assert!(!is_echo("yes open it", said)); // short answers always pass
+        assert!(!is_echo("open my email please", said));
+        assert!(!is_echo("no close firefox and mute the volume", said));
+        assert!(!is_echo("shall I also open your email", ""));
     }
 
     #[test]

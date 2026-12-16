@@ -1273,6 +1273,14 @@ fn spawn_voice_session(
             Err(e) => Err(format!("{e:#}")),
         };
         st.busy_voice.store(false, Ordering::SeqCst);
+        // The mic caught Darling's own reply (loud speakers, no headset): not a request.
+        let result = match result {
+            Ok(t) if source != Source::Manual && st.speaker.echoes(&t) => {
+                tracing::info!("ignored an echo of Darling's own speech");
+                Ok(String::new())
+            }
+            r => r,
+        };
         match result {
             Ok(text) if !text.is_empty() => {
                 let _ = app.emit("voice", json!({ "state": "heard", "text": text }));
