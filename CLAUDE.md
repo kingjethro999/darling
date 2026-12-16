@@ -91,6 +91,10 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   summoned and pre-reads it during the utterance.
 - `agents.rs` — background team runs (max 3); reports return through
   `Host::agent_done` and `Agent::note_agent`.
+- `email.rs` — SMTP send from the user's account (Gmail app password or
+  `SMTP_*`; always confirmed); `cloud.rs` — Cloudinary upload/list/delete,
+  requests signed locally (secret never sent). Both secrets are zeroized and
+  redacted from Debug.
 - `diag.rs` — redacted diagnostics report; `update.rs` — newer-release check.
 - `sys.rs` — verified wrappers: `wmctrl`/`xdotool` windows, `wpctl` volume,
   gdbus brightness/MPRIS, `/proc` telemetry. All subprocess calls go through
