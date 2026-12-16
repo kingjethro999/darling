@@ -1133,6 +1133,11 @@ fn wake_dir(app: &AppHandle) -> Option<PathBuf> {
 /// Always-on "Hey Darling" listener. Pauses while Darling is listening, transcribing or speaking,
 /// so it never hears itself. On detection the same mic stream continues into command capture,
 /// so words spoken straight after the wake phrase are not lost.
+/// The wake score needed while Darling is speaking.
+fn barge_in_threshold(normal: f32) -> f32 {
+    (normal + 0.2).clamp(0.85, 0.97)
+}
+
 fn spawn_wake_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let Some(dir) = wake_dir(&app) else {
@@ -1153,11 +1158,10 @@ fn spawn_wake_loop(app: AppHandle) {
         let st = app.state::<AppState>();
         st.wake_ready.store(true, Ordering::SeqCst);
         let _ = app.emit("prefs", view(&st, &st.cfg.prefs()));
-        let can_listen = |st: &AppState| {
-            st.cfg.prefs().wake_word
-                && !st.busy_voice.load(Ordering::SeqCst)
-                && !st.speaking.load(Ordering::SeqCst)
-        };
+        // Listening goes on while Darling talks, so "Hey Darling" can interrupt it; only a
+        // voice session of its own (which has the mic) pauses the wake loop.
+        let can_listen =
+            |st: &AppState| st.cfg.prefs().wake_word && !st.busy_voice.load(Ordering::SeqCst);
 
         loop {
             if !can_listen(&st) {
@@ -1203,7 +1207,14 @@ fn spawn_wake_loop(app: AppHandle) {
                         break false;
                     }
                 };
-                if score > st.cfg.wake_threshold() {
+                // While Darling speaks, the mic also hears its voice: demand a much surer
+                // match so its own words never trigger it.
+                let threshold = if st.speaking.load(Ordering::SeqCst) {
+                    barge_in_threshold(st.cfg.wake_threshold())
+                } else {
+                    st.cfg.wake_threshold()
+                };
+                if score > threshold {
                     break true;
                 }
             };
@@ -1215,6 +1226,9 @@ fn spawn_wake_loop(app: AppHandle) {
             let mut sorted: Vec<f32> = levels.iter().copied().collect();
             sorted.sort_by(f32::total_cmp);
             let floor = sorted.get(sorted.len() / 5).copied().unwrap_or(500.0);
+            if st.speaking.load(Ordering::SeqCst) {
+                st.speaker.stop();
+            }
             ww.suppress(25);
             show_main(&app);
             play(&st.earcon, 0.6);
