@@ -426,7 +426,8 @@ pub async fn run_loop(
                 ok,
                 summary,
             });
-            let content = clip_bytes(result.to_string(), cfg.result_limit);
+            let content =
+                tools::fence(&call.name, clip_bytes(result.to_string(), cfg.result_limit));
             history.push(json!({ "role": "tool", "tool_call_id": call.id, "content": content }));
             recent.push(call_signature(&call.name, &args));
         }
