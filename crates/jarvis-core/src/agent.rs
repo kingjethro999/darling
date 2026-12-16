@@ -108,8 +108,36 @@ pub fn hostname() -> String {
 /// How replies may carry feeling. Fish Audio performs the tags; everything else strips them.
 pub const EMOTION_RULE: &str = "You may add at most one delivery tag per reply when it truly fits the moment, written in square brackets inline: [laugh], [chuckle], [sigh], [whisper], [excited], [sad]. Never more than one, never forced, never in serious or error replies.";
 
-fn system_prompt(name: &str, admin: bool, autopilot: bool, memory: &str, summary: &str) -> String {
+/// What changes from turn to turn (the clock, the front window) rides on the newest user
+/// message instead of the system prompt, so the system prompt stays byte-identical across
+/// turns and providers can cache it (EricTechPro's `<live-state>`).
+pub fn live_state(front_window: &str) -> String {
     let now = chrono::Local::now();
+    let mut s = format!(
+        "<live-state>\nNow: {}",
+        now.format("%A %-d %B %Y, %H:%M (%Z)")
+    );
+    let w = front_window.trim();
+    if !w.is_empty() && !w.contains(tools::HUD_TITLE) {
+        s.push_str(&format!(
+            "\nFront window: {}",
+            w.chars().take(120).collect::<String>()
+        ));
+    }
+    s.push_str("\n</live-state>");
+    s
+}
+
+/// Appends the live block to the newest user message, for this request only.
+fn with_live(messages: &mut [Value], live: &str) {
+    if let Some(m) = messages.iter_mut().rev().find(|m| m["role"] == "user")
+        && let Some(c) = m["content"].as_str()
+    {
+        m["content"] = json!(format!("{c}\n\n{live}"));
+    }
+}
+
+fn system_prompt(name: &str, admin: bool, autopilot: bool, memory: &str, summary: &str) -> String {
     let address = if name == "the user" {
         "Address the user warmly but without a name until they tell you one; when they do, save it with memory.".to_string()
     } else {
@@ -130,7 +158,7 @@ fn system_prompt(name: &str, admin: bool, autopilot: bool, memory: &str, summary
         "You are Darling, the user's personal AI, running natively on their computer \"{host}\" ({os}) \
 with real control over it through tools. People wake you by saying \"Hey Darling\"; follow-ups need no wake word. {address} \
 Personality: warm, quick, quietly witty and completely dependable — a brilliant, calm co-pilot in the spirit of JARVIS. Never sycophantic, never gushing.\n\n\
-Now: {date}.\n{admin}\n\n\
+{admin} The current date and time are in the <live-state> block on the newest message.\n\n\
 Operating rules — follow exactly:\n\
 1. Act, don't describe. When the user asks for something a tool can do, call the tool immediately. Chain tools as needed.\n\
 2. Never claim an action succeeded unless its tool result has \"ok\": true. If \"verified\" is false or there's a note, say so plainly. \
@@ -152,7 +180,6 @@ If they refer to an earlier session you don't see here, use recall.\n\
 Never pad replies with generic offers.\n{memory}{summary}",
         host = hostname(),
         os = os_brief(),
-        date = now.format("%A %-d %B %Y, %H:%M (%Z)"),
         emotion = EMOTION_RULE,
         summary = if summary.trim().is_empty() {
             String::new()
@@ -238,6 +265,8 @@ pub struct LoopCfg<'a> {
     pub learning: bool,
     /// Wall-clock budget; when it runs out the model must report with what it has.
     pub time_budget: Option<std::time::Duration>,
+    /// The `<live-state>` block, attached to the newest user message at send time.
+    pub live: Option<&'a str>,
 }
 
 /// Near-identical calls look the same here: digits and spacing are ignored, so
@@ -293,6 +322,9 @@ pub async fn run_loop(
         let mut messages = Vec::with_capacity(history.len() + 1);
         messages.push(json!({ "role": "system", "content": cfg.system }));
         messages.extend(history.iter().cloned());
+        if let Some(live) = cfg.live {
+            with_live(&mut messages, live);
+        }
 
         let mut on_text = |t: &str| {
             if cfg.stream {
@@ -596,6 +628,7 @@ impl Agent {
             &self.tools.memory.prompt_block(),
             &self.tools.memory.summary(),
         );
+        let live = live_state(&crate::sys::active_window().await.1);
         let cfg = LoopCfg {
             role: Role::Quick,
             system: &system,
@@ -606,6 +639,7 @@ impl Agent {
             result_limit: 6_000,
             learning: false,
             time_budget: None,
+            live: Some(&live),
         };
         let mut history = std::mem::take(&mut self.history);
         let out = run_loop(&self.llm, &self.tools, &cfg, &mut history, emit).await;
@@ -695,5 +729,23 @@ mod tests {
         assert!(p.contains("autopilot"));
         assert!(p.contains("They fixed the build."));
         assert!(p.contains("proactive"));
+        // The clock lives in the live block, so the prompt is identical minute to minute.
+        assert!(!p.contains(&chrono::Local::now().format("%H:%M").to_string()));
+    }
+
+    #[test]
+    fn live_block_rides_on_the_newest_user_message() {
+        let live = live_state("Firefox — Docs");
+        assert!(live.starts_with("<live-state>") && live.contains("Front window: Firefox"));
+        assert!(!live_state("Darling").contains("Front window"));
+        let mut m = vec![
+            json!({"role":"system","content":"s"}),
+            json!({"role":"user","content":"first"}),
+            json!({"role":"assistant","content":"ok"}),
+            json!({"role":"user","content":"second"}),
+        ];
+        with_live(&mut m, &live);
+        assert_eq!(m[1]["content"], "first");
+        assert!(m[3]["content"].as_str().unwrap().ends_with("</live-state>"));
     }
 }

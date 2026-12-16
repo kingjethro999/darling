@@ -226,6 +226,7 @@ pub async fn review_with(
     emit: Emit<'_>,
 ) -> Result<crate::agent::LoopOut, String> {
     let schemas = crate::tools::learning_schemas();
+    let live = crate::agent::live_state("");
     let system = format!(
         "{REVIEW_PROMPT}\n\nCurrent memory:{}\n\nSkill catalog:\n{}",
         tools.memory.prompt_block(),
@@ -241,6 +242,7 @@ pub async fn review_with(
         result_limit: 12_000,
         learning: true,
         time_budget: Some(std::time::Duration::from_secs(90)),
+        live: Some(&live),
     };
     let mut history = vec![
         json!({ "role": "user", "content": format!("THE EXCHANGE:\n{}", transcript(exchange)) }),

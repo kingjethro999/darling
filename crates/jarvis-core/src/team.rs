@@ -155,6 +155,7 @@ Include inspection first (read before edit) and verification last (build, test o
     } else {
         format!("Recent conversation:\n{context}\n\nTask: {task}")
     };
+    let user = format!("{user}\n\n{}", crate::agent::live_state(""));
     let messages = [
         json!({ "role": "system", "content": system }),
         json!({ "role": "user", "content": user }),
@@ -304,6 +305,7 @@ pub async fn run(
     let autopilot = tools.autopilot();
     let system = worker_system(tools, &plan, autopilot);
     let schemas = tools::team_schemas();
+    let live = crate::agent::live_state("");
     let cfg = LoopCfg {
         role,
         system: &system,
@@ -314,6 +316,7 @@ pub async fn run(
         result_limit: 16_000,
         learning: false,
         time_budget: Some(std::time::Duration::from_secs(6 * 60)),
+        live: Some(&live),
     };
     let user = if context.is_empty() {
         format!("Task: {task}")
