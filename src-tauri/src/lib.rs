@@ -402,6 +402,50 @@ async fn notify_desktop(title: &str, body: &str) {
     }
 }
 
+/// Is the internet there? A TCP connect to two well-known anycast resolvers, every 20 s.
+async fn internet_reachable() -> bool {
+    for addr in ["1.1.1.1:443", "8.8.8.8:53"] {
+        if tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect(addr))
+            .await
+            .is_ok_and(|r| r.is_ok())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Tracks connectivity: offline, the brain goes straight to a local model (when there is
+/// one) and the HUD says Offline; back online, everything returns to normal.
+fn connectivity_loop(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(20));
+        let mut last: Option<bool> = None;
+        loop {
+            tick.tick().await;
+            let online = internet_reachable().await;
+            if last == Some(online) {
+                continue;
+            }
+            last = Some(online);
+            let st = app.state::<AppState>();
+            st.llm.set_online(online);
+            let _ = app.emit(
+                "connectivity",
+                json!({ "online": online, "local": st.llm.has_local() }),
+            );
+            if !online {
+                let msg = if st.llm.has_local() {
+                    "Offline. Thinking with your local model until the internet is back."
+                } else {
+                    "Offline. Add a local model in Settings › AI Providers to keep working without internet."
+                };
+                let _ = app.emit("notice", msg);
+            }
+        }
+    });
+}
+
 /// Housekeeping that should never run mid-conversation: once an hour, the skill curator
 /// (weekly, archive-only; see `Skills::maybe_curate`).
 fn maintenance_loop(app: AppHandle, tools: Arc<Tools>) {
@@ -472,6 +516,10 @@ struct PrefsView {
     wake_ready: bool,
     voice_input: bool,
     providers: Vec<String>,
+    /// The internet is reachable (cloud providers can answer).
+    online: bool,
+    /// The local model in use, when one is set up ("qwen3:8b").
+    local_model: Option<String>,
 }
 
 fn view(st: &AppState, p: &Prefs) -> PrefsView {
@@ -495,6 +543,13 @@ fn view(st: &AppState, p: &Prefs) -> PrefsView {
             .iter()
             .map(|p| p.name.to_string())
             .collect(),
+        online: st.llm.is_online(),
+        local_model: st
+            .cfg
+            .providers
+            .iter()
+            .find(|p| p.local)
+            .map(|p| p.model.clone()),
     }
 }
 
@@ -672,6 +727,77 @@ async fn save_key(
 #[tauri::command]
 fn remove_key(env: String) -> Result<(), String> {
     keys::save(&env, None).map_err(|e| e.to_string())
+}
+
+/// Local model servers running on this computer, with their models.
+#[tauri::command]
+async fn local_servers(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<keys::LocalServer>, String> {
+    Ok(keys::local_servers(state.llm.http()).await)
+}
+
+#[derive(Deserialize)]
+struct LocalModel {
+    base: String,
+    model: String,
+    api_key: Option<String>,
+    vision: Option<String>,
+    context: Option<u32>,
+    #[serde(default)]
+    prefer: bool,
+}
+
+/// Saves the local model after checking the server answers with that model listed.
+#[tauri::command]
+async fn save_local_model(
+    state: tauri::State<'_, AppState>,
+    local: LocalModel,
+) -> Result<bool, String> {
+    let base = local.base.trim().trim_end_matches('/').to_string();
+    let mut req = state
+        .llm
+        .http()
+        .get(format!("{base}/models"))
+        .timeout(Duration::from_secs(5));
+    if let Some(k) = local.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
+        req = req.bearer_auth(k.trim());
+    }
+    let listed = match req.send().await {
+        Ok(r) if r.status().is_success() => {
+            let body: serde_json::Value = r.json().await.unwrap_or_default();
+            Some(keys::parse_models(&body))
+        }
+        Ok(r) if r.status().as_u16() == 401 || r.status().as_u16() == 403 => {
+            return Err("The server refused the key.".into());
+        }
+        _ => None,
+    };
+    if let Some(models) = &listed
+        && !models.is_empty()
+        && !models.iter().any(|m| m == local.model.trim())
+    {
+        return Err(format!(
+            "That server doesn't list {}. It has: {}.",
+            local.model.trim(),
+            models.join(", ")
+        ));
+    }
+    keys::save_local(
+        &base,
+        &local.model,
+        local.api_key.as_deref(),
+        local.vision.as_deref(),
+        local.context,
+        local.prefer,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(listed.is_some())
+}
+
+#[tauri::command]
+fn remove_local_model() -> Result<(), String> {
+    keys::remove_local().map_err(|e| e.to_string())
 }
 
 /// Opens a provider's free-key page in the default browser. Only catalog URLs, never arbitrary ones.
@@ -1166,6 +1292,7 @@ pub fn run() {
             st.apply_speech_prefs(&cfg.prefs());
             watch_loop(handle.clone());
             schedule_loop(handle.clone());
+            connectivity_loop(handle.clone());
 
             for (sc, name) in [(talk, "Ctrl+Alt+Space"), (toggle, "Ctrl+Alt+D")] {
                 if let Err(e) = app.global_shortcut().register(sc) {
@@ -1246,6 +1373,9 @@ pub fn run() {
             keys_status,
             save_key,
             remove_key,
+            local_servers,
+            save_local_model,
+            remove_local_model,
             restart_app,
             open_key_page,
             voice_stop
