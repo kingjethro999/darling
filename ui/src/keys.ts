@@ -1,6 +1,8 @@
-// AI keys: the first thing a new install sees when no brain is connected, and the key manager
-// behind Settings. Keys are verified with the provider where that's free, saved to the user's
-// own key file by the backend, and only ever come back masked ("…x9Qa").
+// AI Providers: the first thing a new install sees when no brain is connected, and the
+// manager behind Settings. Keys are verified with the provider where that's free, saved to
+// the user's own key file by the backend, and only ever come back masked ("…x9Qa"). A local
+// model (Ollama, LM Studio, llama.cpp, any OpenAI-compatible server) lets Darling think
+// with no internet.
 
 import { backend } from "./backend";
 import { place, springTo } from "./springs";
@@ -40,6 +42,13 @@ const restartBtn = $<HTMLButtonElement>("#keys-restart");
 const laterBtn = $<HTMLButtonElement>("#keys-later");
 
 let keys: KeyStatus[] = [];
+/** The local model Darling started with, if any. */
+let localModel: string | null = null;
+interface LocalServer {
+  name: string;
+  base: string;
+  models: string[];
+}
 /** Keys saved or removed this session: they take effect after a restart. */
 const pending = new Map<string, "saved" | "removed">();
 let resolveClose: (() => void) | null = null;
@@ -61,16 +70,19 @@ export async function connectedCount(): Promise<number> {
 export async function openKeys(mode: "setup" | "manage"): Promise<void> {
   try {
     keys = await backend.invoke<KeyStatus[]>("keys_status");
+    localModel =
+      (await backend.invoke<{ local_model: string | null }>("get_prefs"))
+        .local_model ?? null;
   } catch (e) {
     keys = [];
     console.error(e);
   }
   $("#keys-title").textContent =
-    mode === "setup" ? "Connect your AI" : "AI keys";
+    mode === "setup" ? "Connect your AI" : "AI Providers";
   $("#keys-sub").textContent =
     mode === "setup"
-      ? "Darling thinks with your own free keys. Groq alone gets me talking — each extra key makes me sharper and harder to rate-limit."
-      : "Add, replace or remove the keys Darling uses. Each one is free to get.";
+      ? "Darling thinks with your own keys or a model on this computer. Groq alone gets me talking — each extra provider makes me sharper and harder to rate-limit."
+      : "Add, replace or remove the AI providers Darling uses, in the cloud or on this computer.";
   laterBtn.textContent = mode === "setup" ? "Later" : "Done";
   render();
   lastFocus = document.activeElement as HTMLElement | null;
@@ -121,7 +133,122 @@ function render() {
     list.append(head);
     for (const k of group) list.append(row(k));
   }
+  const head = el("li", "key-group", "On this computer · works offline");
+  head.setAttribute("aria-hidden", "true");
+  list.append(head, localRow());
   syncRestart();
+}
+
+/** The local model row: find running servers, pick a model, or enter any server. */
+function localRow(): HTMLLIElement {
+  const li = el("li", "key-row local-row");
+  li.dataset.env = "LOCAL";
+  const info = el("div", "key-info");
+  const name = el("div", "key-name", "Local model");
+  const p = pending.get("LOCAL");
+  const on = (localModel && p !== "removed") || p === "saved";
+  const status = el(
+    "span",
+    "key-status",
+    p === "saved"
+      ? "Saved · restart to use"
+      : p === "removed"
+        ? "Removed · restart to apply"
+        : localModel
+          ? `Using ${localModel}`
+          : "Not set up",
+  );
+  status.dataset.on = String(Boolean(on));
+  name.append(status);
+  info.append(
+    name,
+    el(
+      "p",
+      "key-purpose",
+      "Ollama, LM Studio, llama.cpp or any OpenAI-compatible server. Darling thinks with it when the internet is down, or always if you prefer. Pick a model that can use tools (8B or larger works best).",
+    ),
+  );
+  const side = el("div", "key-side");
+  if (on) {
+    const change = el("button", "text-btn local-find", "Change");
+    const remove = el("button", "text-btn key-remove local-remove", "Remove");
+    change.type = remove.type = "button";
+    side.append(change, remove);
+  } else {
+    const find = el("button", "btn local-find", "Set up");
+    find.type = "button";
+    side.append(find);
+  }
+
+  const form = el("form", "key-form local-form");
+  form.hidden = true;
+  form.autocomplete = "off";
+  const pick = el("select", "local-pick");
+  pick.setAttribute("aria-label", "Local model");
+  const base = el("input", "local-base");
+  base.placeholder = "Server address, e.g. http://127.0.0.1:11434/v1";
+  base.setAttribute("aria-label", "Server address");
+  const model = el("input", "local-model");
+  model.placeholder = "Model name, e.g. qwen3:8b";
+  model.setAttribute("aria-label", "Model name");
+  const key = el("input", "local-key");
+  key.type = "password";
+  key.placeholder = "Key, only if the server needs one";
+  key.setAttribute("aria-label", "Server key");
+  for (const i of [base, model, key]) {
+    i.spellcheck = false;
+    i.autocomplete = "off";
+  }
+  const prefer = el("label", "switch local-prefer");
+  prefer.innerHTML =
+    '<span>Prefer it over cloud models</span><input type="checkbox" /><i></i>';
+  const save = el("button", "btn accent", "Save");
+  save.type = "submit";
+  const msg = el("p", "key-msg");
+  msg.setAttribute("role", "status");
+  form.append(pick, base, model, key, prefer, save, msg);
+  li.append(info, side, form);
+  return li;
+}
+
+/** Fills the picker with the models running servers report, plus "Another server". */
+async function findLocal(li: HTMLElement) {
+  const form = $<HTMLFormElement>(".local-form", li);
+  const pick = $<HTMLSelectElement>(".local-pick", form);
+  const msg = $(".key-msg", form);
+  pick.replaceChildren(el("option", undefined, "Looking for local servers…"));
+  pick.disabled = true;
+  showForm(li);
+  let servers: LocalServer[] = [];
+  try {
+    servers = await backend.invoke<LocalServer[]>("local_servers");
+  } catch (e) {
+    console.error(e);
+  }
+  pick.replaceChildren();
+  for (const sv of servers) {
+    for (const m of sv.models) {
+      const o = el("option", undefined, `${sv.name} · ${m}`);
+      o.value = JSON.stringify({ base: sv.base, model: m });
+      pick.append(o);
+    }
+  }
+  const other = el("option", undefined, "Another server…");
+  other.value = "";
+  pick.append(other);
+  pick.disabled = false;
+  msg.dataset.tone = "";
+  msg.textContent = servers.length
+    ? ""
+    : "No Ollama, LM Studio or llama.cpp server is running. Start one, or enter its address below.";
+  syncLocalFields(form);
+}
+
+function syncLocalFields(form: HTMLElement) {
+  const custom = $<HTMLSelectElement>(".local-pick", form).value === "";
+  $(".local-base", form).hidden = !custom;
+  $(".local-model", form).hidden = !custom;
+  $(".local-key", form).hidden = !custom;
 }
 
 function statusText(k: KeyStatus): { text: string; on: boolean } {
@@ -204,6 +331,21 @@ list.addEventListener("click", async (e) => {
   const li = t.closest<HTMLElement>(".key-row");
   if (!li) return;
   const env = li.dataset.env!;
+  if (t.closest(".local-find")) {
+    void findLocal(li);
+    return;
+  }
+  if (t.closest(".local-remove")) {
+    try {
+      await backend.invoke("remove_local_model");
+      pending.set("LOCAL", "removed");
+      li.replaceWith(localRow());
+      syncRestart();
+    } catch (err) {
+      console.error(err);
+    }
+    return;
+  }
   if (t.closest(".key-get")) {
     try {
       await backend.invoke("open_key_page", { env });
@@ -231,13 +373,73 @@ list.addEventListener("click", async (e) => {
   }
 });
 
+list.addEventListener("change", (e) => {
+  const t = e.target as HTMLElement;
+  if (t.matches(".local-pick")) syncLocalFields(t.closest("form")!);
+});
+
+async function saveLocal(form: HTMLFormElement) {
+  const li = form.closest<HTMLElement>(".key-row")!;
+  const pick = $<HTMLSelectElement>(".local-pick", form);
+  const save = $<HTMLButtonElement>("button[type=submit]", form);
+  const msg = $(".key-msg", form);
+  const chosen = pick.value
+    ? (JSON.parse(pick.value) as { base: string; model: string })
+    : {
+        base: $<HTMLInputElement>(".local-base", form).value.trim(),
+        model: $<HTMLInputElement>(".local-model", form).value.trim(),
+      };
+  if (!chosen.base || !chosen.model) {
+    msg.dataset.tone = "error";
+    msg.textContent = "Enter the server address and the model name.";
+    return;
+  }
+  save.disabled = true;
+  save.textContent = "Checking…";
+  try {
+    const reached = await backend.invoke<boolean>("save_local_model", {
+      local: {
+        ...chosen,
+        api_key: pick.value
+          ? null
+          : $<HTMLInputElement>(".local-key", form).value.trim() || null,
+        prefer: $<HTMLInputElement>(".local-prefer input", form).checked,
+      },
+    });
+    pending.set("LOCAL", "saved");
+    const fresh = localRow();
+    li.replaceWith(fresh);
+    const note = $(".key-msg", fresh);
+    const f = $<HTMLFormElement>(".local-form", fresh);
+    f.hidden = false;
+    for (const c of Array.from(f.children))
+      if (c !== note) (c as HTMLElement).hidden = true;
+    note.dataset.tone = "ok";
+    note.textContent = reached
+      ? `${chosen.model} is ready. Restart Darling to start using it.`
+      : `Saved ${chosen.model}, but the server didn't answer just now. Start it before Darling needs it.`;
+    syncRestart();
+    restartBtn.focus();
+  } catch (err) {
+    msg.dataset.tone = "error";
+    msg.textContent = String(err);
+  } finally {
+    save.disabled = false;
+    save.textContent = "Save";
+  }
+}
+
 list.addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.target as HTMLFormElement;
+  if (form.classList.contains("local-form")) {
+    await saveLocal(form);
+    return;
+  }
   const li = form.closest<HTMLElement>(".key-row")!;
   const env = li.dataset.env!;
   const input = $<HTMLInputElement>("input", form);
-  const save = $<HTMLButtonElement>("button", form);
+  const save = $<HTMLButtonElement>("button[type=submit]", form);
   const msg = $(".key-msg", form);
   const value = input.value.trim();
   if (!value) {

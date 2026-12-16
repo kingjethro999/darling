@@ -69,6 +69,10 @@ interface Prefs {
   wake_ready: boolean;
   voice_input: boolean;
   providers: string[];
+  /** The internet is reachable. */
+  online: boolean;
+  /** The local model Darling can think with offline, if any. */
+  local_model: string | null;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => {
@@ -88,8 +92,10 @@ const ui = {
   streaming: false,
   speaking: false,
   confirming: false,
-  offline: false,
-  provider: "",
+  /** No AI provider at all (no key, no local model). */
+  noBrain: false,
+  online: true,
+  localModel: null as string | null,
 };
 
 const reactor = new Reactor($<HTMLCanvasElement>("#reactor"));
@@ -107,13 +113,14 @@ let labelSwap = 0;
 function refreshState() {
   let s: ReactorState = "idle";
   let label = "Standing by";
-  let pill = ui.provider ? `Online · ${ui.provider}` : "Online";
-  let pillState = "online";
-  if (ui.offline) {
+  let pill = ui.online ? "Online" : "Offline";
+  let pillState = ui.online ? "online" : "offline";
+  if (ui.noBrain) {
     s = "offline";
     label = "No AI provider";
-    pill = "Offline";
-    pillState = "offline";
+  } else if (!ui.online && !ui.localModel && !ui.busy) {
+    s = "offline";
+    label = "Offline · local commands only";
   } else if (ui.confirming) {
     s = "alert";
     label = "Awaiting authorization";
@@ -807,8 +814,6 @@ backend.listen<AgentEvent>("agent", (e) => {
     case "done":
       closePhase();
       ui.busy = ui.streaming = false;
-      if (e.provider)
-        ui.provider = e.provider === "local" ? ui.provider : e.provider;
       finishReply(e.text);
       if (e.text) addFeed("reply", stripTags(e.text), "", "ok");
       break;
@@ -827,6 +832,10 @@ backend.listen<boolean>("speech", (speaking) => {
   refreshState();
 });
 backend.listen<string>("notice", (msg) => toast(msg));
+backend.listen<{ online: boolean; local: boolean }>("connectivity", (c) => {
+  ui.online = c.online;
+  refreshState();
+});
 
 // ------------------------------------------------------------------ voice
 
@@ -1059,11 +1068,12 @@ function applyPrefs(p: Prefs) {
     ? "Admin access unlocked — click to lock"
     : "Admin access locked — click to unlock";
   wakeChip.hidden = !p.wake_ready || !p.wake_word;
-  ui.offline = p.providers.length === 0;
-  ui.provider ||= p.providers[0] ?? "";
+  ui.noBrain = p.providers.length === 0;
+  ui.online = p.online;
+  ui.localModel = p.local_model;
   micBtn.disabled = !p.voice_input;
   if (!p.voice_input)
-    micBtn.title = "Voice input needs a Groq key — Settings › AI keys";
+    micBtn.title = "Voice input needs a Groq key — Settings › AI Providers";
   // settings popover mirrors
   const nameEl = $<HTMLInputElement>("#set-name");
   if (document.activeElement !== nameEl) nameEl.value = p.name;
@@ -1266,7 +1276,7 @@ function toggleSettings(open = settings.hidden) {
   }
 }
 async function syncKeysSummary() {
-  const n = await connectedCount();
+  const n = (await connectedCount()) + (ui.localModel ? 1 : 0);
   $("#set-keys-text").textContent =
     n === 0 ? "None connected" : `${n} connected`;
   $(".set-keys").classList.toggle("on", n > 0);
@@ -1601,9 +1611,9 @@ $("#btn-close").addEventListener("click", () => void backend.window("close"));
     const p = await backend.invoke<Prefs>("get_prefs");
     applyPrefs(p);
     // No brain connected yet: show where to get free keys before anything else.
-    if (ui.offline) {
+    if (ui.noBrain) {
       finishReply(
-        "I need an AI key to think. They're free — open Settings › AI keys.",
+        "I need an AI provider to think: a free key, or a model on this computer. Open Settings › AI Providers.",
         true,
       );
       await openKeys("setup");

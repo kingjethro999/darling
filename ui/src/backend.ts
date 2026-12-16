@@ -41,17 +41,31 @@ const previewKeys = () =>
       "AIza",
     ],
     [
+      "OPENAI_API_KEY",
+      "OpenAI",
+      "ChatGPT's models as a brain and for screen reading. Paid, billed to your OpenAI account.",
+      "optional",
+      "sk-",
+    ],
+    [
+      "ANTHROPIC_API_KEY",
+      "Anthropic Claude",
+      "Claude as a brain and for screen reading. Paid, billed to your Anthropic account.",
+      "optional",
+      "sk-ant-",
+    ],
+    [
       "OPENROUTER_API_KEY",
       "OpenRouter",
-      "The Fish Audio voice and free open models as a fallback brain.",
+      "Powers the deep team (free large-context models for coding and long tasks) and the Fish Audio voice.",
       "recommended",
       "sk-or-",
     ],
     [
       "TAVILY_API_KEY",
       "Tavily",
-      "Web search with sourced answers. 1,000 free searches a month.",
-      "recommended",
+      "Sharper web search with sourced answers (search works without it). 1,000 free searches a month.",
+      "optional",
       "tvly-",
     ],
     [
@@ -93,6 +107,8 @@ function preview(): Backend {
     wake_ready: true,
     voice_input: true,
     providers: ["groq"],
+    online: true,
+    local_model: null as string | null,
   };
   let vol = 42;
   let bri = 63;
@@ -139,6 +155,21 @@ function preview(): Backend {
           throw 'Groq keys start with "gsk_". Check you copied the whole key.';
         return (args?.env === "GROQ_API_KEY") as T;
       }
+      if (cmd === "local_servers") {
+        await new Promise((r) => setTimeout(r, 500));
+        return [
+          {
+            name: "Ollama",
+            base: "http://127.0.0.1:11434/v1",
+            models: ["llama3.2:3b", "qwen3:8b"],
+          },
+        ] as T;
+      }
+      if (cmd === "save_local_model") {
+        await new Promise((r) => setTimeout(r, 500));
+        return true as T;
+      }
+      if (cmd === "remove_local_model") return undefined as T;
       if (cmd === "set_volume") vol = Number(args?.percent);
       if (cmd === "set_brightness") bri = Number(args?.percent);
       if (cmd === "ask" && /\b(code|build|fix|refactor|project)\b/i.test(String(args?.text))) {

@@ -1542,7 +1542,7 @@ kbd {
   color: var(--accent);
 }
 
-/* ------------------------------------------------------------- AI keys sheet */
+/* ------------------------------------------------------------- AI Providers sheet */
 
 .onboard.keys {
   width: min(560px, calc(100vw - 48px));
@@ -1662,6 +1662,33 @@ kbd {
 .key-form input:focus {
   border-color: var(--line-strong);
   box-shadow: 0 0 0 4px rgba(116, 226, 255, 0.07);
+}
+.key-form select {
+  grid-column: 1 / -1;
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font: 400 13.5px var(--mono);
+  outline: none;
+}
+.key-form select:focus {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 4px rgba(116, 226, 255, 0.07);
+}
+.local-form input,
+.local-form .local-prefer {
+  grid-column: 1 / -1;
+}
+.local-form input[hidden],
+.local-form [hidden] {
+  display: none;
+}
+.local-form .btn {
+  grid-column: 2;
+  justify-self: end;
 }
 .key-form input::placeholder {
   font-family: var(--sans);
