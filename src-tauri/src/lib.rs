@@ -470,6 +470,31 @@ fn connectivity_loop(app: AppHandle) {
     });
 }
 
+/// Once a day (first after a minute), says when a newer release is out and where to get it.
+fn update_loop(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let mut told: Option<String> = None;
+        loop {
+            let st = app.state::<AppState>();
+            if st.llm.is_online()
+                && let Some(r) = jarvis_core::update::newer_release(st.llm.http()).await
+                && told.as_deref() != Some(r.tag.as_str())
+            {
+                let _ = app.emit(
+                    "notice",
+                    format!(
+                        "Darling {} is out. Update with the same one-line installer you used ({}).",
+                        r.tag, r.url
+                    ),
+                );
+                told = Some(r.tag);
+            }
+            tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+        }
+    });
+}
+
 /// Housekeeping that should never run mid-conversation: once an hour, the skill curator
 /// (weekly, archive-only; see `Skills::maybe_curate`) and the weekly memory tidy.
 fn maintenance_loop(app: AppHandle, tools: Arc<Tools>) {
@@ -1498,6 +1523,7 @@ pub fn run() {
             watch_loop(handle.clone());
             schedule_loop(handle.clone());
             connectivity_loop(handle.clone());
+            update_loop(handle.clone());
 
             for (sc, name) in [(talk, "Ctrl+Alt+Space"), (toggle, "Ctrl+Alt+D")] {
                 if let Err(e) = app.global_shortcut().register(sc) {
