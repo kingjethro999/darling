@@ -169,6 +169,7 @@ Open **Settings** with the gear button at the top of the window.
 | Autopilot when admin is unlocked        | Reversible actions run without asking; irreversible ones always ask                                     |
 | Learn from our conversations            | Let Darling save facts and skills after useful conversations                                            |
 | Speak up about battery, disk and memory | Spoken heads-ups when something runs low                                                                |
+| Start when I log in | Darling starts hidden in the tray when you log in, so "Hey Darling" works right after a reboot |
 | AI Providers                            | Add, check or remove keys, and set up a local model                                                     |
 | Admin access                            | Unlock sudo for this session (Linux) or turn on admin mode (Windows)                                    |
 | Something not working?                  | Saves a diagnostics report with keys and personal details removed                                       |
