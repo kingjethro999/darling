@@ -62,34 +62,10 @@ pub const CATALOG: &[KeySpec] = &[
     KeySpec {
         env: "TAVILY_API_KEY",
         name: "Tavily",
-        purpose: "Web search with sourced answers. 1,000 free searches a month.",
+        purpose: "Sharper web search with sourced answers (search works without it). 1,000 free searches a month.",
         url: "https://app.tavily.com/home",
-        tier: Tier::Recommended,
+        tier: Tier::Optional,
         prefix: Some("tvly-"),
-    },
-    KeySpec {
-        env: "FIRECRAWL_API_KEY",
-        name: "Firecrawl",
-        purpose: "Reads web pages cleanly, including PDFs.",
-        url: "https://www.firecrawl.dev/app/api-keys",
-        tier: Tier::Optional,
-        prefix: Some("fc-"),
-    },
-    KeySpec {
-        env: "JINA_API_KEY",
-        name: "Jina Reader",
-        purpose: "Faster, higher-limit page reading (works without a key, slower).",
-        url: "https://jina.ai/api-dashboard/",
-        tier: Tier::Optional,
-        prefix: Some("jina_"),
-    },
-    KeySpec {
-        env: "YOU_API_KEY",
-        name: "You.com",
-        purpose: "A second web search source.",
-        url: "https://you.com/platform",
-        tier: Tier::Optional,
-        prefix: None,
     },
 ];
 
