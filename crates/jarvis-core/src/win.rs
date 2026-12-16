@@ -489,14 +489,24 @@ pub fn elevated_script(command: &str, out_file: &str) -> String {
 
 /// First audio capture device from `ffmpeg -list_devices true -f dshow -i dummy` (stderr).
 pub fn parse_dshow_audio(listing: &str) -> Option<String> {
+    parse_dshow_audio_all(listing).into_iter().next()
+}
+
+/// Every DirectShow audio capture device FFmpeg lists, in order.
+pub fn parse_dshow_audio_all(listing: &str) -> Vec<String> {
     listing
         .lines()
         .filter(|l| l.contains("(audio)"))
-        .find_map(|l| l.split('"').nth(1).map(str::to_string))
+        .filter_map(|l| l.split('"').nth(1).map(str::to_string))
+        .collect()
 }
 
 pub fn default_microphone() -> Option<String> {
-    let out = std::process::Command::new("ffmpeg")
+    microphones().into_iter().next()
+}
+
+pub fn microphones() -> Vec<String> {
+    let Ok(out) = std::process::Command::new("ffmpeg")
         .args([
             "-hide_banner",
             "-list_devices",
@@ -507,8 +517,10 @@ pub fn default_microphone() -> Option<String> {
             "dummy",
         ])
         .output()
-        .ok()?;
-    parse_dshow_audio(&String::from_utf8_lossy(&out.stderr))
+    else {
+        return vec![];
+    };
+    parse_dshow_audio_all(&String::from_utf8_lossy(&out.stderr))
 }
 
 /// The system voice (SAPI) as the last-resort speaker.

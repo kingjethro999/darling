@@ -210,6 +210,10 @@ pub struct Prefs {
     pub learning: bool,
     /// Speak up unprompted about things that need attention (battery, disk, memory, heat).
     pub proactive: bool,
+    /// The chosen microphone (a device id or name); empty for the system default.
+    pub mic: String,
+    /// The language the user speaks (ISO 639-1, e.g. "fr"); empty to detect it.
+    pub language: String,
 }
 
 impl Default for Prefs {
@@ -225,6 +229,8 @@ impl Default for Prefs {
             onboarded: false,
             learning: true,
             proactive: true,
+            mic: String::new(),
+            language: String::new(),
         }
     }
 }

@@ -153,6 +153,83 @@ pub fn frame_rms(samples: &[i16]) -> f32 {
     var.sqrt() as f32
 }
 
+/// A microphone the user can pick: `id` is what the recorder takes (PipeWire node name,
+/// DirectShow device name), `name` what people read.
+#[derive(Clone, Debug, serde::Serialize, PartialEq)]
+pub struct MicDevice {
+    pub id: String,
+    pub name: String,
+}
+
+/// Capture devices from `pw-dump` JSON: Audio/Source nodes only, so speakers and monitor
+/// streams never show up as microphones (isair skips output-only devices the same way).
+pub fn parse_pw_dump(json: &str) -> Vec<MicDevice> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| {
+            let p = o.pointer("/info/props")?;
+            let class = p["media.class"].as_str()?;
+            if !(class == "Audio/Source"
+                || class == "Audio/Source/Virtual"
+                || class == "Audio/Duplex")
+            {
+                return None;
+            }
+            let id = p["node.name"].as_str()?.to_string();
+            if id.contains(".monitor") {
+                return None;
+            }
+            let name = p["node.description"]
+                .as_str()
+                .or(p["node.nick"].as_str())
+                .unwrap_or(&id)
+                .to_string();
+            Some(MicDevice { id, name })
+        })
+        .collect()
+}
+
+/// The microphones on this computer.
+pub async fn microphones() -> Vec<MicDevice> {
+    #[cfg(windows)]
+    {
+        tokio::task::spawn_blocking(crate::win::microphones)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|n| MicDevice {
+                id: n.clone(),
+                name: n,
+            })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        let o = crate::sys::run("pw-dump", &[], Duration::from_secs(5)).await;
+        parse_pw_dump(&o.stdout)
+    }
+}
+
+/// The device for a saved choice: an exact id or name beats a partial name match. `None`
+/// when the chosen microphone isn't connected; the caller says so instead of switching
+/// silently (isair's rule).
+pub fn pick_mic<'a>(devices: &'a [MicDevice], wanted: &str) -> Option<&'a MicDevice> {
+    let w = wanted.trim().to_lowercase();
+    if w.is_empty() {
+        return None;
+    }
+    devices
+        .iter()
+        .find(|d| d.id.to_lowercase() == w || d.name.to_lowercase() == w)
+        .or_else(|| {
+            devices
+                .iter()
+                .find(|d| d.name.to_lowercase().contains(&w) || d.id.to_lowercase().contains(&w))
+        })
+}
+
 /// Live 16 kHz mono microphone stream (PipeWire on Linux, FFmpeg DirectShow on Windows),
 /// read in 20 ms frames.
 pub struct Mic {
@@ -163,11 +240,15 @@ pub struct Mic {
 }
 
 impl Mic {
+    /// Opens `device` (an id from [`microphones`]) or the system default.
     #[cfg(windows)]
-    pub fn open() -> Result<Mic> {
-        let device = crate::win::default_microphone().context(
-            "no microphone found (FFmpeg lists no DirectShow audio device; is FFmpeg installed?)",
-        )?;
+    pub fn open(device: Option<&str>) -> Result<Mic> {
+        let device = match device.filter(|d| !d.trim().is_empty()) {
+            Some(d) => d.to_string(),
+            None => crate::win::default_microphone().context(
+                "no microphone found (FFmpeg lists no DirectShow audio device; is FFmpeg installed?)",
+            )?,
+        };
         let input = format!("audio={device}");
         let rate = RATE.to_string();
         let mut child = Command::new("ffmpeg")
@@ -204,20 +285,26 @@ impl Mic {
         })
     }
 
+    /// Opens `device` (a PipeWire node name from [`microphones`]) or the default source.
     #[cfg(not(windows))]
-    pub fn open() -> Result<Mic> {
+    pub fn open(device: Option<&str>) -> Result<Mic> {
+        let rate = RATE.to_string();
+        let mut args = vec![
+            "--rate",
+            &rate,
+            "--channels",
+            "1",
+            "--format",
+            "s16",
+            "--media-role",
+            "Communication",
+        ];
+        if let Some(d) = device.filter(|d| !d.trim().is_empty()) {
+            args.extend(["--target", d]);
+        }
+        args.push("-");
         let mut child = Command::new("pw-record")
-            .args([
-                "--rate",
-                &RATE.to_string(),
-                "--channels",
-                "1",
-                "--format",
-                "s16",
-                "--media-role",
-                "Communication",
-                "-",
-            ])
+            .args(&args)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .stdin(Stdio::null())
@@ -303,11 +390,12 @@ pub async fn capture(
 
 /// Opens the mic and captures one utterance (push-to-talk).
 pub async fn record(
+    device: Option<&str>,
     stop: oneshot::Receiver<()>,
     auto_stop: bool,
     on_level: impl Fn(f32) + Send,
 ) -> Result<Captured> {
-    let mut mic = Mic::open()?;
+    let mut mic = Mic::open(device)?;
     let cap = capture(&mut mic, stop, Vad::default(), vec![], auto_stop, on_level).await;
     mic.close().await;
     cap
@@ -879,6 +967,31 @@ impl Speaker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_only_capture_devices_and_picks_exact_first() {
+        let dump = r#"[
+            {"info":{"props":{"media.class":"Audio/Sink","node.name":"alsa_output.speakers","node.description":"Speakers"}}},
+            {"info":{"props":{"media.class":"Audio/Source","node.name":"alsa_input.usb-Blue_Yeti","node.description":"Yeti Stereo Microphone"}}},
+            {"info":{"props":{"media.class":"Audio/Source","node.name":"alsa_input.pci-analog","node.description":"Built-in Audio Analog Stereo"}}},
+            {"info":{"props":{"media.class":"Stream/Input/Audio","node.name":"zoom"}}}
+        ]"#;
+        let mics = parse_pw_dump(dump);
+        assert_eq!(mics.len(), 2);
+        assert_eq!(
+            pick_mic(&mics, "Yeti Stereo Microphone").unwrap().id,
+            "alsa_input.usb-Blue_Yeti"
+        );
+        assert_eq!(
+            pick_mic(&mics, "built-in").unwrap().id,
+            "alsa_input.pci-analog"
+        );
+        assert!(
+            pick_mic(&mics, "AirPods").is_none(),
+            "a missing mic is reported, not swapped"
+        );
+        assert!(pick_mic(&mics, "").is_none());
+    }
 
     #[test]
     fn splits_sentences_incrementally() {
