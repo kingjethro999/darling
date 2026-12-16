@@ -36,7 +36,9 @@ Darling runs real commands on your machine, so the design assumes the model
 can be wrong or manipulated: every tool verifies its outcome, risky actions
 require your explicit approval in the HUD (denied by default after 90 s),
 catastrophic commands are hard-blocked even with approval, clicks inside apps that
-pay, send, delete or sign out always ask, the sudo password lives only in memory and
+pay, send, delete or sign out always ask, password-manager windows are blacked out of
+screenshots and never read without asking, moving the mouse stops app work at once,
+the sudo password lives only in memory and
 never reaches the AI, text from web pages, files, apps and MCP servers reaches the
 model fenced as untrusted data, and every action is written to
 `~/.local/share/darling/actions.log`. Releases publish `SHA256SUMS`, and both
