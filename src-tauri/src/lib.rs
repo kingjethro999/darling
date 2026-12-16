@@ -1130,6 +1130,51 @@ fn wake_dir(app: &AppHandle) -> Option<PathBuf> {
     res.join("hey_darling.onnx").exists().then_some(res)
 }
 
+/// The `--wake-probe` child: 0 when the models load and run, 1 when they fail cleanly. A
+/// CPU without the instructions ONNX Runtime needs kills the process instead (EricTechPro
+/// #68: illegal instruction on an i5-3470S), which the parent sees as a crash.
+pub fn wake_probe(dir: Option<&str>) -> i32 {
+    let Some(dir) = dir else { return 1 };
+    match WakeWord::load(std::path::Path::new(dir)) {
+        Ok(mut w) => {
+            let silence = vec![0i16; voice::RATE as usize / 50];
+            for _ in 0..50 {
+                if w.push(&silence).is_err() {
+                    return 1;
+                }
+            }
+            0
+        }
+        Err(_) => 1,
+    }
+}
+
+/// Runs the probe once per Darling version and remembers a pass.
+async fn wake_models_run_here(dir: &std::path::Path, data_dir: &std::path::Path) -> bool {
+    let marker = data_dir.join(format!("wake-probe-{}.ok", env!("CARGO_PKG_VERSION")));
+    if marker.exists() {
+        return true;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return true;
+    };
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.arg("--wake-probe")
+        .arg(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let ok = match tokio::time::timeout(Duration::from_secs(45), cmd.status()).await {
+        Ok(Ok(status)) => status.success(),
+        _ => false,
+    };
+    if ok {
+        let _ = std::fs::write(&marker, "ok");
+    }
+    ok
+}
+
 /// The wake score needed while Darling is speaking.
 fn barge_in_threshold(normal: f32) -> f32 {
     (normal + 0.2).clamp(0.85, 0.97)
@@ -1145,6 +1190,15 @@ fn spawn_wake_loop(app: AppHandle) {
             tracing::warn!("wake-word models not found");
             return;
         };
+        let data_dir = app.state::<AppState>().cfg.data_dir.clone();
+        if !wake_models_run_here(&dir, &data_dir).await {
+            tracing::warn!("wake-word probe failed; staying on the hotkey");
+            let _ = app.emit(
+                "notice",
+                "The “Hey Darling” wake word can't run on this computer. Talk with Ctrl+Alt+Space or the mic button instead.",
+            );
+            return;
+        }
         let mut ww = match tokio::task::spawn_blocking(move || WakeWord::load(&dir)).await {
             Ok(Ok(w)) => w,
             Ok(Err(e)) => {
