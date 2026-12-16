@@ -315,6 +315,32 @@ fn watch_loop(app: AppHandle) {
     });
 }
 
+/// Housekeeping that should never run mid-conversation: once an hour, the skill curator
+/// (weekly, archive-only; see `Skills::maybe_curate`).
+fn maintenance_loop(app: AppHandle, tools: Arc<Tools>) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
+        loop {
+            tick.tick().await;
+            let skills = tools.skills.clone();
+            let archived = tokio::task::spawn_blocking(move || skills.maybe_curate())
+                .await
+                .unwrap_or_default();
+            if !archived.is_empty() {
+                let _ = app.emit(
+                    "notice",
+                    format!(
+                        "Archived {} unused skill{}: {}",
+                        archived.len(),
+                        if archived.len() == 1 { "" } else { "s" },
+                        archived.join(", ")
+                    ),
+                );
+            }
+        }
+    });
+}
+
 /// Opens a short listening window after Darling replies in a voice conversation, so the user
 /// can answer or continue without saying "Hey Darling" again.
 fn follow_up(app: &AppHandle) {
@@ -994,6 +1020,7 @@ pub fn run() {
                 confirms: confirms.clone(),
             });
             let tools = Arc::new(Tools::new(cfg.clone(), llm.clone(), host, sudo.clone()));
+            maintenance_loop(handle.clone(), tools.clone());
             let speaking = Arc::new(AtomicBool::new(false));
             let (speak_app, speak_flag) = (handle.clone(), speaking.clone());
             let follow_app = handle.clone();

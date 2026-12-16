@@ -233,6 +233,7 @@ impl Skills {
             return json!({ "ok": false, "error": format!("No skill named {name}."), "similar": near });
         };
         let text = std::fs::read_to_string(&s.file).unwrap_or_default();
+        self.touch(&s.name);
         let dir = s.file.parent().map(Path::to_path_buf).unwrap_or_default();
         // Linked files (references/, scripts/…) can be read with read_file when needed.
         let mut files: Vec<String> = vec![];
@@ -286,6 +287,7 @@ impl Skills {
             return json!({ "ok": false, "error": e.to_string() });
         }
         let ok = std::fs::read_to_string(&file).is_ok_and(|t| t == updated);
+        self.touch(&skill.name);
         json!({ "ok": ok, "verified": true, "name": skill.name, "path": file, "copied_from": (skill.source != "darling").then_some(skill.source) })
     }
 
@@ -309,8 +311,106 @@ impl Skills {
             return json!({ "ok": false, "error": e.to_string() });
         }
         let ok = std::fs::read_to_string(&file).is_ok_and(|t| t == text);
+        self.touch(&slug);
         json!({ "ok": ok, "verified": true, "name": slug, "path": file })
     }
+
+    // ------------------------------------------------------------------ curator
+
+    fn usage_path(&self) -> PathBuf {
+        self.own.join(".usage.json")
+    }
+
+    /// When each skill was last viewed, patched or saved (name → RFC 3339).
+    pub fn usage(&self) -> std::collections::BTreeMap<String, String> {
+        std::fs::read_to_string(self.usage_path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    fn touch(&self, name: &str) {
+        let mut u = self.usage();
+        u.insert(name.to_lowercase(), chrono::Local::now().to_rfc3339());
+        let _ = std::fs::create_dir_all(&self.own);
+        let tmp = self.usage_path().with_extension("tmp");
+        if std::fs::write(&tmp, serde_json::to_vec_pretty(&u).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(tmp, self.usage_path());
+        }
+    }
+
+    /// Hermes' curator, prune-only: Darling's own skills unused for `ARCHIVE_AFTER_DAYS`
+    /// move to `.archive/` (recoverable, never deleted). Pinned skills (`pinned: true` in
+    /// the front matter) and outside folders are never touched; a never-used skill counts
+    /// from when it was written, so zero uses isn't read as proof it's useless.
+    pub fn curate(&self, now: chrono::DateTime<chrono::Local>) -> Vec<String> {
+        let usage = self.usage();
+        let mut archived = vec![];
+        for s in self.all().into_iter().filter(|s| s.source == "darling") {
+            let text = std::fs::read_to_string(&s.file).unwrap_or_default();
+            if is_pinned(&text) {
+                continue;
+            }
+            let last = usage
+                .get(&s.name.to_lowercase())
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.with_timezone(&chrono::Local))
+                .or_else(|| {
+                    std::fs::metadata(&s.file)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .map(chrono::DateTime::<chrono::Local>::from)
+                });
+            let Some(last) = last else { continue };
+            if (now - last).num_days() < ARCHIVE_AFTER_DAYS {
+                continue;
+            }
+            let Some(dir) = s.file.parent() else { continue };
+            let dest = self.own.join(".archive").join(slug(&s.name));
+            if std::fs::create_dir_all(self.own.join(".archive")).is_ok()
+                && !dest.exists()
+                && std::fs::rename(dir, &dest).is_ok()
+            {
+                archived.push(s.name);
+            }
+        }
+        archived
+    }
+
+    /// Runs [`Skills::curate`] at most once a week. The first call only starts the clock,
+    /// so a fresh install never archives anything before the user has had a week.
+    pub fn maybe_curate(&self) -> Vec<String> {
+        let marker = self.own.join(".curator");
+        let now = chrono::Local::now();
+        let last = std::fs::read_to_string(&marker)
+            .ok()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t.trim()).ok());
+        let _ = std::fs::create_dir_all(&self.own);
+        match last {
+            None => {
+                let _ = std::fs::write(&marker, now.to_rfc3339());
+                vec![]
+            }
+            Some(t) if (now - t.with_timezone(&chrono::Local)).num_days() >= 7 => {
+                let _ = std::fs::write(&marker, now.to_rfc3339());
+                self.curate(now)
+            }
+            Some(_) => vec![],
+        }
+    }
+}
+
+/// Skills idle this long are archived by the curator (Hermes' default).
+pub const ARCHIVE_AFTER_DAYS: i64 = 30;
+
+fn is_pinned(text: &str) -> bool {
+    let mut lines = text.lines();
+    lines.next().map(str::trim) == Some("---")
+        && lines.take_while(|l| l.trim() != "---").any(|l| {
+            l.trim()
+                .replace(' ', "")
+                .eq_ignore_ascii_case("pinned:true")
+        })
 }
 
 impl Default for Skills {
@@ -457,6 +557,27 @@ mod tests {
         );
         assert_eq!(s.view("ffmpeg")["source"], "darling");
         assert_eq!(s.patch("ffmpeg", "nope", "y")["ok"], false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn curator_archives_idle_own_skills_only() {
+        let dir = std::env::temp_dir().join(format!("darling-curator-{}", std::process::id()));
+        let own = dir.join("own");
+        let s = Skills::with_roots(own.clone(), vec![("darling", own.clone())]);
+        s.save("old-habit", "unused", "steps");
+        s.save("keeper", "pinned", "steps");
+        let keeper = own.join("keeper/SKILL.md");
+        let t = std::fs::read_to_string(&keeper).unwrap();
+        std::fs::write(&keeper, t.replacen("---\n", "---\npinned: true\n", 1)).unwrap();
+        // Just used: nothing to archive.
+        assert!(s.curate(chrono::Local::now()).is_empty());
+        let later = chrono::Local::now() + chrono::Duration::days(ARCHIVE_AFTER_DAYS + 1);
+        assert_eq!(s.curate(later), vec!["old-habit".to_string()]);
+        assert!(own.join(".archive/old-habit/SKILL.md").is_file());
+        assert!(s.view("old-habit")["ok"] == false && s.view("keeper")["ok"] == true);
+        // The first scheduled run only starts the clock.
+        assert!(s.maybe_curate().is_empty() && own.join(".curator").is_file());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
