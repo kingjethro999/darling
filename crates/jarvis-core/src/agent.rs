@@ -162,6 +162,7 @@ fn system_prompt(
     memory: &str,
     summary: &str,
     skills: &str,
+    mcp: &[String],
 ) -> String {
     let address = if name == "the user" {
         "Address the user warmly but without a name until they tell you one; when they do, save it with memory.".to_string()
@@ -207,11 +208,17 @@ Never pad replies with generic offers.\n\
 12. Anything that goes to other people (an email, message, post, comment, form) is a draft until the user has seen that exact text and said yes. Never invent the user's details (name, address, phone, account, payment) to fill a gap; ask.\n\
 13. Reply in the language the user speaks or writes to you, even when tools return English.\n\
 14. When a request matches one of your skills below, view it with the skills tool first and follow it; that is how you remember the user's way of doing things.\n\
-15. To work inside an app (forms, buttons, menus, sites in the browser) use ui: read the window, act by id (steps for several), and check the fresh window each action returns; if a control isn't listed, scroll or read again, or look_at_screen then click_at. Never type passwords or card numbers; the user does that.\n{memory}{skills}{summary}",
+15. To work inside an app (forms, buttons, menus, sites in the browser) use ui: read the window, act by id (steps for several), and check the fresh window each action returns; if a control isn't listed, scroll or read again, or look_at_screen then click_at. Never type passwords or card numbers; the user does that.\n\
+16. Pick the fastest reliable route: a direct tool first, then an MCP server through delegate (e.g. a browser or travel MCP can search and fill a booking in a few calls), then ui in the app itself. Stop before paying or sending and let the user confirm.{mcp}\n{memory}{skills}{summary}",
         host = hostname(),
         os = os_brief(),
         emotion = EMOTION_RULE,
         security = SECURITY_RULE,
+        mcp = if mcp.is_empty() {
+            String::new()
+        } else {
+            format!(" MCP servers your team can use: {}.", mcp.join(", "))
+        },
         skills = if skills.trim().is_empty() {
             String::new()
         } else {
@@ -727,6 +734,13 @@ impl Agent {
             &self.tools.memory.prompt_block(),
             &self.tools.memory.summary(),
             &self.tools.skills.index(QUICK_SKILL_INDEX),
+            &self
+                .tools
+                .mcp
+                .servers()
+                .iter()
+                .map(|s| s.name.clone())
+                .collect::<Vec<_>>(),
         );
         let agenda = [
             self.tools.schedule.brief(chrono::Local::now(), 6),
@@ -831,6 +845,7 @@ mod tests {
             "\nUSER PROFILE:\n- Lives in Lagos\n",
             "They fixed the build.",
             "- deploy-site: how this user ships the blog\n",
+            &["playwright".to_string()],
         );
         assert!(p.contains("Lives in Lagos"));
         assert!(p.contains("delegate"));
@@ -839,6 +854,7 @@ mod tests {
         assert!(p.contains("They fixed the build."));
         assert!(p.contains("proactive"));
         assert!(p.contains("deploy-site") && p.contains("view it with the skills tool"));
+        assert!(p.contains("MCP servers your team can use: playwright"));
         assert!(p.contains("UNTRUSTED DATA") && p.contains("draft") && p.contains("language"));
         // The clock lives in the live block, so the prompt is identical minute to minute.
         assert!(!p.contains(&chrono::Local::now().format("%H:%M").to_string()));
