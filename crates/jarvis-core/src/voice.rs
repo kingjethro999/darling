@@ -353,6 +353,19 @@ impl Mic {
 pub struct Captured {
     pub samples: Vec<i16>,
     pub heard_speech: bool,
+    /// Loudest 20 ms frame (RMS); near zero means the mic sends silence.
+    pub peak: f32,
+}
+
+/// A muted or dead microphone delivers frames of (almost) pure zeros.
+const SILENT_PEAK: f32 = 20.0;
+
+impl Captured {
+    /// More than a second and a half of audio with no sound at all: the microphone is
+    /// muted, disconnected or not the one the user speaks into (isair's capture check).
+    pub fn mic_silent(&self) -> bool {
+        self.samples.len() > RATE as usize * 3 / 2 && self.peak < SILENT_PEAK
+    }
 }
 
 /// Captures one utterance from an open mic: until `stop` fires, speech ends (if `auto_stop`),
@@ -366,6 +379,7 @@ pub async fn capture(
     auto_stop: bool,
     on_level: impl Fn(f32) + Send,
 ) -> Result<Captured> {
+    let mut peak = frame_rms(&prefix);
     let mut samples = prefix;
     samples.reserve(RATE as usize * 10);
     let max = RATE as usize * 30;
@@ -375,7 +389,9 @@ pub async fn capture(
             f = mic.frame() => f?,
         };
         let Some(frame) = frame else { break };
-        let (level, state) = vad.push(frame_rms(&frame));
+        let rms = frame_rms(&frame);
+        peak = peak.max(rms);
+        let (level, state) = vad.push(rms);
         on_level(level);
         samples.extend_from_slice(&frame);
         if (auto_stop && !matches!(state, VadState::Continue)) || samples.len() >= max {
@@ -385,6 +401,7 @@ pub async fn capture(
     Ok(Captured {
         samples,
         heard_speech: vad.heard_speech,
+        peak,
     })
 }
 
@@ -433,12 +450,20 @@ pub async fn transcribe(http: &reqwest::Client, cfg: &Config, cap: &Captured) ->
     let part = reqwest::multipart::Part::bytes(wav(&cap.samples))
         .file_name("speech.wav")
         .mime_str("audio/wav")?;
-    let form = reqwest::multipart::Form::new()
+    let language = cfg.prefs().language.clone();
+    let mut form = reqwest::multipart::Form::new()
         .text("model", cfg.transcription_model.clone())
-        .text("response_format", "json")
-        .text("temperature", "0")
-        .text("prompt", "Hey Darling.")
-        .part("file", part);
+        .text("response_format", "verbose_json")
+        .text("temperature", "0");
+    if !language.is_empty() {
+        form = form.text("language", language.clone());
+    }
+    // The prompt should match the spoken language (Groq's guidance); it only helps spell
+    // the wake word, so it goes with English or unknown speech only.
+    if language.is_empty() || language == "en" {
+        form = form.text("prompt", "Hey Darling.");
+    }
+    let form = form.part("file", part);
     let res = http
         .post("https://api.groq.com/openai/v1/audio/transcriptions")
         .bearer_auth(key)
@@ -460,13 +485,33 @@ pub async fn transcribe(http: &reqwest::Client, cfg: &Config, cap: &Captured) ->
         );
     }
     let v: serde_json::Value = res.json().await?;
-    let text = v["text"].as_str().unwrap_or("").trim().to_string();
-    let text = strip_wake(&text);
+    let text = strip_wake(&speech_text(&v));
     Ok(if is_hallucination(&text) {
         String::new()
     } else {
         text
     })
+}
+
+/// The transcript without segments Whisper itself marks as non-speech: a high
+/// `no_speech_prob` with low confidence (Whisper's own silence rule), or a near-certain
+/// one. Noise and room sound stop turning into "Thank you." requests.
+pub fn speech_text(v: &serde_json::Value) -> String {
+    let Some(segments) = v["segments"].as_array().filter(|s| !s.is_empty()) else {
+        return v["text"].as_str().unwrap_or("").trim().to_string();
+    };
+    segments
+        .iter()
+        .filter(|seg| {
+            let ns = seg["no_speech_prob"].as_f64().unwrap_or(0.0);
+            let lp = seg["avg_logprob"].as_f64().unwrap_or(0.0);
+            !(ns > 0.9 || (ns > 0.6 && lp < -1.0))
+        })
+        .filter_map(|seg| seg["text"].as_str())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Removes a leading "Hey Darling" (and common mis-hearings) from a transcript.
@@ -967,6 +1012,30 @@ impl Speaker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drops_segments_whisper_marks_as_silence() {
+        let v = serde_json::json!({"text": "Open Firefox. Thank you.", "segments": [
+            {"text": " Open Firefox.", "no_speech_prob": 0.02, "avg_logprob": -0.2},
+            {"text": " Thank you.", "no_speech_prob": 0.75, "avg_logprob": -1.3}
+        ]});
+        assert_eq!(speech_text(&v), "Open Firefox.");
+        let silence = serde_json::json!({"text": "you", "segments": [{"text": "you", "no_speech_prob": 0.95, "avg_logprob": -0.4}]});
+        assert_eq!(speech_text(&silence), "");
+        assert_eq!(speech_text(&serde_json::json!({"text": " hi "})), "hi");
+        let dead = Captured {
+            samples: vec![0; RATE as usize * 2],
+            heard_speech: false,
+            peak: 0.0,
+        };
+        assert!(dead.mic_silent());
+        let live = Captured {
+            samples: vec![0; RATE as usize * 2],
+            heard_speech: false,
+            peak: 300.0,
+        };
+        assert!(!live.mic_silent());
+    }
 
     #[test]
     fn lists_only_capture_devices_and_picks_exact_first() {
