@@ -51,6 +51,8 @@ pub struct Tools {
     pub agents: Arc<crate::agents::Agents>,
     /// The user's voice shortcuts (phrase → steps, run without the model).
     pub shortcuts: Arc<crate::shortcuts::Shortcuts>,
+    /// The running focus session, checked by the shell every 20 seconds.
+    pub focus: std::sync::Mutex<Option<crate::focus::Focus>>,
     /// The last window read by the `ui` tool; ids in the model's hands point into it.
     ui_snap: std::sync::Mutex<Option<crate::ui::Snapshot>>,
     /// Where the pointer was after Darling's last app action, and when: if it has moved
@@ -306,6 +308,11 @@ pub fn schemas() -> Value {
             json!({"type":"object","properties":{"location":{"type":"string","description":"city, optionally ', region/country'"},"days":{"type":"integer","description":"1-16, default 3"},"units":{"type":"string","enum":["metric","imperial"]}}})
         ),
         f(
+            "focus",
+            "Focus session: start (minutes 5-240, default 25; task; distractions to watch for, default sites like YouTube and games), stop, status. While it runs you nudge them back if they drift.",
+            json!({"type":"object","properties":{"action":{"type":"string","enum":["start","stop","status"]},"minutes":{"type":"integer"},"task":{"type":"string"},"distractions":{"type":"array","items":{"type":"string"}}},"required":["action"]})
+        ),
+        f(
             "notes",
             "The user's notes folder (Markdown). add: text to today's note, or to the note named title; list; read title; search words.",
             json!({"type":"object","properties":{"action":{"type":"string","enum":["add","list","read","search"]},"text":{"type":"string"},"title":{"type":"string"},"query":{"type":"string"}},"required":["action"]})
@@ -494,6 +501,18 @@ const GROUPS: &[(&[&str], &[&str])] = &[
             "time is it in",
             "sunrise",
             "sunset",
+        ],
+    ),
+    (
+        &["focus"],
+        &[
+            "focus",
+            "concentrate",
+            "distract",
+            "pomodoro",
+            "deep work",
+            "stay on task",
+            "keep me on track",
         ],
     ),
     (
@@ -814,6 +833,7 @@ impl Tools {
             schedule,
             agents: Arc::new(crate::agents::Agents::default()),
             shortcuts,
+            focus: std::sync::Mutex::new(None),
             ui_snap: std::sync::Mutex::new(None),
             ui_pointer: std::sync::Mutex::new(None),
             front_hint: std::sync::Mutex::new(None),
@@ -960,6 +980,7 @@ impl Tools {
             "remind" => self.remind(a),
             "guide" => self.guide(a),
             "shortcuts" => self.shortcuts_tool(a).await,
+            "focus" => self.focus_tool(a),
             "notes" => {
                 let notes = crate::notes::Notes::new(self.cfg.notes_dir.clone());
                 match s(a, "action").unwrap_or("list") {
@@ -2216,6 +2237,54 @@ impl Tools {
                 }
             }
             _ => err("action must be servers, tools or call"),
+        }
+    }
+
+    /// Starts, stops or reports the focus session.
+    fn focus_tool(&self, a: &Value) -> Value {
+        let now = chrono::Local::now();
+        let mut focus = self.focus.lock().unwrap_or_else(|e| e.into_inner());
+        match s(a, "action").unwrap_or("status") {
+            "start" => {
+                let distractions: Vec<String> = a
+                    .get("distractions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect();
+                let f = crate::focus::Focus::start(
+                    n(a, "minutes").unwrap_or(25.0) as i64,
+                    s(a, "task").unwrap_or(""),
+                    &distractions,
+                    now,
+                );
+                let v = json!({
+                    "ok": true,
+                    "verified": true,
+                    "minutes": f.minutes_left(now),
+                    "until": f.until.format("%H:%M").to_string(),
+                    "watching_for": f.distractions,
+                });
+                *focus = Some(f);
+                v
+            }
+            "stop" => match focus.take() {
+                Some(f) => json!({
+                    "ok": true,
+                    "verified": true,
+                    "focused_minutes": (now - f.started).num_minutes(),
+                    "nudges": f.nudges,
+                }),
+                None => err("No focus session is running."),
+            },
+            _ => match focus.as_ref() {
+                Some(f) => {
+                    json!({ "ok": true, "running": true, "task": f.task, "minutes_left": f.minutes_left(now), "nudges": f.nudges })
+                }
+                None => json!({ "ok": true, "running": false }),
+            },
         }
     }
 

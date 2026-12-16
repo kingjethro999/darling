@@ -344,6 +344,43 @@ fn watch_loop(app: AppHandle) {
     });
 }
 
+/// Focus sessions: every 20 seconds while one runs, glance at the window in front; a drift
+/// to a distraction gets one spoken nudge (only into silence), and the end of the block
+/// is announced.
+fn focus_loop(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(jarvis_core::focus::CHECK_SECS));
+        loop {
+            tick.tick().await;
+            let st = app.state::<AppState>();
+            if lock(&st.tools.focus).is_none() {
+                continue;
+            }
+            let front = sys::active_window().await.1;
+            let check = {
+                let mut focus = lock(&st.tools.focus);
+                let Some(f) = focus.as_mut() else { continue };
+                let c = f.check(&front, chrono::Local::now());
+                if matches!(c, jarvis_core::focus::Check::Done(_)) {
+                    focus.take();
+                }
+                c
+            };
+            let line = match check {
+                jarvis_core::focus::Check::Fine => continue,
+                jarvis_core::focus::Check::Nudge(t) | jarvis_core::focus::Check::Done(t) => t,
+            };
+            let _ = app.emit("notice", &line);
+            let quiet = st.live_turn.load(Ordering::SeqCst) != 0
+                || st.speaker.busy()
+                || st.busy_voice.load(Ordering::SeqCst);
+            if !quiet && st.cfg.prefs().spoken {
+                st.speaker.say(&line);
+            }
+        }
+    });
+}
+
 /// Fires what's due every 15 seconds. Reminders and commitments are announced (notice,
 /// desktop notification, and spoken once Darling isn't talking or working). A job waits
 /// until Darling is idle, then runs as a turn in the conversation, so its result is part
@@ -1688,6 +1725,7 @@ pub fn run() {
             let st = handle.state::<AppState>();
             st.apply_speech_prefs(&cfg.prefs());
             watch_loop(handle.clone());
+            focus_loop(handle.clone());
             schedule_loop(handle.clone());
             connectivity_loop(handle.clone());
             update_loop(handle.clone());

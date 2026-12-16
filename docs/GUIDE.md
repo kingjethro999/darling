@@ -158,6 +158,13 @@ Say it the way you would to a person. Some examples:
 
 - "Email Ada the report on my desktop" · "upload this video and give me a link"
 
+**Focus sessions**
+- "Help me focus on the report for 45 minutes" · "focus for 25 minutes, and Discord counts too"
+- While it runs, Darling glances at the window in front every 20 seconds. Stay on a
+  distraction (YouTube, Reddit, games and similar, or your own list) and it nudges you
+  once, at most every three minutes. It tells you when the time is up. "Stop focusing"
+  ends it early.
+
 **Notes**
 - "Make a note: the plumber comes Thursday" · "add eggs to my Shopping note"
 - "What did I note about the landlord?" · "read my Shopping note"
