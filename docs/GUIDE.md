@@ -72,6 +72,19 @@ open **Settings → AI Providers → Local model → Set up**. Darling finds it 
 When the internet drops, the status reads **Offline** and Darling keeps working on the
 local model. Turn on _Prefer it over cloud models_ to use it all the time.
 
+To talk to Darling offline too, run a Whisper server on your computer, for example
+[speaches](https://speaches.ai) (`docker run -p 8000:8000 ghcr.io/speaches-ai/speaches:latest-cpu`),
+and add to `~/.config/darling/.env`:
+
+```bash
+LOCAL_STT_BASE_URL=http://127.0.0.1:8000/v1
+LOCAL_STT_MODEL=Systran/faster-whisper-small
+```
+
+Darling uses it whenever Groq and OpenAI can't answer, or first of all with
+_Prefer it over cloud models_ on. With an OpenAI key, OpenAI's Whisper is the backup
+when Groq is busy.
+
 ## Talking to Darling
 
 | How                  | What to do                                                                              |
