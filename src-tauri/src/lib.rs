@@ -653,7 +653,7 @@ fn view(st: &AppState, p: &Prefs) -> PrefsView {
         proactive: p.proactive,
         admin: st.sudo.unlocked(),
         wake_ready: st.wake_ready.load(Ordering::SeqCst),
-        voice_input: st.cfg.groq_key.is_some(),
+        voice_input: !st.cfg.stt.is_empty(),
         providers: st
             .cfg
             .providers

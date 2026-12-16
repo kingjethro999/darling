@@ -439,24 +439,55 @@ pub fn wav(samples: &[i16]) -> Vec<u8> {
     v
 }
 
-/// Whisper (Groq) transcription. Returns an empty string for silence/hallucinations.
+/// Speech to text through the first service that answers: Groq's Whisper, OpenAI's, or a
+/// Whisper server on this computer (see `stt`). With no internet the cloud ones fail at
+/// once and the local one answers. Returns an empty string for silence/hallucinations.
 pub async fn transcribe(http: &reqwest::Client, cfg: &Config, cap: &Captured) -> Result<String> {
-    let Some(key) = &cfg.groq_key else {
-        bail!("Voice input needs GROQ_API_KEY for transcription.")
-    };
+    if cfg.stt.is_empty() {
+        bail!(
+            "Voice input needs speech-to-text: a Groq key (free), an OpenAI key, or a local Whisper server (LOCAL_STT_BASE_URL)."
+        )
+    }
     if cap.samples.len() < RATE as usize / 3 {
         return Ok(String::new());
     }
-    let part = reqwest::multipart::Part::bytes(wav(&cap.samples))
+    let audio = wav(&cap.samples);
+    let language = cfg.prefs().language.clone();
+    let mut errors = vec![];
+    for ep in &cfg.stt {
+        match transcribe_with(http, ep, &audio, &language).await {
+            Ok(v) => {
+                let text = strip_wake(&speech_text(&v));
+                return Ok(if is_hallucination(&text) {
+                    String::new()
+                } else {
+                    text
+                });
+            }
+            Err(e) => {
+                tracing::warn!("speech-to-text via {} failed: {e:#}", ep.name);
+                errors.push(format!("{}: {e:#}", ep.name));
+            }
+        }
+    }
+    bail!("transcription failed ({})", errors.join("; "))
+}
+
+async fn transcribe_with(
+    http: &reqwest::Client,
+    ep: &crate::stt::Endpoint,
+    audio: &[u8],
+    language: &str,
+) -> Result<serde_json::Value> {
+    let part = reqwest::multipart::Part::bytes(audio.to_vec())
         .file_name("speech.wav")
         .mime_str("audio/wav")?;
-    let language = cfg.prefs().language.clone();
     let mut form = reqwest::multipart::Form::new()
-        .text("model", cfg.transcription_model.clone())
+        .text("model", ep.model.clone())
         .text("response_format", "verbose_json")
         .text("temperature", "0");
     if !language.is_empty() {
-        form = form.text("language", language.clone());
+        form = form.text("language", language.to_string());
     }
     // The prompt should match the spoken language (Groq's guidance); it only helps spell
     // the wake word, so it goes with English or unknown speech only.
@@ -464,17 +495,18 @@ pub async fn transcribe(http: &reqwest::Client, cfg: &Config, cap: &Captured) ->
         form = form.text("prompt", "Hey Darling.");
     }
     let form = form.part("file", part);
-    let res = http
-        .post("https://api.groq.com/openai/v1/audio/transcriptions")
-        .bearer_auth(key)
+    let mut req = http
+        .post(ep.url())
         .multipart(form)
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await
-        .context("transcription request failed")?;
+        // A local server on a CPU takes longer than Groq.
+        .timeout(Duration::from_secs(if ep.local { 90 } else { 30 }));
+    if let Some(key) = ep.key() {
+        req = req.bearer_auth(key);
+    }
+    let res = req.send().await.context("request failed")?;
     if !res.status().is_success() {
         bail!(
-            "transcription HTTP {}: {}",
+            "HTTP {}: {}",
             res.status(),
             res.text()
                 .await
@@ -484,13 +516,7 @@ pub async fn transcribe(http: &reqwest::Client, cfg: &Config, cap: &Captured) ->
                 .collect::<String>()
         );
     }
-    let v: serde_json::Value = res.json().await?;
-    let text = strip_wake(&speech_text(&v));
-    Ok(if is_hallucination(&text) {
-        String::new()
-    } else {
-        text
-    })
+    Ok(res.json().await?)
 }
 
 /// The transcript without segments Whisper itself marks as non-speech: a high

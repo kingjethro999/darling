@@ -271,6 +271,8 @@ pub struct Config {
     pub team: Team,
     pub groq_key: Option<String>,
     pub transcription_model: String,
+    /// Speech-to-text services in the order to try (Groq, OpenAI, a local Whisper server).
+    pub stt: Vec<crate::stt::Endpoint>,
     pub openrouter_key: Option<String>,
     pub tts_model: String,
     pub tts_mode: TtsMode,
@@ -483,6 +485,7 @@ impl Config {
             providers,
             team,
             groq_key: get("GROQ_API_KEY"),
+            stt: crate::stt::endpoints(&get),
             transcription_model: get("GROQ_TRANSCRIPTION_MODEL")
                 .unwrap_or_else(|| "whisper-large-v3-turbo".into()),
             openrouter_key,

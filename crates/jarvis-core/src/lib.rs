@@ -20,6 +20,7 @@ pub mod safety;
 pub mod schedule;
 pub mod screen;
 pub mod skills;
+pub mod stt;
 pub mod sudo;
 pub mod sys;
 pub mod team;
