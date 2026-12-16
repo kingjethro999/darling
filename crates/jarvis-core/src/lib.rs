@@ -1,6 +1,7 @@
 //! Darling core: everything except the window. Testable without a webview.
 
 pub mod agent;
+pub mod agents;
 pub mod apps;
 pub mod config;
 pub mod fastpath;

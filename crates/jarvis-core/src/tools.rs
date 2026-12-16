@@ -26,6 +26,8 @@ pub trait Host: Send + Sync {
     fn set_hud_visible(&self, visible: bool);
     /// A reminder, commitment or job was saved or moved (the shell fires them when due).
     fn scheduled(&self, _item: &crate::schedule::Item) {}
+    /// A background agent finished, failed or was stopped (its report is on the job).
+    fn agent_done(&self, _job: &crate::agents::Job) {}
     /// Switch the speaking voice (persisted by the host).
     fn set_voice(&self, voice: Voice);
     /// A quiet one-line notice for the activity feed (e.g. what the learner saved).
@@ -41,6 +43,7 @@ pub struct Tools {
     pub skills: Arc<Skills>,
     pub mcp: Arc<Mcp>,
     pub schedule: Arc<crate::schedule::Schedule>,
+    pub agents: Arc<crate::agents::Agents>,
     /// The last window read by the `ui` tool; ids in the model's hands point into it.
     ui_snap: std::sync::Mutex<Option<crate::ui::Snapshot>>,
 }
@@ -298,6 +301,11 @@ pub fn quick_schemas() -> Value {
                 "skills",
                 "Your learned playbooks: view one before that kind of task.",
                 json!({"type":"object","properties":{"action":{"type":"string","enum":["search","view"]},"name":{"type":"string"},"query":{"type":"string"}},"required":["action"]}),
+            ),
+            f(
+                "agents",
+                "Background agents: start one on a task (complete brief; it can't see this chat) and keep talking; list; stop by id. Reports come back when done.",
+                json!({"type":"object","properties":{"action":{"type":"string","enum":["start","list","stop"]},"task":{"type":"string"},"kind":{"type":"string","enum":["code","general"]},"id":{"type":"string"}},"required":["action"]}),
             ),
             f(
                 MORE_TOOLS,
@@ -671,6 +679,7 @@ impl Tools {
             skills: Arc::new(Skills::new()),
             mcp,
             schedule,
+            agents: Arc::new(crate::agents::Agents::default()),
             ui_snap: std::sync::Mutex::new(None),
         }
     }
@@ -810,6 +819,7 @@ impl Tools {
             }
             "remind" => self.remind(a),
             "ui" => self.ui_tool(a).await,
+            "agents" => err("Only the main conversation can start background agents."),
             // Older sessions called the timer tool by its old name.
             "set_timer" => {
                 let secs = n(a, "seconds").unwrap_or(0.0).round().max(1.0);

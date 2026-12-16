@@ -445,6 +445,8 @@ pub async fn run_loop(
                 names.extend(added.iter().cloned());
                 schemas = tools::pick(&names);
                 json!({ "ok": true, "added": added, "note": "These tools are available from your next step; call the one you need." })
+            } else if call.name == "agents" && cfg.role == Role::Quick {
+                crate::agents::Agents::tool(tools, &args)
             } else if call.name == "delegate" && cfg.role == Role::Quick && delegated {
                 json!({ "ok": false, "error": "Your team already worked on this request this turn. Answer the user from its report now; don't delegate again." })
             } else if call.name == "delegate" && cfg.role == Role::Quick {
@@ -513,6 +515,24 @@ impl Agent {
             in_flight: None,
             turns_since_review: 0,
         }
+    }
+
+    /// Adds a background agent's report to the conversation without a model call, so
+    /// Darling knows the work was done when the user follows up.
+    pub fn note_agent(&mut self, job: &crate::agents::Job) {
+        let report: String = job
+            .report
+            .as_deref()
+            .unwrap_or("")
+            .chars()
+            .take(3_000)
+            .collect();
+        self.history.push(json!({ "role": "user", "content": format!(
+            "[Darling's background agent {} finished ({:?}); a report for you, not a request from the user]\nTask: {}\nSummary: {}\nReport: {report}",
+            job.id, job.state, job.task, job.spoken.as_deref().unwrap_or("")
+        ) }));
+        self.history.push(json!({ "role": "assistant", "content": format!("Noted the result of background agent {}.", job.id) }));
+        self.tools.memory.save_session(&self.history);
     }
 
     pub fn reset(&mut self) {
@@ -680,10 +700,15 @@ impl Agent {
             &self.tools.memory.summary(),
             &self.tools.skills.index(QUICK_SKILL_INDEX),
         );
-        let live = live_state_with(
-            &crate::sys::active_window().await.1,
-            &self.tools.schedule.brief(chrono::Local::now(), 6),
-        );
+        let agenda = [
+            self.tools.schedule.brief(chrono::Local::now(), 6),
+            self.tools.agents.brief(),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+        let live = live_state_with(&crate::sys::active_window().await.1, &agenda);
         let cfg = LoopCfg {
             role: Role::Quick,
             system: &system,
