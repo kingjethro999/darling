@@ -760,7 +760,9 @@ mod live {
         let v = search(&http, None, "tokio rust async runtime").await;
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
         assert_eq!(v["ok"], true);
-        assert!(v["results"].as_array().is_some_and(|r| !r.is_empty()) || v.get("answer").is_some());
+        assert!(
+            v["results"].as_array().is_some_and(|r| !r.is_empty()) || v.get("answer").is_some()
+        );
         let p = read_page("https://www.rust-lang.org/", 0).await;
         println!("{}", p["title"]);
         assert_eq!(p["ok"], true);
