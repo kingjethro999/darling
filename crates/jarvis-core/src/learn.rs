@@ -152,6 +152,12 @@ MEMORY (memory tool) has two stores — one fact goes to ONE of them:
 - target memory: facts about the environment — machine quirks, project paths and conventions, tools that work, config gotchas.
 Before adding, read Current memory below: if an entry already covers the fact, leave it; if the new fact updates or extends an entry, replace that entry (old_text = a few of its words) instead of adding another. One call per fact; never repeat a call.
 Save only facts GROUNDED in the exchange (a user message or tool result you can point to). Never guess traits from tone or topic, never turn a one-off request into a standing preference unless the user marked it general (always, from now on, remember, stop doing X, I hate X). Replace an outdated entry instead of adding a second one. Never store secrets.
+Hygiene (these keep memory from making Darling worse):
+- Never save failures, refusals or deflections (\"Darling couldn't open YouTube\"): a saved failure makes Darling refuse again later. Save the fix instead, only once it worked.
+- Don't infer facts from requests: asking for Paris weather doesn't mean the user lives in Paris.
+- Attribute claims that weren't verified: \"Darling said the build was fixed\", not \"the build is fixed\". When the user corrects Darling, keep the correction.
+- When entries conflict, the newer fact wins: replace the old entry instead of keeping both.
+- Write dates as absolute dates (the live-state block gives today), never \"yesterday\" or \"next week\".
 
 SKILLS (skills tool) are how to do a class of task for this user: the steps in order, the commands and tools that work, the user's preferences for the result, and pitfalls as rules with one clause of why. Signals that warrant a skill update: the user corrected Darling's style, approach or steps; a non-trivial technique or fix emerged; a skill that was used turned out wrong or incomplete. Preference order:
 1. Patch the skill that was in play (skills view it first, then skills patch).
@@ -292,7 +298,7 @@ pub async fn summarize(llm: &Llm, previous: &str, dropped: &[Value]) -> Option<S
         return None;
     }
     let messages = [
-        json!({ "role": "system", "content": format!("You keep the running summary of a conversation between the user and Darling, their desktop AI. Merge the earlier summary with the new excerpt into one summary under {SUMMARY_LIMIT} characters: decisions made, facts learned, tasks done or pending, names, numbers and paths that may matter later. Plain prose, past tense, no preamble.") }),
+        json!({ "role": "system", "content": format!("You keep the running summary of a conversation between the user and Darling, their desktop AI. Merge the earlier summary with the new excerpt into one summary under {SUMMARY_LIMIT} characters: decisions made, facts learned, tasks done or pending, names, numbers and paths that may matter later. Attribute claims (\"Darling said…\", \"the user said…\"); when the excerpt contradicts the earlier summary, keep the newer version. Leave out failed attempts that were later fixed and anything Darling only refused or couldn't do. Plain prose, past tense, no preamble.") }),
         json!({ "role": "user", "content": format!("EARLIER SUMMARY:\n{}\n\nNEW EXCERPT:\n{text}", if previous.is_empty() { "(none)" } else { previous }) }),
     ];
     let r = llm.complete(Role::Worker, &messages).await.ok()?;
@@ -303,6 +309,18 @@ pub async fn summarize(llm: &Llm, previous: &str, dropped: &[Value]) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_prompt_carries_hygiene_rules() {
+        for rule in [
+            "Never save failures",
+            "Don't infer facts",
+            "newer fact wins",
+            "absolute dates",
+        ] {
+            assert!(REVIEW_PROMPT.contains(rule), "{rule}");
+        }
+    }
 
     #[test]
     fn announces_only_real_lessons_in_one_plain_sentence() {
