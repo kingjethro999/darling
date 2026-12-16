@@ -155,6 +155,20 @@ pub async fn active_window() -> (u64, String) {
     (id.trim().parse().unwrap_or(0), title.trim().to_string())
 }
 
+/// A window's rectangle in physical pixels (DPI-aware, like the screenshot).
+pub async fn window_rect(hwnd: u64) -> Option<[i64; 4]> {
+    let script = format!(
+        "Add-Type -Namespace D -Name R -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); [DllImport(\"user32.dll\")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r); public struct RECT {{ public int L; public int T; public int Rt; public int B; }}'; [void][D.R]::SetProcessDPIAware(); $r = New-Object D.R+RECT; if ([D.R]::GetWindowRect([IntPtr]{hwnd}, [ref]$r)) {{ \"$($r.L) $($r.T) $($r.Rt - $r.L) $($r.B - $r.T)\" }}"
+    );
+    let o = ps(&script, SHORT).await;
+    let n: Vec<i64> = o
+        .stdout
+        .split_whitespace()
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    (n.len() == 4).then(|| [n[0], n[1], n[2], n[3]])
+}
+
 /// minimize, maximize, unmaximize, fullscreen (maximize), close, or raise.
 pub async fn window_cmd(w: &Window, action: &str) -> Out {
     let h = w.xid();

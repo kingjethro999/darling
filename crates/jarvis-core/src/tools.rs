@@ -1077,7 +1077,9 @@ impl Tools {
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
                 .filter(|(snap, at)| {
-                    at.elapsed() < Duration::from_secs(8)
+                    // A password manager always goes through the live read, which asks.
+                    !safety::is_sensitive_window(&snap.window, &snap.app)
+                        && at.elapsed() < Duration::from_secs(8)
                         && target.as_deref().is_some_and(|t| {
                             snap.window.contains(t) || t.contains(snap.window.as_str())
                         })
@@ -1092,6 +1094,17 @@ impl Tools {
                 );
             }
             return match ui::read(target.as_deref()).await {
+                Ok(snap)
+                    if safety::is_sensitive_window(&snap.window, &snap.app)
+                        && !self
+                            .confirm(
+                                format!("Let Darling read “{}”?", clip(&snap.window, 60)),
+                                "It looks like a password manager or keyring. What it shows would be sent to your AI provider.",
+                            )
+                            .await =>
+                {
+                    denied()
+                }
                 Ok(snap) => {
                     let window = self.ui_remember(snap);
                     json!({ "ok": true, "verified": true, "window": window })
@@ -1472,9 +1485,11 @@ impl Tools {
     }
 
     async fn capture(&self) -> Result<screen::Shot, String> {
+        // Password managers and keyrings are blacked out before the image exists anywhere.
+        let hide = sys::sensitive_rects().await;
         self.host.set_hud_visible(false);
         sleep(Duration::from_millis(280)).await;
-        let shot = tokio::task::spawn_blocking(screen::capture)
+        let shot = tokio::task::spawn_blocking(move || screen::capture_hiding(&hide))
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r.map_err(|e| format!("{e:#}")));

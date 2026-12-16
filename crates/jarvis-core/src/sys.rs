@@ -149,6 +149,44 @@ pub fn match_windows(wins: &[Window], q: &str) -> Vec<Window> {
     hits
 }
 
+/// A window's rectangle on screen: x, y, width, height.
+pub async fn window_rect(w: &Window) -> Option<[i64; 4]> {
+    #[cfg(windows)]
+    return crate::win::window_rect(w.xid()).await;
+    let o = run(
+        "xdotool",
+        &["getwindowgeometry", "--shell", &w.xid().to_string()],
+        SHORT,
+    )
+    .await;
+    parse_geometry(&o.stdout)
+}
+
+/// `xdotool getwindowgeometry --shell` → [x, y, w, h].
+pub fn parse_geometry(out: &str) -> Option<[i64; 4]> {
+    let get = |k: &str| {
+        out.lines()
+            .find_map(|l| l.strip_prefix(k))
+            .and_then(|v| v.trim().parse::<i64>().ok())
+    };
+    Some([get("X=")?, get("Y=")?, get("WIDTH=")?, get("HEIGHT=")?])
+}
+
+/// Rectangles of open password-manager and keyring windows, to black out of screenshots.
+pub async fn sensitive_rects() -> Vec<[i64; 4]> {
+    let mut out = vec![];
+    for w in windows()
+        .await
+        .iter()
+        .filter(|w| crate::safety::is_sensitive_window(&w.title, &w.class))
+    {
+        if let Some(r) = window_rect(w).await {
+            out.push(r);
+        }
+    }
+    out
+}
+
 pub async fn active_window() -> (u64, String) {
     #[cfg(windows)]
     return crate::win::active_window().await;
@@ -701,6 +739,15 @@ fn disk_usage(p: &str) -> Option<(f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_window_geometry() {
+        assert_eq!(
+            parse_geometry("WINDOW=1\nX=10\nY=20\nWIDTH=800\nHEIGHT=600\nSCREEN=0\n"),
+            Some([10, 20, 800, 600])
+        );
+        assert_eq!(parse_geometry(""), None);
+    }
 
     #[test]
     fn parses_wmctrl() {

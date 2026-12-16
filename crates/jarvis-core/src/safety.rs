@@ -311,9 +311,54 @@ pub fn audit(data_dir: &std::path::Path, entry: serde_json::Value) {
     }
 }
 
+/// Windows whose contents must not reach an AI provider unasked: password managers and
+/// keyrings. Screenshots black them out; reading their controls asks first. (Local-first
+/// privacy: nothing from them leaves the computer unless the user says so.)
+pub fn is_sensitive_window(title: &str, class: &str) -> bool {
+    const APPS: &[&str] = &[
+        "keepassxc",
+        "keepass",
+        "1password",
+        "bitwarden",
+        "lastpass",
+        "dashlane",
+        "proton pass",
+        "enpass",
+        "nordpass",
+        "roboform",
+        "keeper",
+        "seahorse",
+        "passwords and keys",
+        "gnome keyring",
+        "kwalletmanager",
+        "credential manager",
+        "authenticator",
+    ];
+    let hay = format!("{} {}", title.to_lowercase(), class.to_lowercase());
+    APPS.iter().any(|a| hay.contains(a))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn password_managers_are_sensitive_windows() {
+        assert!(is_sensitive_window(
+            "Passwords.kdbx - KeePassXC",
+            "keepassxc.KeePassXC"
+        ));
+        assert!(is_sensitive_window("Vault", "Bitwarden"));
+        assert!(is_sensitive_window(
+            "Passwords and Keys",
+            "org.gnome.seahorse.Application"
+        ));
+        assert!(!is_sensitive_window(
+            "Inbox - Gmail — Mozilla Firefox",
+            "Navigator.firefox"
+        ));
+        assert!(!is_sensitive_window("notes.txt - gedit", "gedit.Gedit"));
+    }
 
     #[test]
     fn classifies_irreversible_commands() {

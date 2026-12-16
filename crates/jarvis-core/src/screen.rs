@@ -61,8 +61,28 @@ fn grab() -> Result<ImageBuffer<Rgb<u8>, Vec<u8>>> {
     ImageBuffer::from_raw(w as u32, h as u32, rgb).context("bad image buffer")
 }
 
+/// Paints rectangles black (password managers, keyrings) so they never reach a vision model.
+pub fn black_out(img: &mut ImageBuffer<Rgb<u8>, Vec<u8>>, rects: &[[i64; 4]]) {
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    for r in rects {
+        let (x0, y0) = (r[0].clamp(0, w), r[1].clamp(0, h));
+        let (x1, y1) = ((r[0] + r[2]).clamp(0, w), (r[1] + r[3]).clamp(0, h));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                img.put_pixel(x as u32, y as u32, Rgb([0, 0, 0]));
+            }
+        }
+    }
+}
+
 pub fn capture() -> Result<Shot> {
-    let img = grab()?;
+    capture_hiding(&[])
+}
+
+/// A screenshot with `hide` rectangles blacked out before it is saved or encoded.
+pub fn capture_hiding(hide: &[[i64; 4]]) -> Result<Shot> {
+    let mut img = grab()?;
+    black_out(&mut img, hide);
     let dir = dirs::picture_dir()
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
         .join("Darling");
@@ -91,4 +111,19 @@ pub fn capture() -> Result<Shot> {
         width: img.width(),
         height: img.height(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blacks_out_only_the_given_rectangles() {
+        let mut img = ImageBuffer::from_pixel(10, 10, Rgb([255u8, 255, 255]));
+        black_out(&mut img, &[[2, 2, 3, 3], [8, 8, 50, 50]]);
+        assert_eq!(img.get_pixel(3, 3), &Rgb([0, 0, 0]));
+        assert_eq!(img.get_pixel(9, 9), &Rgb([0, 0, 0]));
+        assert_eq!(img.get_pixel(0, 0), &Rgb([255, 255, 255]));
+        assert_eq!(img.get_pixel(5, 5), &Rgb([255, 255, 255]));
+    }
 }
