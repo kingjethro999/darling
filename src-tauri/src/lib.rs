@@ -89,33 +89,17 @@ impl Host for TauriHost {
         }
     }
 
-    fn start_timer(&self, seconds: u64, label: String) {
-        let app = self.app.clone();
-        let _ = app.emit(
-            "timer",
-            json!({ "label": label, "seconds": seconds, "state": "set" }),
-        );
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(seconds)).await;
-            let _ = app.emit(
-                "timer",
-                json!({ "label": label, "seconds": seconds, "state": "fired" }),
-            );
-            let _ = sys::run(
-                "notify-send",
-                &["-a", "Darling", "-u", "critical", "Timer", &label],
-                sys::SHORT,
-            )
-            .await;
-            let st = app.state::<AppState>();
-            let name = st.cfg.prefs().title().to_string();
-            let who = if name == "the user" {
-                String::new()
-            } else {
-                format!("{name}, ")
-            };
-            st.speaker.say(&format!("{who}your timer is up: {label}."));
-        });
+    fn scheduled(&self, item: &jarvis_core::schedule::Item) {
+        // The HUD's countdown list shows what's due within a day.
+        if let Some(due) = item.due_at() {
+            let secs = (due - chrono::Local::now()).num_seconds();
+            if (0..=86_400).contains(&secs) {
+                let _ = self.app.emit(
+                    "timer",
+                    json!({ "id": item.id, "label": item.text, "seconds": secs, "state": "set" }),
+                );
+            }
+        }
     }
 
     fn notice(&self, text: String) {
@@ -135,6 +119,7 @@ impl Host for TauriHost {
 
 struct AppState {
     cfg: Arc<Config>,
+    tools: Arc<Tools>,
     llm: Arc<Llm>,
     sudo: Arc<Sudo>,
     agent: Arc<tokio::sync::Mutex<Agent>>,
@@ -222,6 +207,12 @@ fn toggle_main(app: &AppHandle) {
 /// `by_voice` marks a spoken request: its reply opens a follow-up window so the user can
 /// answer without the wake word. A typed request ends the conversation.
 fn run_ask(app: &AppHandle, text: String, spoken: bool, by_voice: bool) {
+    run_turn(app, text, spoken, by_voice, None);
+}
+
+/// Runs a request through the agent. `job` is the id of a scheduled job being carried out:
+/// its report is kept on the job as well as in the conversation.
+fn run_turn(app: &AppHandle, text: String, spoken: bool, by_voice: bool, job: Option<String>) {
     let st = app.state::<AppState>();
     st.cancel();
     st.conversation.store(by_voice, Ordering::SeqCst);
@@ -236,6 +227,9 @@ fn run_ask(app: &AppHandle, text: String, spoken: bool, by_voice: bool) {
                 Event::Done { .. } | Event::Error { .. } => st.live_turn.store(0, Ordering::SeqCst),
                 Event::Narrate { turn, text } if spoken => narrate(&app2, *turn, text.clone()),
                 _ => {}
+            }
+            if let (Some(id), Event::Done { text, .. }) = (&job, &e) {
+                st.tools.schedule.record_result(id, text);
             }
             if spoken {
                 match &e {
@@ -313,6 +307,99 @@ fn watch_loop(app: AppHandle) {
             }
         }
     });
+}
+
+/// Fires what's due every 15 seconds. Reminders and commitments are announced (notice,
+/// desktop notification, and spoken once Darling isn't talking or working). A job waits
+/// until Darling is idle, then runs as a turn in the conversation, so its result is part
+/// of what Darling remembers (Hermes #5712). Anything missed while Darling was closed
+/// fires once at startup.
+fn schedule_loop(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(15));
+        let mut say: VecDeque<String> = VecDeque::new();
+        let mut jobs: VecDeque<jarvis_core::schedule::Item> = VecDeque::new();
+        let mut last_clear = std::time::Instant::now();
+        loop {
+            tick.tick().await;
+            let st = app.state::<AppState>();
+            let now = chrono::Local::now();
+            for item in st.tools.schedule.take_due(now) {
+                let _ = app.emit(
+                    "timer",
+                    json!({ "id": item.id, "label": item.text, "seconds": 0, "state": "fired" }),
+                );
+                if item.kind == jarvis_core::schedule::Kind::Job {
+                    jobs.push_back(item);
+                    continue;
+                }
+                let late = item.due_at().is_some_and(|d| (now - d).num_minutes() >= 2);
+                let line = format!(
+                    "{}{}: {}",
+                    if late { "Missed reminder" } else { "Reminder" },
+                    item.due_at()
+                        .filter(|_| late)
+                        .map(|d| format!(" from {}", d.format("%a %H:%M")))
+                        .unwrap_or_default(),
+                    item.text
+                );
+                let _ = app.emit("notice", &line);
+                notify_desktop("Darling reminder", &item.text).await;
+                let name = st.cfg.prefs().title().to_string();
+                let who = if name == "the user" {
+                    String::new()
+                } else {
+                    format!("{name}, ")
+                };
+                say.push_back(format!("{who}a reminder: {}.", item.text));
+            }
+            let idle = st.live_turn.load(Ordering::SeqCst) == 0
+                && !st.speaker.busy()
+                && !st.busy_voice.load(Ordering::SeqCst)
+                && st.pending_confirm().is_none()
+                && lock(&st.task)
+                    .as_ref()
+                    .is_none_or(|t| t.inner().is_finished());
+            if idle {
+                if let Some(line) = say.pop_front() {
+                    if st.cfg.prefs().spoken {
+                        st.speaker.say(&line);
+                    }
+                } else if let Some(job) = jobs.pop_front() {
+                    let text = format!(
+                        "[Scheduled job {}, set up by the user earlier; do it now and report the result in a sentence or two]\n{}",
+                        job.id, job.text
+                    );
+                    let _ = app.emit(
+                        "voice",
+                        json!({ "state": "heard", "text": format!("Scheduled job: {}", job.text.chars().take(80).collect::<String>()) }),
+                    );
+                    let spoken = st.cfg.prefs().spoken;
+                    run_turn(&app, text, spoken, false, Some(job.id.clone()));
+                }
+            }
+            if last_clear.elapsed() > Duration::from_secs(6 * 3600) {
+                last_clear = std::time::Instant::now();
+                st.tools.schedule.clear_finished(now);
+            }
+        }
+    });
+}
+
+async fn notify_desktop(title: &str, body: &str) {
+    #[cfg(windows)]
+    {
+        jarvis_core::win::notify(title, body).await;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = sys::run(
+            "notify-send",
+            &["-a", "Darling", "-u", "critical", title, body],
+            sys::SHORT,
+        )
+        .await;
+    }
 }
 
 /// Housekeeping that should never run mid-conversation: once an hour, the skill curator
@@ -1054,9 +1141,13 @@ pub fn run() {
                 .map(|_| follow_earcon);
             app.manage(AppState {
                 cfg: cfg.clone(),
+                tools: tools.clone(),
                 llm: llm.clone(),
                 sudo,
-                agent: Arc::new(tokio::sync::Mutex::new(Agent::new(llm.clone(), tools))),
+                agent: Arc::new(tokio::sync::Mutex::new(Agent::new(
+                    llm.clone(),
+                    tools.clone(),
+                ))),
                 speaker,
                 confirms,
                 task: Mutex::new(None),
@@ -1074,6 +1165,7 @@ pub fn run() {
             let st = handle.state::<AppState>();
             st.apply_speech_prefs(&cfg.prefs());
             watch_loop(handle.clone());
+            schedule_loop(handle.clone());
 
             for (sc, name) in [(talk, "Ctrl+Alt+Space"), (toggle, "Ctrl+Alt+D")] {
                 if let Err(e) = app.global_shortcut().register(sc) {

@@ -15,9 +15,6 @@ impl Host for DenyAll {
         Box::pin(async { false })
     }
     fn set_hud_visible(&self, _v: bool) {}
-    fn start_timer(&self, s: u64, l: String) {
-        println!("  [timer {s}s: {l}]");
-    }
     fn set_voice(&self, v: jarvis_core::config::Voice) {
         println!("  [voice {v:?}]");
     }

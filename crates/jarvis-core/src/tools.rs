@@ -24,7 +24,8 @@ pub trait Host: Send + Sync {
     /// Ask the user to approve a risky action. Must resolve to `false` on timeout.
     fn confirm(&self, title: String, detail: String) -> BoxFut<bool>;
     fn set_hud_visible(&self, visible: bool);
-    fn start_timer(&self, seconds: u64, label: String);
+    /// A reminder, commitment or job was saved or moved (the shell fires them when due).
+    fn scheduled(&self, _item: &crate::schedule::Item) {}
     /// Switch the speaking voice (persisted by the host).
     fn set_voice(&self, voice: Voice);
     /// A quiet one-line notice for the activity feed (e.g. what the learner saved).
@@ -39,6 +40,7 @@ pub struct Tools {
     pub memory: Arc<Memory>,
     pub skills: Arc<Skills>,
     pub mcp: Arc<Mcp>,
+    pub schedule: Arc<crate::schedule::Schedule>,
 }
 
 pub const HUD_TITLE: &str = "Darling";
@@ -211,9 +213,9 @@ pub fn schemas() -> Value {
             json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title"]})
         ),
         f(
-            "set_timer",
-            "Timer/reminder, announced when it fires.",
-            json!({"type":"object","properties":{"seconds":{"type":"number"},"label":{"type":"string"}},"required":["seconds"]})
+            "remind",
+            "Reminders, commitments and scheduled jobs; kept across restarts. add (kind reminder|commitment|job; job: you do text as a task then), list, update (id; status done|dropped; due; repeat; paused), snooze (id optional; due). due: 'in 10m', 'tomorrow 9:00', 'tonight', YYYY-MM-DDTHH:MM. repeat: daily, weekdays, weekly, 'every 2 hours', 'mon,fri'.",
+            json!({"type":"object","properties":{"action":{"type":"string","enum":["add","list","update","snooze"]},"kind":{"type":"string","enum":["reminder","commitment","job"]},"text":{"type":"string"},"due":{"type":"string"},"repeat":{"type":"string"},"id":{"type":"string"},"status":{"type":"string","enum":["done","dropped","open"]},"paused":{"type":"boolean"}},"required":["action"]})
         ),
         f(
             "list_dir",
@@ -647,6 +649,7 @@ impl Tools {
     pub fn new(cfg: Arc<Config>, llm: Arc<Llm>, host: Arc<dyn Host>, sudo: Arc<Sudo>) -> Tools {
         let memory = Arc::new(Memory::new(&cfg.data_dir));
         let mcp = Arc::new(Mcp::new(llm.http().clone()));
+        let schedule = Arc::new(crate::schedule::Schedule::new(&cfg.data_dir));
         Tools {
             cfg,
             llm,
@@ -655,6 +658,7 @@ impl Tools {
             memory,
             skills: Arc::new(Skills::new()),
             mcp,
+            schedule,
         }
     }
 
@@ -791,15 +795,11 @@ impl Tools {
                 .await;
                 json!({ "ok": o.ok })
             }
+            "remind" => self.remind(a),
+            // Older sessions called the timer tool by its old name.
             "set_timer" => {
-                let secs = n(a, "seconds").unwrap_or(0.0).round();
-                if !(1.0..=604_800.0).contains(&secs) {
-                    return err("Timer must be between 1 second and 7 days.");
-                }
-                self.host
-                    .start_timer(secs as u64, s(a, "label").unwrap_or("Timer").to_string());
-                let at = chrono::Local::now() + chrono::Duration::seconds(secs as i64);
-                json!({ "ok": true, "fires_at": at.format("%H:%M:%S").to_string() })
+                let secs = n(a, "seconds").unwrap_or(0.0).round().max(1.0);
+                self.remind(&json!({ "action": "add", "kind": "reminder", "text": s(a, "label").unwrap_or("Timer"), "due": format!("in {secs}s") }))
             }
             "list_dir" => self.list_dir(s(a, "path").unwrap_or("~")),
             "read_file" => {
@@ -888,6 +888,57 @@ impl Tools {
                 None => err("voice must be female, male or friendly"),
             },
             other => err(format!("Unknown tool {other}")),
+        }
+    }
+
+    fn remind(&self, a: &Value) -> Value {
+        use crate::schedule::Kind;
+        let now = chrono::Local::now();
+        let sched = &self.schedule;
+        let shown = |i: &crate::schedule::Item| {
+            self.host.scheduled(i);
+            json!({ "ok": true, "verified": true, "id": i.id, "item": i.line(), "fires_at": i.due_at().map(|d| d.format("%a %-d %b %H:%M").to_string()) })
+        };
+        match s(a, "action").unwrap_or("list") {
+            "add" => {
+                let Some(kind) = Kind::parse(s(a, "kind").unwrap_or("")) else {
+                    return err("kind must be reminder, commitment or job");
+                };
+                match sched.add(
+                    kind,
+                    s(a, "text").unwrap_or(""),
+                    s(a, "due"),
+                    s(a, "repeat"),
+                    now,
+                ) {
+                    Ok(i) => shown(&i),
+                    Err(e) => err(e),
+                }
+            }
+            "list" => {
+                let open = sched.open();
+                json!({ "ok": true, "count": open.len(), "items": open.iter().map(|i| i.line()).collect::<Vec<_>>() })
+            }
+            "update" => match sched.update(
+                s(a, "id").or(s(a, "text")).unwrap_or(""),
+                s(a, "status"),
+                s(a, "due"),
+                s(a, "repeat"),
+                b(a, "paused"),
+                now,
+            ) {
+                Ok(i) => {
+                    let mut v = shown(&i);
+                    v["status"] = json!(i.status);
+                    v
+                }
+                Err(e) => err(e),
+            },
+            "snooze" => match sched.snooze(s(a, "id"), s(a, "due").unwrap_or("in 10m"), now) {
+                Ok(i) => shown(&i),
+                Err(e) => err(e),
+            },
+            _ => err("action must be add, list, update or snooze"),
         }
     }
 

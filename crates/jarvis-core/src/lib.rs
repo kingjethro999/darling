@@ -10,6 +10,7 @@ pub mod llm;
 pub mod mcp;
 pub mod memory;
 pub mod safety;
+pub mod schedule;
 pub mod screen;
 pub mod skills;
 pub mod sudo;

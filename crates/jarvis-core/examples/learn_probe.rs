@@ -16,7 +16,6 @@ impl Host for Quiet {
         Box::pin(async { false })
     }
     fn set_hud_visible(&self, _v: bool) {}
-    fn start_timer(&self, _s: u64, _l: String) {}
     fn set_voice(&self, _v: jarvis_core::config::Voice) {}
 }
 

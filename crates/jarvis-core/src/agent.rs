@@ -115,6 +115,12 @@ pub const EMOTION_RULE: &str = "You may add at most one delivery tag per reply w
 /// message instead of the system prompt, so the system prompt stays byte-identical across
 /// turns and providers can cache it (EricTechPro's `<live-state>`).
 pub fn live_state(front_window: &str) -> String {
+    live_state_with(front_window, "")
+}
+
+/// [`live_state`] plus the user's open reminders, commitments and jobs, so Darling can
+/// bring them up (overdue ones especially) without being asked.
+pub fn live_state_with(front_window: &str, agenda: &str) -> String {
     let now = chrono::Local::now();
     let mut s = format!(
         "<live-state>\nNow: {}",
@@ -125,6 +131,12 @@ pub fn live_state(front_window: &str) -> String {
         s.push_str(&format!(
             "\nFront window: {}",
             w.chars().take(120).collect::<String>()
+        ));
+    }
+    if !agenda.trim().is_empty() {
+        s.push_str(&format!(
+            "\nOpen reminders, commitments and jobs:\n{}",
+            agenda.trim()
         ));
     }
     s.push_str("\n</live-state>");
@@ -667,7 +679,10 @@ impl Agent {
             &self.tools.memory.summary(),
             &self.tools.skills.index(QUICK_SKILL_INDEX),
         );
-        let live = live_state(&crate::sys::active_window().await.1);
+        let live = live_state_with(
+            &crate::sys::active_window().await.1,
+            &self.tools.schedule.brief(chrono::Local::now(), 6),
+        );
         let cfg = LoopCfg {
             role: Role::Quick,
             system: &system,
@@ -780,6 +795,7 @@ mod tests {
         let live = live_state("Firefox — Docs");
         assert!(live.starts_with("<live-state>") && live.contains("Front window: Firefox"));
         assert!(!live_state("Darling").contains("Front window"));
+        assert!(live_state_with("", "- r1 reminder: call mum").contains("call mum"));
         let mut m = vec![
             json!({"role":"system","content":"s"}),
             json!({"role":"user","content":"first"}),
