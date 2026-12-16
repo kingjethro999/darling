@@ -106,6 +106,26 @@ impl Host for TauriHost {
         let _ = self.app.emit("notice", text);
     }
 
+    fn agent_done(&self, job: &jarvis_core::agents::Job) {
+        let st = self.app.state::<AppState>();
+        let what = match job.state {
+            jarvis_core::agents::State::Done => "finished",
+            jarvis_core::agents::State::Failed => "couldn't finish",
+            _ => "stopped",
+        };
+        let line = job
+            .spoken
+            .clone()
+            .unwrap_or_else(|| format!("Background agent {} {what}.", job.id));
+        let _ = self
+            .app
+            .emit("notice", format!("Agent {} {what}: {}", job.id, line));
+        lock(&st.announce).push_back(line);
+        // Into the conversation, once any running turn lets go of the agent.
+        let (agent, job) = (st.agent.clone(), job.clone());
+        tauri::async_runtime::spawn(async move { agent.lock().await.note_agent(&job) });
+    }
+
     fn set_voice(&self, voice: Voice) {
         let st = self.app.state::<AppState>();
         st.speaker.set_voice(voice);
@@ -142,6 +162,8 @@ struct AppState {
     last_narration: Mutex<Option<std::time::Instant>>,
     /// The chosen microphone was missing and the user has been told.
     mic_missing: AtomicBool,
+    /// Lines to speak once Darling is quiet: reminders, background agent results.
+    announce: Mutex<VecDeque<String>>,
 }
 
 impl AppState {
@@ -319,7 +341,6 @@ fn watch_loop(app: AppHandle) {
 fn schedule_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(15));
-        let mut say: VecDeque<String> = VecDeque::new();
         let mut jobs: VecDeque<jarvis_core::schedule::Item> = VecDeque::new();
         let mut last_clear = std::time::Instant::now();
         loop {
@@ -353,7 +374,7 @@ fn schedule_loop(app: AppHandle) {
                 } else {
                     format!("{name}, ")
                 };
-                say.push_back(format!("{who}a reminder: {}.", item.text));
+                lock(&st.announce).push_back(format!("{who}a reminder: {}.", item.text));
             }
             let idle = st.live_turn.load(Ordering::SeqCst) == 0
                 && !st.speaker.busy()
@@ -363,7 +384,8 @@ fn schedule_loop(app: AppHandle) {
                     .as_ref()
                     .is_none_or(|t| t.inner().is_finished());
             if idle {
-                if let Some(line) = say.pop_front() {
+                let next = lock(&st.announce).pop_front();
+                if let Some(line) = next {
                     if st.cfg.prefs().spoken {
                         st.speaker.say(&line);
                     }
@@ -1420,6 +1442,7 @@ pub fn run() {
                 live_turn: AtomicU64::new(0),
                 last_narration: Mutex::new(None),
                 mic_missing: AtomicBool::new(false),
+                announce: Mutex::new(VecDeque::new()),
             });
             let st = handle.state::<AppState>();
             st.apply_speech_prefs(&cfg.prefs());
