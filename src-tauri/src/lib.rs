@@ -168,6 +168,8 @@ struct AppState {
     mic_missing: AtomicBool,
     /// Lines to speak once Darling is quiet: reminders, background agent results.
     announce: Mutex<VecDeque<String>>,
+    /// Stops the running dictation (held Ctrl+Alt+Shift+Space).
+    dictating: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 impl AppState {
@@ -1100,6 +1102,69 @@ async fn save_diagnostics(state: tauri::State<'_, AppState>) -> Result<String, S
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// Dictation (isair): while Ctrl+Alt+Shift+Space is held, record; on release, transcribe
+/// and type the words into the app that has focus. Darling doesn't answer or show itself.
+fn start_dictation(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    if st.busy_voice.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let (tx, rx) = oneshot::channel();
+    *lock(&st.dictating) = Some(tx);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let st = app.state::<AppState>();
+        let device = mic_device(&app).await;
+        let cap = voice::record(device.as_deref(), rx, false, |_| {}).await;
+        let text = match cap {
+            Ok(c) if c.mic_silent() => {
+                Err("Your microphone is sending silence; nothing was dictated.".to_string())
+            }
+            Ok(c) => voice::transcribe(st.llm.http(), &st.cfg, &c)
+                .await
+                .map_err(|e| format!("{e:#}")),
+            Err(e) => Err(format!("{e:#}")),
+        };
+        st.busy_voice.store(false, Ordering::SeqCst);
+        match text {
+            Ok(t) if !t.trim().is_empty() => {
+                if sys::active_window().await.1.contains("Darling") {
+                    let _ = app.emit(
+                        "notice",
+                        format!("Dictated (Darling had focus, so nothing was typed): {t}"),
+                    );
+                    return;
+                }
+                #[cfg(windows)]
+                let ok = jarvis_core::win::send_keys(&jarvis_core::win::sendkeys_text(&t))
+                    .await
+                    .ok;
+                #[cfg(not(windows))]
+                let ok = sys::run(
+                    "xdotool",
+                    &["type", "--delay", "4", "--", &t],
+                    Duration::from_secs(60),
+                )
+                .await
+                .ok;
+                if !ok {
+                    let _ = app.emit("notice", "Couldn't type the dictation into that window.");
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                let _ = app.emit("notice", e);
+            }
+        }
+    });
+}
+
+fn stop_dictation(app: &AppHandle) {
+    if let Some(tx) = lock(&app.state::<AppState>().dictating).take() {
+        let _ = tx.send(());
+    }
+}
+
 /// The microphones on this computer, for the Settings picker.
 #[tauri::command]
 async fn list_mics() -> Vec<voice::MicDevice> {
@@ -1478,6 +1543,10 @@ pub fn run() {
 
     let talk = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
     let toggle = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD);
+    let dictate = Shortcut::new(
+        Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT),
+        Code::Space,
+    );
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -1486,6 +1555,14 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
+                    // Dictation is hold-to-talk: pressed starts, released types it out.
+                    if shortcut == &dictate {
+                        match event.state() {
+                            ShortcutState::Pressed => start_dictation(app),
+                            ShortcutState::Released => stop_dictation(app),
+                        }
+                        return;
+                    }
                     if event.state() != ShortcutState::Pressed {
                         return;
                     }
@@ -1567,6 +1644,7 @@ pub fn run() {
                 last_narration: Mutex::new(None),
                 mic_missing: AtomicBool::new(false),
                 announce: Mutex::new(VecDeque::new()),
+                dictating: Mutex::new(None),
             });
             let st = handle.state::<AppState>();
             st.apply_speech_prefs(&cfg.prefs());
@@ -1575,7 +1653,11 @@ pub fn run() {
             connectivity_loop(handle.clone());
             update_loop(handle.clone());
 
-            for (sc, name) in [(talk, "Ctrl+Alt+Space"), (toggle, "Ctrl+Alt+D")] {
+            for (sc, name) in [
+                (talk, "Ctrl+Alt+Space"),
+                (toggle, "Ctrl+Alt+D"),
+                (dictate, "Ctrl+Alt+Shift+Space"),
+            ] {
                 if let Err(e) = app.global_shortcut().register(sc) {
                     tracing::warn!("could not register {name}: {e}");
                 }
