@@ -35,6 +35,8 @@ pub trait Host: Send + Sync {
     fn set_voice(&self, voice: Voice);
     /// A quiet one-line notice for the activity feed (e.g. what the learner saved).
     fn notice(&self, _text: String) {}
+    /// Show the first-run setup again (name, voice, providers, how to use Darling).
+    fn open_setup(&self) {}
 }
 
 pub struct Tools {
@@ -296,6 +298,11 @@ pub fn schemas() -> Value {
             json!({"type":"object","properties":{"action":{"type":"string","enum":["upload","list","delete"]},"path":{"type":"string","description":"file path or URL to upload"},"folder":{"type":"string"},"query":{"type":"string","description":"list: name filter"},"public_id":{"type":"string"},"type":{"type":"string","enum":["image","video","raw"]}},"required":["action"]})
         ),
         f(
+            "guide",
+            "Darling's own manual: setup, what you can do, settings, keys, troubleshooting. Use for questions about Darling itself. setup=true reopens the setup screens.",
+            json!({"type":"object","properties":{"topic":{"type":"string"},"setup":{"type":"boolean"}}})
+        ),
+        f(
             "recall",
             "Search past sessions for what was said or decided.",
             json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})
@@ -448,6 +455,31 @@ const GROUPS: &[(&[&str], &[&str])] = &[
             "voice",
             "sound like",
             "speak",
+        ],
+    ),
+    (
+        &["guide"],
+        &[
+            "how do i",
+            "how to",
+            "how can i",
+            "what can you",
+            "can you do",
+            "help",
+            "setup",
+            "set up",
+            "guide",
+            "tutorial",
+            "settings",
+            "darling",
+            "wake word",
+            "your key",
+            "api key",
+            "not working",
+            "doesn't work",
+            "uninstall",
+            "shortcut",
+            "hotkey",
         ],
     ),
     (
@@ -856,6 +888,7 @@ impl Tools {
                 json!({ "ok": o.ok })
             }
             "remind" => self.remind(a),
+            "guide" => self.guide(a),
             "email" => self.email(a).await,
             "cloud" => self.cloud(a).await,
             "ui" => self.ui_tool(a).await,
@@ -2047,6 +2080,21 @@ impl Tools {
             }
             _ => err("action must be servers, tools or call"),
         }
+    }
+
+    /// Answers questions about Darling from its built-in guide, or reopens setup.
+    fn guide(&self, a: &Value) -> Value {
+        if b(a, "setup").unwrap_or(false) {
+            self.host.open_setup();
+            return json!({ "ok": true, "verified": true, "note": "The setup screens are open on the user's screen." });
+        }
+        let found = crate::guide::lookup(s(a, "topic").unwrap_or(""));
+        json!({
+            "ok": true,
+            "sections": found.iter().map(|(t, body)| json!({ "title": t, "text": body })).collect::<Vec<_>>(),
+            "other_sections": crate::guide::contents(),
+            "note": "Answer from these sections in your own short words; offer to do the steps yourself when you can.",
+        })
     }
 
     /// Sends mail from the user's account. Always asks, showing recipients, subject, body

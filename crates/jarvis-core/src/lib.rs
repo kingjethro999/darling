@@ -8,6 +8,7 @@ pub mod config;
 pub mod diag;
 pub mod email;
 pub mod fastpath;
+pub mod guide;
 pub mod keys;
 pub mod learn;
 pub mod llm;

@@ -836,6 +836,7 @@ backend.listen<boolean>("speech", (speaking) => {
   refreshState();
 });
 backend.listen<string>("notice", (msg) => toast(msg));
+backend.listen("open_setup", () => openOnboarding("welcome"));
 backend.listen<{ online: boolean; local: boolean }>("connectivity", (c) => {
   ui.online = c.online;
   refreshState();

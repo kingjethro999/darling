@@ -106,6 +106,11 @@ impl Host for TauriHost {
         let _ = self.app.emit("notice", text);
     }
 
+    fn open_setup(&self) {
+        show_main(&self.app);
+        let _ = self.app.emit("open_setup", ());
+    }
+
     fn highlight(&self, rect: [i64; 4], label: &str) {
         show_highlight(&self.app, rect, label);
     }
