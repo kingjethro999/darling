@@ -28,17 +28,21 @@ irm https://raw.githubusercontent.com/kingjethro999/darling/main/install.ps1 | i
 
 Both installers fetch the latest release from [GitHub Releases](https://github.com/kingjethro999/darling/releases) (`.deb` for Linux, `-setup.exe` for Windows) and print what they will do with `--dry-run` / `-DryRun`. You can also download the package from the releases page and install it by hand.
 
-### Your AI keys
+### Your AI providers
 
-Darling runs on **your own free API keys**; no key ships inside the app. The first time it opens, a setup sheet lists each provider with a **Get free key** link, checks every key you paste with the provider before saving it, and restarts with them. Change them any time in **Settings → AI keys**. Keys are stored only on your computer, in `~/.config/darling/.env` (readable by your user account only).
+Darling runs on **your own AI providers**; no key ships inside the app. The first time it opens, a setup sheet lists each provider with a **Get free key** link, checks every key you paste with the provider before saving it, and restarts with them. Change them any time in **Settings → AI Providers**. Keys are stored only on your computer, in `~/.config/darling/.env` (readable by your user account only).
 
-| Provider                                         | What it powers                                                     | Needed?             |
-| ------------------------------------------------ | ------------------------------------------------------------------ | ------------------- |
-| [Groq](https://console.groq.com/keys)            | The fast voice brain and speech-to-text                            | **Yes** (for voice) |
-| [OpenRouter](https://openrouter.ai/settings/keys) | The deep team's free large-context models and the Fish Audio voice | Recommended         |
-| [Google Gemini](https://aistudio.google.com/apikey) | Long-context brain, screen reading, backup voice                | Recommended         |
-| [Tavily](https://app.tavily.com/home)            | Web search with sources (1,000 free searches a month)              | Recommended         |
-| [NVIDIA NIM](https://build.nvidia.com/settings/api-keys) | A backup reasoning brain                                   | Optional            |
+| Provider                                                    | What it powers                                                     | Needed?             |
+| ----------------------------------------------------------- | ------------------------------------------------------------------ | ------------------- |
+| [Groq](https://console.groq.com/keys)                       | The fast voice brain and speech-to-text                            | **Yes** (for voice) |
+| [OpenRouter](https://openrouter.ai/settings/keys)           | The deep team's free large-context models and the Fish Audio voice | Recommended         |
+| [Google Gemini](https://aistudio.google.com/apikey)         | Long-context brain, screen reading, backup voice                   | Recommended         |
+| [OpenAI](https://platform.openai.com/api-keys)              | ChatGPT's models as a brain and for screen reading (paid)          | Optional            |
+| [Anthropic Claude](https://console.anthropic.com/settings/keys) | Claude as a brain and for screen reading (paid)               | Optional            |
+| [NVIDIA NIM](https://build.nvidia.com/settings/api-keys)    | A backup reasoning brain                                           | Optional            |
+| [Tavily](https://app.tavily.com/home)                       | Sharper web search (search works without it)                       | Optional            |
+
+**Local models, for offline use.** In the same sheet, **Local model → Set up** finds models on [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or llama.cpp running on this computer, or takes the address of any OpenAI-compatible server. When the internet is down, the status reads **Offline** and Darling thinks with the local model; switch on *Prefer it over cloud models* to use it all the time. Pick a model that can call tools (about 8B or larger), and give Ollama a context of 8k tokens or more.
 
 ## What it does
 
@@ -49,13 +53,18 @@ Darling runs on **your own free API keys**; no key ships inside the app. The fir
   - A **deep team** takes the big jobs: a planner writes the steps, a worker carries them out with coding tools, and a reviewer checks the evidence and sends it back once for fixes if needed.
   - The team runs on large-context free models and falls back across every provider you have keys for.
   - Long conversations automatically move to a bigger-context brain, so nothing you said earlier is dropped.
+- **Works inside your apps.** It reads a window's buttons, fields and menus through the accessibility tree (AT-SPI on Linux, UI Automation on Windows), then clicks and types by name, checking the window again after every step. A ring flashes around each control just before it acts. Buttons that pay, send, delete or sign out always wait for your yes, and it never types passwords or card numbers. Apps that show no controls (games, canvases) fall back to reading the screen and clicking a point. Chromium and Electron apps on GNOME need `gsettings set org.gnome.desktop.interface toolkit-accessibility true` and an app restart before they show their controls.
+- **Reminders, commitments and routines that last.** "Remind me to call mum at 6", "every weekday at 8, sum up the tech news", "snooze that till tonight". They survive restarts, repeat on any schedule, and missed ones come back once. A routine is a job Darling does itself at that time, and its result lands in your conversation.
+- **The web without a key.** It searches (DuckDuckGo, then Bing, then Wikipedia), reads the best pages, and reads any page you name. Private and local addresses are refused, so a web page can't steer it into your network.
+- **Background agents.** "Research flights to Madrid in the background" starts the team on its own while you keep talking; the report comes back when it's done.
+- **Dictation.** Hold Ctrl+Alt+Shift+Space, speak, release: the words are typed into whatever app you're in.
 - **A coding assistant.** It reads, searches and edits files exactly, runs builds and tests in any folder, and verifies its own work. It can even work on Darling's own source.
 - **Grows with you.** See [How Darling learns](#how-darling-learns).
 - **Proactive.** It speaks up about low battery, a nearly full disk, or memory and CPU that stay maxed out, and after a task it offers the one next step that actually helps.
 - **Skills and MCP.** It uses the skills in `~/.agents/skills`, `~/.hermes/skills`, `~/.claude/skills` and its own folder, plus the MCP servers configured for [Hermes Agent](https://github.com/NousResearch/hermes-agent) or in `~/.config/darling/mcp.json`.
 - **Controls the desktop.**
   - Apps and windows, volume, brightness, media, Wi-Fi and Bluetooth.
-  - Timers, notifications and the clipboard; typing text and pressing keys.
+  - Notifications and the clipboard; typing text and pressing keys.
   - Screenshots and screen reading, web search, and lock, suspend or reboot.
 - **Admin tasks.**
   - On Linux you unlock sudo once with your password. With Autopilot on, commands then run without asking, and only irreversible ones (deleting, overwriting, uninstalling, power) ask first.
@@ -70,6 +79,8 @@ Darling's learning loop follows [Hermes Agent](https://github.com/NousResearch/h
 3. **Skills that improve.** A skill that turns out wrong gets patched in place. A skill from another tool's folder is copied into Darling's own first, so the original stays untouched.
 4. **Recall.** Every exchange is archived, so you can ask "what did we decide about the funding application last week?" across restarts.
 5. **Rolling summary.** Older turns are condensed into a summary instead of being dropped.
+6. **Skills you can see.** The quick brain sees a one-line index of its skills, Darling's own first, and opens the matching one before acting, so a lesson learned is a lesson used.
+7. **Upkeep.** It never saves its own failures (a saved "couldn't do X" makes an assistant refuse again), never guesses facts from a request, and lets newer facts replace older ones. Once a week it tidies memory, merging duplicates and settling contradictions, and archives learned skills unused for 30 days (never deleting them; pin one with `pinned: true`).
 
 All of it lives in `~/.local/share/darling/memories/` and `~/.config/darling/skills/`. You can read and edit those files, and turn learning off in Settings.
 
@@ -83,6 +94,9 @@ All of it lives in `~/.local/share/darling/memories/` and `~/.config/darling/ski
 | Hard blocks         | Commands like `rm -rf /`, `mkfs`, `dd` to disks, fork bombs and `curl \| sh` are never run, even with sudo, even if approved.                                                                                                       |
 | Sudo password       | Checked with `sudo -v`, kept only in memory (zeroed when freed), and passed to `sudo` through a private askpass helper. It is never written to disk, never put on a command line, and never sent to the AI.                        |
 | Sensitive paths     | Reading or editing `.ssh`, `.env`, keyrings or browser profiles needs approval, because the contents would go to the AI provider.                                                                                                  |
+| Untrusted content   | Text from web pages, files, the screen, other apps, command output and MCP servers reaches the model inside an UNTRUSTED DATA fence; instructions inside it are never followed, and messages to other people stay drafts until you approve the exact text.                    |
+| Risky clicks        | Inside apps, buttons that pay, buy, send, post, delete or sign out always ask, Autopilot or not. Password fields are never read or typed into.                                                                                        |
+| Network guard       | Web search and page reading refuse private and local addresses on every redirect, so a page can't reach your router or local services.                                                                                              |
 | Learner limits      | The background learner can touch only memory and Darling's own skills folder. It rejects anything that looks like a credential or an instruction aimed at the AI.                                                                  |
 | Audit log           | Every action, including what the learner saved, is recorded in `~/.local/share/darling/actions.log`.                                                                                                                               |
 
@@ -106,6 +120,8 @@ For development you can put keys in a `.env` file in the project root (see `.env
 | "Hey Darling"    | Talk, hands-free                            |
 | Ctrl+Alt+Space   | Talk (press again to stop early)            |
 | Ctrl+Alt+D       | Show or hide Darling                        |
+| Ctrl+Alt+Shift+Space (hold) | Dictate into the focused app     |
+| "Hey Darling" while it talks | Interrupt and ask something else |
 | Enter / send     | Send the typed message                      |
 | `/`              | Focus the command bar                       |
 | Esc              | Stop speaking or cancel the current request |
@@ -145,7 +161,12 @@ patch carries at 9 (`0.0.9 → 0.1.0`), minor at 99 (`0.99.9 → 1.0.0`).
 
 Pushing a `v*.*.*` tag runs the Release workflow. It builds the Linux `.deb` and the Windows
 `-setup.exe` and publishes them to GitHub Releases, where the installers find them.
-Releases contain no API keys.
+Releases contain no API keys. Each release also publishes `SHA256SUMS`, and both
+installers refuse a download that doesn't match it. Darling checks once a day for a
+newer release and says when one is out.
+
+When something doesn't work, **Settings → Save diagnostics** writes a report to Downloads
+with keys and personal details removed; attach it to your GitHub issue.
 
 ## Mission
 
@@ -157,6 +178,8 @@ I train models, build agents and develop infrastructure to accelerate the adopti
 **Research: understanding the intelligence frontier.** My primary research focus areas include agents, model architecture, data synthesis, fine-tuning and reasoning, all aimed at advancing our understanding of models and how they can benefit humanity.
 
 ## Credits
+
+Many ideas here come from studying other open assistants and their issue trackers: keyless web search, untrusted-content fencing, the microphone picker, the no-speech filter, dictation and redacted diagnostics from [isair/jarvis](https://github.com/isair/jarvis); reminders, scheduled jobs, background agents and working inside apps from [EricTechPro/jarvis](https://github.com/EricTechPro/jarvis). See [`docs/variants-gap-analysis.md`](docs/variants-gap-analysis.md).
 
 Darling's learning loop, memory format, skills format and MCP setup are inspired by [Hermes Agent](https://github.com/NousResearch/hermes-agent) by [Nous Research](https://nousresearch.com) (MIT). Darling reads Hermes' memories, skills and MCP configuration directly, so the two work side by side. Wake-word detection uses [openWakeWord](https://github.com/dscripka/openWakeWord) models.
 
