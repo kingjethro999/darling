@@ -126,6 +126,10 @@ Say it the way you would to a person. Some examples:
 **Files and work**
 
 - "What's in my Downloads folder?" · "read notes.txt on my desktop"
+- "Summarise the PDF in Downloads" · "what does contract.docx say about notice?" ·
+  "what's in this photo?": Darling reads PDFs, Word, LibreOffice and PowerPoint files,
+  and looks at PNG and JPEG pictures. Scanned PDFs have no text; open them and ask it to
+  read the screen instead.
 - "Write a shopping list to a file" · "find the PDF about taxes"
 - "Fix the failing test in ~/projects/app": coding jobs go to the deep team, which
   plans, edits, runs the tests and reviews the result.

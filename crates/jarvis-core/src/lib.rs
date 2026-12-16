@@ -6,6 +6,7 @@ pub mod apps;
 pub mod cloud;
 pub mod config;
 pub mod diag;
+pub mod docs;
 pub mod email;
 pub mod fastpath;
 pub mod guide;

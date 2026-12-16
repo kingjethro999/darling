@@ -249,8 +249,8 @@ pub fn schemas() -> Value {
         ),
         f(
             "read_file",
-            "Read a text file; start/lines for a numbered range.",
-            json!({"type":"object","properties":{"path":{"type":"string"},"start":{"type":"number"},"lines":{"type":"number"}},"required":["path"]})
+            "Read a file: text, PDF, Word/LibreOffice/PowerPoint, or a picture (png/jpg: question says what to look for). start/lines for a numbered range.",
+            json!({"type":"object","properties":{"path":{"type":"string"},"start":{"type":"number"},"lines":{"type":"number"},"question":{"type":"string"}},"required":["path"]})
         ),
         f(
             "write_file",
@@ -942,6 +942,7 @@ impl Tools {
                         .or(n(a, "offset"))
                         .map(|x| x.max(1.0) as usize),
                     n(a, "lines").or(n(a, "limit")).map(|x| x.max(1.0) as usize),
+                    s(a, "question"),
                 )
                 .await
             }
@@ -1763,7 +1764,13 @@ impl Tools {
         json!({ "ok": true, "path": p, "count": count, "items": list })
     }
 
-    async fn read_file(&self, path: &str, start: Option<usize>, lines: Option<usize>) -> Value {
+    async fn read_file(
+        &self,
+        path: &str,
+        start: Option<usize>,
+        lines: Option<usize>,
+        question: Option<&str>,
+    ) -> Value {
         let p = expand_path(path);
         let ps = p.to_string_lossy();
         if safety::is_sensitive_path(&ps)
@@ -1783,20 +1790,57 @@ impl Tools {
         if !md.is_file() {
             return err("Not a regular file.");
         }
-        if md.len() > 2_000_000 {
+        let kind = crate::docs::kind(&p);
+        let limit = match kind {
+            crate::docs::Kind::Other => 2_000_000,
+            _ => 60_000_000,
+        };
+        if md.len() > limit {
             return err(format!(
                 "File is {:.1} MB; too large.",
                 md.len() as f64 / 1e6
             ));
         }
-        let bytes = match std::fs::read(&p) {
-            Ok(b) => b,
-            Err(e) => return err(e.to_string()),
+        let text: String = match kind {
+            crate::docs::Kind::Image => {
+                let q = question.unwrap_or("Describe this picture in detail.");
+                let pic = p.clone();
+                let encoded =
+                    tokio::task::spawn_blocking(move || crate::docs::image_data_url(&pic)).await;
+                return match encoded {
+                    Ok(Ok((url, w, h))) => match self.llm.vision(q, &url).await {
+                        Ok(answer) => {
+                            json!({ "ok": true, "path": ps, "size": format!("{w}x{h}"), "answer": answer })
+                        }
+                        Err(e) => err(format!("No vision model could look at it: {e}")),
+                    },
+                    Ok(Err(e)) => err(e.to_string()),
+                    Err(e) => err(e.to_string()),
+                };
+            }
+            crate::docs::Kind::Pdf => match crate::docs::pdf_text(&p, 80).await {
+                Ok(t) => t,
+                Err(e) => return err(e.to_string()),
+            },
+            crate::docs::Kind::Office => {
+                let doc = p.clone();
+                match tokio::task::spawn_blocking(move || crate::docs::office_text(&doc)).await {
+                    Ok(Ok(t)) => t,
+                    Ok(Err(e)) => return err(e.to_string()),
+                    Err(e) => return err(e.to_string()),
+                }
+            }
+            crate::docs::Kind::Other => {
+                let bytes = match std::fs::read(&p) {
+                    Ok(b) => b,
+                    Err(e) => return err(e.to_string()),
+                };
+                if bytes.iter().take(8000).any(|&c| c == 0) {
+                    return err("File looks binary.");
+                }
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
         };
-        if bytes.iter().take(8000).any(|&c| c == 0) {
-            return err("File looks binary.");
-        }
-        let text = String::from_utf8_lossy(&bytes);
         if start.is_some() || lines.is_some() {
             let from = start.unwrap_or(1);
             let count = lines.unwrap_or(400).min(2000);
