@@ -61,7 +61,29 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   report), the quick turn (max 10 steps, 40-message history + rolling
   summary, checkpoint rollback on cancel, escalation to the team), system
   prompt rules ("act, don't describe", success only on `ok: true`,
-  spoken-length replies, one optional emotion tag, proactive offers).
+  spoken-length replies with no filler, one optional emotion tag, proactive
+  offers, never an invented result, batch independent lookups, memory as plain
+  facts). In `run_loop`: tool names are folded to the catalogue (a routed-out
+  real tool is added and run; others get "did you mean"); independent
+  read-only calls in one reply run concurrently (`parallel_safe`); results over
+  the limit are cut with the whole text saved under `data_dir/results`
+  (`clip_or_spill`); the team gets a project's AGENTS.md/CLAUDE.md with the first
+  call that touches its folder (`hints.rs`) and is sent back once to run code it
+  changed before reporting (`unverified_edits`). The user's persona text is
+  `SOUL.md` next to prefs.json (`persona`, `save_persona`, capped at 1,500).
+- `guard.rs` — Hermes' per-turn tool guardrails: identical failures noted at 2
+  and refused at 3, distinct failures of one tool hinted at 3, unchanged
+  lookups noted at 2 and refused at 4, a just-succeeded side effect not run
+  again (live controls, shell and MCP may repeat), declined calls not re-asked,
+  2–4-call cycles noted at 3 laps. Notes ride in the result as `loop_guard`.
+- `args.rs` — tool-call argument parsing with lossless repairs; a truncated
+  object is refused, and the history only ever holds valid JSON.
+- `think.rs` — streaming scrubber for `<think>`-style reasoning blocks (in
+  `llm::Accumulator`, also `vision`); `runaway.rs` — stops a stream stuck in a
+  repetition loop (checked from 16 KB).
+- `undo.rs` — copies of files before `write_file`/`edit_file` change them,
+  grouped by request (`Tools::change_turn`), behind the `undo` tool; restores
+  are recorded too, so undo is undoable. Newest 60 kept, 20 MB cap.
 - `llm.rs` also routes a conversation that would only fit Groq by dropping
   turns to a ready provider that holds all of it (retention over speed).
 - `tools.rs` — tools behind the `Host` trait (confirm / HUD visibility /
@@ -140,6 +162,9 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   `cfg(windows)` / `cfg!(windows)`.
 - `fastpath.rs` — regex intents (volume/brightness/media/mute/lock/
   screenshot/open-app when unambiguous) executed locally, no model call.
+- iOS: the core compiles for iOS (ONNX Runtime with Core ML there); tools that
+  drive a desktop (`tools::DESKTOP_ONLY`) answer with a plain "needs a computer"
+  on a phone. Keep new desktop-only tools in that list.
 
 ## Shell (`src-tauri/src/lib.rs`)
 
@@ -162,6 +187,11 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 - Hotkeys: Ctrl+Alt+Space (talk), Ctrl+Alt+D (show/hide), hold
   Ctrl+Alt+Shift+Space (dictate into the focused app). Closing the window
   hides to tray; quiet from the tray.
+- Desktop-only code (tray, menus, hotkeys, single-instance, the highlight
+  window, start at login) is `#[cfg(desktop)]` in `hotkeys`, `desktop_plugins`
+  and `desktop_setup`; `run()` is also the mobile entry point. CI's `ios` job
+  builds the simulator app (it switches the shell's crate-type to staticlib
+  only there). Gate any new desktop-only Tauri API the same way.
 - A transcript that repeats Darling's own speech from the last 20 s (4+ words, 80%
   in order: `voice::is_echo`) is dropped as an echo; short answers always pass.
 - Wake loop pauses while listening or transcribing; while Darling speaks it
