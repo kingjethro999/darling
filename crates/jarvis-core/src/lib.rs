@@ -22,6 +22,7 @@ pub mod llm;
 pub mod mcp;
 pub mod memory;
 pub mod notes;
+pub mod nvidia;
 pub mod runaway;
 pub mod safety;
 pub mod schedule;
