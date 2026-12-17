@@ -386,6 +386,10 @@ pub struct Config {
     pub tts_model: String,
     pub tts_mode: TtsMode,
     pub gemini_key: Option<String>,
+    /// For NVIDIA's specialist models (translation, predictions, images, video, decisions).
+    pub nvidia_key: Option<String>,
+    /// For Venice images in Uncensored mode.
+    pub venice_key: Option<String>,
     /// Gemini native-audio model used as a fallback voice.
     pub gemini_tts_model: String,
     /// The user's AI tools for web search and page reading.
@@ -628,6 +632,8 @@ impl Config {
             tts_model: get("DARLING_TTS_MODEL").unwrap_or_else(|| "fish-audio/s3-pro:free".into()),
             tts_mode,
             gemini_key: get("GEMINI_API_KEY"),
+            nvidia_key: get("NVIDIA_API_KEY"),
+            venice_key: get("VENICE_API_KEY"),
             gemini_tts_model: get("DARLING_GEMINI_TTS_MODEL")
                 .unwrap_or_else(|| "gemini-2.5-flash-preview-tts".into()),
             web: crate::web::WebKeys::from_vars(&get),

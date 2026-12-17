@@ -14,7 +14,7 @@ use crate::{
     sys::{self, SHORT, run, run_cmd, run_opts},
 };
 use serde_json::{Value, json};
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{future::Future, path::Path, pin::Pin, sync::Arc, time::Duration};
 use tokio::time::sleep;
 
 pub type BoxFut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -89,6 +89,9 @@ pub const UNTRUSTED: &[&str] = &[
     "ui",
     "notes",
     "calendar",
+    "inspect_media",
+    "translate",
+    "predict",
 ];
 
 const FENCE_OPEN: &str = "<<<UNTRUSTED DATA";
@@ -361,6 +364,26 @@ pub fn schemas() -> Value {
             "Lasting memory. user: about the user; memory: projects, setup, lessons. No secrets. operations: several changes at once, checked against the size limit together (free room and add in one call).",
             json!({"type":"object","properties":{"action":{"type":"string","enum":["add","replace","remove"]},"target":{"type":"string","enum":["user","memory"]},"text":{"type":"string"},"old_text":{"type":"string","description":"text in entry to change"},"operations":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string"},"text":{"type":"string"},"old_text":{"type":"string"}}}}},"required":["target"]})
         ),
+        f(
+            "make_image",
+            "Create a picture from a description (logo, poster, illustration, wallpaper) and show it to the user, then ask if they like it. Describe subject, style, colours and any text exactly. Saved in Pictures/Darling.",
+            json!({"type":"object","properties":{"prompt":{"type":"string"},"aspect":{"type":"string","description":"width:height, e.g. 1:1, 16:9, 9:16"}},"required":["prompt"]})
+        ),
+        f(
+            "inspect_media",
+            "Watch a video or listen to a sound file and answer about it: what happens, who says what, find a moment. Looks at 90 s of video (with its speech) or 10 min of audio from start (seconds). expert=quantum reads quantum-calibration plots (spectroscopy, Rabi, T1/T2).",
+            json!({"type":"object","properties":{"path":{"type":"string"},"question":{"type":"string"},"start":{"type":"number"},"expert":{"type":"string","enum":["quantum"]}},"required":["path","question"]})
+        ),
+        f(
+            "translate",
+            "Translate long text or documents with a dedicated translation model (37 languages: Arabic, Chinese, Japanese, Korean, Hindi, Thai, Vietnamese, Indonesian, Turkish, Russian, Ukrainian, most European). Translate short phrases yourself.",
+            json!({"type":"object","properties":{"text":{"type":"string"},"from":{"type":"string","description":"the text's language"},"to":{"type":"string"}},"required":["text","from","to"]})
+        ),
+        f(
+            "predict",
+            "Predict the empty cells of one column in a CSV table: rows with it filled teach the model (NVIDIA Kumo), rows with it empty are predicted. task: classification (a category, yes/no) or regression (a number); left out, it's chosen from the column.",
+            json!({"type":"object","properties":{"path":{"type":"string"},"target":{"type":"string","description":"column to predict"},"task":{"type":"string","enum":["classification","regression"]}},"required":["path","target"]})
+        ),
     ])
 }
 
@@ -431,6 +454,8 @@ const DESKTOP_ONLY: &[&str] = &[
     "power",
     "focus",
     "undo",
+    "inspect_media",
+    "predict",
 ];
 
 pub fn desktop_only(name: &str) -> bool {
@@ -669,6 +694,77 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         &["upload", "cloud", "cloudinary", "share", "storage", "link"],
     ),
     (
+        &["make_image"],
+        &[
+            "image",
+            "picture",
+            "logo",
+            "draw",
+            "illustrat",
+            "poster",
+            "icon",
+            "wallpaper",
+            "artwork",
+            "sketch",
+            "photo of",
+            "design a",
+            "design me",
+            "generate a",
+            "banner",
+            "flyer",
+        ],
+    ),
+    (
+        &["inspect_media", "find_files"],
+        &[
+            "video",
+            "episode",
+            "movie",
+            "film",
+            "clip",
+            "audio",
+            "recording",
+            "podcast",
+            "song",
+            "watch",
+            "listen",
+            "transcri",
+            "subtitle",
+            "quantum",
+            "qubit",
+            "resonator",
+            "rabi",
+            "ramsey",
+        ],
+    ),
+    (
+        &["translate"],
+        &[
+            "translat",
+            "language",
+            "in french",
+            "in spanish",
+            "in german",
+            "in chinese",
+            "in japanese",
+            "in arabic",
+        ],
+    ),
+    (
+        &["predict", "list_dir"],
+        &[
+            "predict",
+            "churn",
+            "classif",
+            "regression",
+            "csv",
+            "spreadsheet",
+            "which customers",
+            "likely to",
+            "estimate the",
+        ],
+    ),
+    (
         &["agents"],
         &[
             "background",
@@ -880,6 +976,18 @@ pub fn narration(name: &str, a: &Value) -> Option<String> {
             ),
         },
         "web_search" => format!("Checking the web for {}", short("query")),
+        "make_image" => "Making the picture".into(),
+        "inspect_media" => {
+            match crate::specialists::media_kind(std::path::Path::new(s(a, "path").unwrap_or(""))) {
+                Some(crate::specialists::MediaKind::Audio) => {
+                    format!("Listening to {}", leaf("path"))
+                }
+                Some(crate::specialists::MediaKind::Image) => format!("Reading {}", leaf("path")),
+                _ => format!("Watching {}", leaf("path")),
+            }
+        }
+        "translate" => "Translating".into(),
+        "predict" => format!("Predicting {}", short("target")),
         "read_page" => "Reading the page".into(),
         "weather" => "Checking the weather".into(),
         "calendar" => "Checking your calendar".into(),
@@ -1157,6 +1265,10 @@ impl Tools {
             }
             "memory" => self.memory_tool(a),
             "undo" => self.undo_tool(a).await,
+            "make_image" => self.make_image(a).await,
+            "inspect_media" => self.inspect_media(a).await,
+            "translate" => self.translate(a).await,
+            "predict" => self.predict(a).await,
             "skills" => self.skills_tool(a).await,
             "recall" => {
                 let today = chrono::Local::now().date_naive();
@@ -2807,6 +2919,250 @@ impl Tools {
         json!({ "ok": ok, "verified": true, "path": p, "bytes": after.len(), "undo": undo })
     }
 
+    /// The user's NVIDIA key, or the error that tells the model how to get one.
+    fn nvidia_key(&self) -> Result<&str, Value> {
+        self.cfg.nvidia_key.as_deref().ok_or_else(|| {
+            err("This needs a free NVIDIA key: tell the user to add one in Settings › AI Providers (or ask you to find their keys).")
+        })
+    }
+
+    /// Reading a user file: sensitive places ask first, as `read_file` does.
+    async fn may_read(&self, p: &Path) -> bool {
+        let ps = p.to_string_lossy();
+        !safety::is_sensitive_path(&ps)
+            || self
+                .confirm(
+                    format!("Read sensitive file {ps}?"),
+                    "It may contain secrets, and its contents would be sent to the AI provider.",
+                )
+                .await
+    }
+
+    /// Makes a picture (NVIDIA FLUX, or Venice in Uncensored mode), saves it and checks it
+    /// opens as a picture.
+    async fn make_image(&self, a: &Value) -> Value {
+        let Some(prompt) = s(a, "prompt") else {
+            return err("prompt is required");
+        };
+        let aspect = s(a, "aspect");
+        let http = self.llm.http();
+        let venice = self.cfg.venice_key.as_deref();
+        let nvidia = self.cfg.nvidia_key.as_deref();
+        let (made, by) = match (self.llm.is_uncensored(), venice, nvidia) {
+            (true, Some(v), _) | (false, Some(v), None) => (
+                crate::specialists::image_venice(http, v, prompt, aspect).await,
+                "Venice",
+            ),
+            (_, _, Some(n)) => (
+                crate::specialists::image_nvidia(http, n, prompt, aspect).await,
+                "NVIDIA FLUX.3 Klein",
+            ),
+            _ => {
+                return err(
+                    "Making pictures needs a free NVIDIA key: tell the user to add one in Settings › AI Providers.",
+                );
+            }
+        };
+        let bytes = match made {
+            Ok(b) => b,
+            Err(e) => return err(format!("{e:#}")),
+        };
+        let path = match crate::specialists::save_image(&bytes, prompt) {
+            Ok(p) => p,
+            Err(e) => return err(format!("Couldn't save the picture: {e:#}")),
+        };
+        let size = std::fs::read(&path)
+            .ok()
+            .and_then(|b| image::load_from_memory(&b).ok())
+            .map(|i| (i.width(), i.height()));
+        let Some((w, h)) = size else {
+            return err(format!("The picture at {} doesn't open.", path.display()));
+        };
+        json!({ "ok": true, "verified": true, "path": path, "width": w, "height": h, "made_by": by })
+    }
+
+    /// Watches a video, listens to a sound file, or reads a picture (quantum plots with
+    /// Ising) and answers a question about it.
+    async fn inspect_media(&self, a: &Value) -> Value {
+        use crate::specialists::{self as sp, MediaKind};
+        let Some(path) = s(a, "path").map(expand_path) else {
+            return err("path is required");
+        };
+        let question = s(a, "question").unwrap_or("Describe what happens.");
+        let start = n(a, "start").unwrap_or(0.0).max(0.0);
+        if !path.is_file() {
+            return err(format!("{} isn't a file.", path.display()));
+        }
+        let Some(kind) = sp::media_kind(&path) else {
+            return err("That isn't a video, sound or picture file.");
+        };
+        if !self.may_read(&path).await {
+            return denied();
+        }
+        let http = self.llm.http();
+        match kind {
+            MediaKind::Image => {
+                let url = match crate::docs::image_data_url(&path) {
+                    Ok((u, _, _)) => u,
+                    Err(e) => return err(format!("{e:#}")),
+                };
+                let answer = if s(a, "expert") == Some("quantum") {
+                    match self.nvidia_key() {
+                        Ok(k) => sp::ask_quantum_plot(http, k, &url, question).await,
+                        Err(e) => return e,
+                    }
+                } else {
+                    self.llm.vision(question, &url).await
+                };
+                match answer {
+                    Ok(t) => json!({ "ok": true, "answer": t }),
+                    Err(e) => err(format!("{e:#}")),
+                }
+            }
+            MediaKind::Video => {
+                let key = match self.nvidia_key() {
+                    Ok(k) => k,
+                    Err(e) => return e,
+                };
+                let total = sp::duration(&path).await;
+                if total.is_some_and(|t| start >= t) {
+                    return err(format!(
+                        "The video is only {} long.",
+                        sp::clock(total.unwrap_or(0.0))
+                    ));
+                }
+                let mp4 = match sp::video_clip(&path, start).await {
+                    Ok(b) => b,
+                    Err(e) => return err(format!("{e:#}")),
+                };
+                if mp4.len() > 12 << 20 {
+                    return err(
+                        "That stretch of video is too big to send; ask about a shorter part (start).",
+                    );
+                }
+                // The picture goes to the video model; its speech is transcribed alongside.
+                let (seen, heard) = tokio::join!(
+                    sp::ask_video(http, key, &mp4, question),
+                    self.transcript(&path, start, sp::VIDEO_SECS)
+                );
+                let end = total.map_or(start + sp::VIDEO_SECS, |t| t.min(start + sp::VIDEO_SECS));
+                let mut out = json!({
+                    "ok": seen.is_ok(),
+                    "looked_at": format!("{}–{}{}", sp::clock(start), sp::clock(end), total.map(|t| format!(" of {}", sp::clock(t))).unwrap_or_default()),
+                });
+                match seen {
+                    Ok(t) => out["answer"] = json!(t),
+                    Err(e) => out["error"] = json!(format!("{e:#}")),
+                }
+                if let Some(t) = heard {
+                    out["speech"] = json!(t);
+                }
+                out
+            }
+            MediaKind::Audio => {
+                let samples = match sp::audio_samples(&path, start).await {
+                    Ok(s) => s,
+                    Err(e) => return err(format!("{e:#}")),
+                };
+                let heard = self.transcribe_samples(samples.clone()).await;
+                let answer = match self.cfg.nvidia_key.as_deref() {
+                    Some(k) => sp::ask_audio(http, k, &crate::voice::wav(&samples), question)
+                        .await
+                        .ok()
+                        .filter(|t| !t.is_empty()),
+                    None => None,
+                };
+                if heard.is_none() && answer.is_none() {
+                    return err(
+                        "Listening needs a free NVIDIA key or speech-to-text (a Groq key): tell the user to add one in Settings › AI Providers.",
+                    );
+                }
+                let secs = samples.len() as f64 / f64::from(crate::voice::RATE);
+                json!({
+                    "ok": true,
+                    "listened_to": format!("{}–{}", sp::clock(start), sp::clock(start + secs)),
+                    "answer": answer,
+                    "speech": heard,
+                })
+            }
+        }
+    }
+
+    /// What is said in a stretch of a media file, if speech-to-text is set up.
+    async fn transcript(&self, path: &Path, start: f64, secs: f64) -> Option<String> {
+        let mut samples = crate::specialists::audio_samples(path, start).await.ok()?;
+        samples.truncate((secs * f64::from(crate::voice::RATE)) as usize);
+        self.transcribe_samples(samples).await
+    }
+
+    async fn transcribe_samples(&self, samples: Vec<i16>) -> Option<String> {
+        if self.cfg.stt.is_empty() || samples.is_empty() {
+            return None;
+        }
+        let cap = crate::voice::Captured {
+            samples,
+            heard_speech: true,
+            peak: 0.0,
+        };
+        crate::voice::transcribe(self.llm.http(), &self.cfg, &cap)
+            .await
+            .ok()
+            .filter(|t| !t.trim().is_empty())
+    }
+
+    async fn translate(&self, a: &Value) -> Value {
+        let (Some(text), Some(from), Some(to)) = (s(a, "text"), s(a, "from"), s(a, "to")) else {
+            return err("text, from and to are required");
+        };
+        let key = match self.nvidia_key() {
+            Ok(k) => k,
+            Err(e) => return e,
+        };
+        match crate::specialists::translate(self.llm.http(), key, text, from, to).await {
+            Ok(t) => json!({ "ok": true, "translation": t }),
+            Err(e) => err(format!("{e:#}")),
+        }
+    }
+
+    async fn predict(&self, a: &Value) -> Value {
+        let (Some(path), Some(target)) = (s(a, "path").map(expand_path), s(a, "target")) else {
+            return err("path and target are required");
+        };
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if !["csv", "tsv", "txt"].contains(&ext.as_str()) {
+            return err(
+                "predict reads CSV tables. Save the sheet as CSV first (run_shell: libreoffice --headless --convert-to csv).",
+            );
+        }
+        if !self.may_read(&path).await {
+            return denied();
+        }
+        let key = match self.nvidia_key() {
+            Ok(k) => k,
+            Err(e) => return e,
+        };
+        let text = match std::fs::metadata(&path) {
+            Ok(m) if m.len() > 20 << 20 => return err("That table is over 20 MB."),
+            Ok(_) => match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) => return err(format!("{}: {e}", path.display())),
+            },
+            Err(e) => return err(format!("{}: {e}", path.display())),
+        };
+        let task = match s(a, "task") {
+            Some("regression") => Some(crate::specialists::Task::Regression),
+            Some("classification") => Some(crate::specialists::Task::Classification),
+            _ => None,
+        };
+        crate::specialists::predict(self.llm.http(), key, &text, target, task)
+            .await
+            .unwrap_or_else(|e| err(format!("{e:#}")))
+    }
+
     async fn run_shell(
         &self,
         command: &str,
@@ -3217,6 +3573,22 @@ mod tests {
         assert!(route("undo that", &[]).contains(&"undo".to_string()));
         assert!(route("put it back the way it was", &[]).contains(&"undo".to_string()));
         assert!(!route("what's the time", &[]).contains(&"undo".to_string()));
+    }
+
+    #[test]
+    fn specialist_requests_get_their_tools() {
+        let has = |text: &str, tool: &str| route(text, &[]).iter().any(|t| t == tool);
+        assert!(has("make me a logo for my restaurant Ember", "make_image"));
+        assert!(has("draw a cat wearing a crown", "make_image"));
+        assert!(has("what happens in the latest Black Clover episode", "inspect_media"));
+        assert!(has("listen to this recording and tell me who speaks", "inspect_media"));
+        assert!(has("look at my resonator spectroscopy plot", "inspect_media"));
+        assert!(has("translate this letter into Japanese", "translate"));
+        assert!(has("predict which customers will churn in customers.csv", "predict"));
+        let plain = route("what's the time", &[]);
+        for t in ["make_image", "inspect_media", "translate", "predict"] {
+            assert!(!plain.iter().any(|x| x == t), "{t}");
+        }
     }
 
     #[test]
