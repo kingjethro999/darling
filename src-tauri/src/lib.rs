@@ -23,8 +23,7 @@ use std::{
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, async_runtime::JoinHandle};
-// Tray, menus, global hotkeys and a second instance exist on desktops only; the iOS build
-// is the HUD and the brain.
+// Tray, menus, global hotkeys and a second instance are desktop Tauri APIs (`cfg(desktop)`).
 #[cfg(desktop)]
 use tauri::{
     WindowEvent,
