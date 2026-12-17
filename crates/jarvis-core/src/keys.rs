@@ -459,19 +459,32 @@ pub fn remove_local() -> Result<()> {
     ])
 }
 
+/// What a provider said about a key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Check {
+    /// The provider accepted it.
+    Works,
+    /// The key can't be right: wrong shape, or the provider refused it. Says why.
+    Refused(String),
+    /// The provider has no free check; the key is tested on first use.
+    NoFreeCheck,
+    /// The provider couldn't be asked just now. Says why.
+    Unreachable(String),
+}
+
 /// Checks a key with the provider where that costs nothing (listing models, key info or
-/// usage). Returns Ok(true) when verified, Ok(false) when the provider has no free check.
-pub async fn verify(http: &reqwest::Client, env: &str, value: &str) -> Result<bool> {
+/// usage).
+pub async fn check(http: &reqwest::Client, env: &str, value: &str) -> Check {
     let value = value.trim();
     let Some(s) = spec(env) else {
-        bail!("Unknown key {env}");
+        return Check::Refused(format!("Unknown key {env}"));
     };
     if !s.prefix_ok(value) {
-        bail!(
+        return Check::Refused(format!(
             "{} keys start with \"{}\". Check you copied the whole key.",
             s.name,
             s.prefixes.join("\" or \"")
-        );
+        ));
     }
     let req = match env {
         "GROQ_API_KEY" => http
@@ -504,17 +517,28 @@ pub async fn verify(http: &reqwest::Client, env: &str, value: &str) -> Result<bo
         "FIRECRAWL_API_KEY" => http
             .get("https://api.firecrawl.dev/v2/team/credit-usage")
             .bearer_auth(value),
-        _ => return Ok(false),
+        _ => return Check::NoFreeCheck,
     };
-    let res = req
-        .timeout(Duration::from_secs(12))
-        .send()
-        .await
-        .context("Couldn't reach the provider")?;
+    let res = match req.timeout(Duration::from_secs(12)).send().await {
+        Ok(r) => r,
+        Err(e) => return Check::Unreachable(format!("Couldn't reach the provider: {e}")),
+    };
     match res.status().as_u16() {
-        200..=299 => Ok(true),
-        400 | 401 | 403 => bail!("The provider rejected this key."),
-        s => bail!("The provider answered HTTP {s}; try again in a moment."),
+        200..=299 => Check::Works,
+        400 | 401 | 403 => Check::Refused("The provider rejected this key.".into()),
+        s => Check::Unreachable(format!(
+            "The provider answered HTTP {s}; try again in a moment."
+        )),
+    }
+}
+
+/// [`check`] as a result: Ok(true) when verified, Ok(false) when the provider has no free
+/// check, and an error saying why otherwise.
+pub async fn verify(http: &reqwest::Client, env: &str, value: &str) -> Result<bool> {
+    match check(http, env, value).await {
+        Check::Works => Ok(true),
+        Check::NoFreeCheck => Ok(false),
+        Check::Refused(why) | Check::Unreachable(why) => bail!(why),
     }
 }
 
