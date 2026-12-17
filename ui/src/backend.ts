@@ -111,6 +111,8 @@ function preview(): Backend {
     local_model: null as string | null,
     mic: "",
     language: "",
+    start_at_login: false,
+    persona: "",
   };
   let vol = 42;
   let bri = 63;

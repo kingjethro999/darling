@@ -64,6 +64,8 @@ interface Prefs {
   proactive: boolean;
   /** Start in the tray at login (absent in older previews). */
   start_at_login?: boolean;
+  /** The user's own words on how Darling should be (SOUL.md). */
+  persona?: string;
   follow_up: boolean;
   spoken: boolean;
   onboarded: boolean;
@@ -972,6 +974,7 @@ async function savePrefs(
       | "mic"
       | "language"
       | "start_at_login"
+      | "persona"
     >
   >,
 ) {
@@ -1089,6 +1092,8 @@ function applyPrefs(p: Prefs) {
   // settings popover mirrors
   const nameEl = $<HTMLInputElement>("#set-name");
   if (document.activeElement !== nameEl) nameEl.value = p.name;
+  const personaEl = $<HTMLTextAreaElement>("#set-persona");
+  if (document.activeElement !== personaEl) personaEl.value = p.persona ?? "";
   setSegmented($("#set-voice"), p.voice);
   $<HTMLInputElement>("#set-wake").checked = p.wake_word;
   $<HTMLInputElement>("#set-wake").disabled = !p.wake_ready;
@@ -1376,6 +1381,11 @@ document.addEventListener("pointerdown", (e) => {
 $<HTMLInputElement>("#set-name").addEventListener(
   "change",
   (e) => void savePrefs({ name: (e.target as HTMLInputElement).value.trim() }),
+);
+$<HTMLTextAreaElement>("#set-persona").addEventListener(
+  "change",
+  (e) =>
+    void savePrefs({ persona: (e.target as HTMLTextAreaElement).value.trim() }),
 );
 $("#set-voice").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>(

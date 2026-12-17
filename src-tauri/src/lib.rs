@@ -674,6 +674,8 @@ struct PrefsView {
     mic: String,
     language: String,
     start_at_login: bool,
+    /// The user's own words on how Darling should be (SOUL.md).
+    persona: String,
 }
 
 fn view(st: &AppState, p: &Prefs) -> PrefsView {
@@ -707,6 +709,7 @@ fn view(st: &AppState, p: &Prefs) -> PrefsView {
         mic: p.mic.clone(),
         language: p.language.clone(),
         start_at_login: p.start_at_login,
+        persona: jarvis_core::agent::persona(&st.cfg.prefs_path),
     }
 }
 
@@ -725,6 +728,7 @@ struct PrefsPatch {
     mic: Option<String>,
     language: Option<String>,
     start_at_login: Option<bool>,
+    persona: Option<String>,
 }
 
 // ------------------------------------------------------------------ commands
@@ -828,6 +832,10 @@ fn save_prefs(app: AppHandle, patch: PrefsPatch) -> Result<PrefsView, String> {
             }
         })
         .map_err(|e| format!("Could not save preferences: {e}"))?;
+    if let Some(text) = &patch.persona {
+        jarvis_core::agent::save_persona(&st.cfg.prefs_path, text)
+            .map_err(|e| format!("Couldn't save how I should be: {e}"))?;
+    }
     if let Some(on) = patch.start_at_login {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let result = jarvis_core::autostart::set(on, &exe);

@@ -1250,6 +1250,31 @@ kbd {
   color: var(--text-3);
   margin-left: 6px;
 }
+.field textarea {
+  min-height: 72px;
+  max-height: 180px;
+  padding: 10px 14px;
+  border-radius: 11px;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid var(--line);
+  color: var(--text);
+  caret-color: var(--accent);
+  font: 400 14px/1.45 var(--sans);
+  resize: vertical;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+  transition:
+    border-color 140ms,
+    box-shadow 180ms;
+}
+.field textarea:focus {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 4px rgba(116, 226, 255, 0.07);
+}
+.field textarea::placeholder {
+  color: var(--text-3);
+}
 .field input {
   height: 42px;
   padding: 0 14px;
