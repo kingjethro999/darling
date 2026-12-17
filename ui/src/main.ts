@@ -93,6 +93,10 @@ interface Prefs {
   mic: string;
   /** ISO 639-1 code; "" to detect. */
   language: string;
+  /** Uncensored mode is chosen (in effect only when `can_uncensor`). */
+  uncensored?: boolean;
+  /** Venice or NoTrack has a key. */
+  can_uncensor?: boolean;
   /** Side panels: collapsible (default) or on hover. */
   panels?: PanelMode;
 }
@@ -1000,6 +1004,7 @@ async function savePrefs(
       | "language"
       | "start_at_login"
       | "persona"
+      | "uncensored"
       | "panels"
     >
   >,
@@ -1151,6 +1156,12 @@ function applyPrefs(p: Prefs) {
       b.setAttribute("aria-checked", String(b.dataset.panels === panelMode)),
     );
   segmenteds.get(panelsSeg)?.sync(true);
+  const unc = $<HTMLInputElement>("#set-uncensored");
+  unc.checked = !!p.uncensored;
+  unc.disabled = !p.can_uncensor && !p.uncensored;
+  $("#set-uncensored-sub").textContent = p.can_uncensor
+    ? "Only Venice and NoTrack answer. My safety checks still apply."
+    : "Add a Venice or NoTrack key in AI Providers to use it.";
   $("#set-admin-text").textContent = p.admin
     ? "Admin access unlocked"
     : "Admin access locked";
@@ -1646,6 +1657,10 @@ $("#set-panels").addEventListener("click", (e) => {
   if (!b) return;
   void savePrefs({ panels: b.dataset.panels as PanelMode });
 });
+$<HTMLInputElement>("#set-uncensored").addEventListener(
+  "change",
+  (e) => void savePrefs({ uncensored: (e.target as HTMLInputElement).checked }),
+);
 $("#set-wake-sens").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>(
     "button[data-sens]",

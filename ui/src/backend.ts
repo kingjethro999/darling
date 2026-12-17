@@ -159,6 +159,8 @@ function preview(): Backend {
     language: "",
     start_at_login: false,
     persona: "",
+    uncensored: false,
+    can_uncensor: true,
     panels: "collapsible",
   };
   let vol = 42;
