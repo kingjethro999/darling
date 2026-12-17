@@ -115,6 +115,21 @@ impl Host for TauriHost {
         let _ = self.app.emit("open_setup", ());
     }
 
+    /// Puts a file on the HUD's media stage. Only that file is opened to the webview (the
+    /// asset protocol's scope starts empty), and Darling comes to the front to show it.
+    fn show_media(&self, media: &jarvis_core::media::Shown) -> bool {
+        if let Err(e) = self.app.asset_protocol_scope().allow_file(&media.path) {
+            tracing::warn!("can't show {}: {e}", media.path.display());
+            return false;
+        }
+        show_main(&self.app);
+        self.app.emit("media", media).is_ok()
+    }
+
+    fn close_media(&self) {
+        let _ = self.app.emit("media_close", ());
+    }
+
     fn highlight(&self, rect: [i64; 4], label: &str) {
         show_highlight(&self.app, rect, label);
     }

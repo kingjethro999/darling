@@ -1674,6 +1674,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "http-range"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2149c4b4b83390c71fab669730347d578ec6bdf759f2160c581ad8b8819733b4"
+
+[[package]]
 name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1961,7 +1967,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jarvis"
-version = "0.35.8"
+version = "0.35.9"
 dependencies = [
  "chrono",
  "dirs",
@@ -1979,7 +1985,7 @@ dependencies = [
 
 [[package]]
 name = "jarvis-core"
-version = "0.35.8"
+version = "0.35.9"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4221,6 +4227,7 @@ dependencies = [
  "gtk",
  "heck",
  "http",
+ "http-range",
  "image",
  "jni 0.21.1",
  "libc",
