@@ -106,32 +106,69 @@ impl Archive {
         }
     }
 
-    /// Past exchanges ranked by how many query words they share, newest first on ties.
-    pub fn search(&self, query: &str, limit: usize) -> Vec<Value> {
-        let q = words(query);
-        if q.is_empty() {
-            return vec![];
-        }
+    /// Past exchanges. With a query, ranked by how rare the words they share are (a match
+    /// on "zelthia" counts for more than one on "file"; words match by their start, so
+    /// "deploy" finds "deployed"), newest first on ties. Without one, the newest exchanges
+    /// (browsing). `days` limits both to a date range.
+    pub fn search(
+        &self,
+        query: &str,
+        days: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
+        limit: usize,
+    ) -> Vec<Value> {
         let text = std::fs::read_to_string(&self.path).unwrap_or_default();
-        let mut hits: Vec<(usize, usize, Value)> = text
+        let docs: Vec<(Value, Vec<String>)> = text
             .lines()
-            .enumerate()
-            .filter_map(|(i, l)| {
-                let v: Value = serde_json::from_str(l).ok()?;
-                let hay = format!(
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| {
+                let Some((from, to)) = days else { return true };
+                v["at"]
+                    .as_str()
+                    .and_then(|at| at.get(..10))
+                    .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                    .is_some_and(|d| from <= d && d <= to)
+            })
+            .map(|v| {
+                // Each exchange is split into words once.
+                let hay = words(&format!(
                     "{} {}",
                     v["user"].as_str().unwrap_or(""),
                     v["reply"].as_str().unwrap_or("")
-                )
-                .to_lowercase();
-                let score = q.iter().filter(|w| hay.contains(w.as_str())).count();
-                (score > 0).then_some((score, i, v))
+                ));
+                (v, hay)
             })
             .collect();
-        hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-        hits.into_iter()
+        let q = words(query);
+        let mut picked: Vec<(f64, usize)> = if q.is_empty() {
+            (0..docs.len()).map(|i| (0.0, i)).collect()
+        } else {
+            let n = docs.len() as f64;
+            let has = |hay: &[String], w: &str| hay.iter().any(|d| matches_word(d, w));
+            let weights: Vec<(String, f64)> = q
+                .iter()
+                .map(|w| {
+                    let df = docs.iter().filter(|(_, h)| has(h, w)).count() as f64;
+                    (w.clone(), (1.0 + n / df.max(1.0)).ln())
+                })
+                .collect();
+            docs.iter()
+                .enumerate()
+                .filter_map(|(i, (_, hay))| {
+                    let score: f64 = weights
+                        .iter()
+                        .filter(|(w, _)| has(hay, w))
+                        .map(|(_, idf)| idf)
+                        .sum();
+                    (score > 0.0).then_some((score, i))
+                })
+                .collect()
+        };
+        picked.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+        picked
+            .into_iter()
             .take(limit)
-            .map(|(_, _, v)| {
+            .map(|(_, i)| {
+                let v = &docs[i].0;
                 json!({
                     "at": v["at"],
                     "user": v["user"].as_str().unwrap_or("").chars().take(300).collect::<String>(),
@@ -140,6 +177,31 @@ impl Archive {
             })
             .collect()
     }
+}
+
+/// A word in a past exchange matches a query word when they are equal, or when one starts
+/// with the other and the shared start is at least four letters ("deploy" ~ "deployed").
+fn matches_word(doc: &str, q: &str) -> bool {
+    doc == q || (q.len() >= 4 && doc.starts_with(q)) || (doc.len() >= 4 && q.starts_with(doc))
+}
+
+/// A day the user means when looking back: today, yesterday, a weekday (the most recent
+/// one before today) or YYYY-MM-DD.
+pub fn past_day(text: &str, today: chrono::NaiveDate) -> Option<chrono::NaiveDate> {
+    use chrono::Datelike;
+    let t = text.trim().to_lowercase();
+    match t.as_str() {
+        "today" => return Some(today),
+        "yesterday" => return Some(today - chrono::Duration::days(1)),
+        _ => {}
+    }
+    if let Ok(d) = chrono::NaiveDate::parse_from_str(&t, "%Y-%m-%d") {
+        return Some(d);
+    }
+    const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    let wd = DAYS.iter().position(|d| t.starts_with(d))? as i64;
+    let back = (today.weekday().num_days_from_monday() as i64 - wd + 6) % 7 + 1;
+    Some(today - chrono::Duration::days(back))
 }
 
 // ------------------------------------------------------------------ review
@@ -433,11 +495,52 @@ mod tests {
         );
         a.append("what's the weather", "Sunny", &[]);
         a.append("zelthia investor deck", "Opened the deck", &[]);
-        let hits = a.search("zelthia funding", 5);
+        let hits = a.search("zelthia funding", None, 5);
         assert_eq!(hits.len(), 2);
         assert!(hits[0]["user"].as_str().unwrap().contains("funding"));
-        assert!(a.search("", 5).is_empty());
+        // Words match by their start: "grants" finds "grant".
+        assert_eq!(a.search("grants", None, 5).len(), 1);
+        // No query: the newest exchanges, newest first.
+        let recent = a.search("", None, 2);
+        assert_eq!(recent.len(), 2);
+        assert!(recent[0]["user"].as_str().unwrap().contains("investor"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rare_words_outrank_common_ones_and_dates_filter() {
+        let dir = std::env::temp_dir().join(format!("darling-arch2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines = [
+            r#"{"at":"2026-12-14 09:00","user":"open the report file","reply":"Opened it"}"#,
+            r#"{"at":"2026-12-15 10:00","user":"read that file again","reply":"Done"}"#,
+            r#"{"at":"2026-12-15 11:00","user":"email the kestrel file to Ada","reply":"Sent"}"#,
+            r#"{"at":"2026-12-16 12:00","user":"what about the file","reply":"Here"}"#,
+        ];
+        std::fs::write(dir.join("sessions.jsonl"), lines.join("\n")).unwrap();
+        let a = Archive::new(&dir);
+        let hits = a.search("kestrel file", None, 5);
+        assert!(hits[0]["user"].as_str().unwrap().contains("kestrel"));
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let on = a.search("", Some((day, day)), 5);
+        assert_eq!(on.len(), 2);
+        assert!(
+            on.iter()
+                .all(|h| h["at"].as_str().unwrap().starts_with("2026-12-15"))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn looking_back_names_past_days() {
+        // 2026-12-17 is a Thursday.
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        let d = |y, m, dd| chrono::NaiveDate::from_ymd_opt(y, m, dd);
+        assert_eq!(past_day("yesterday", today), d(2026, 12, 16));
+        assert_eq!(past_day("Monday", today), d(2026, 12, 14));
+        assert_eq!(past_day("thursday", today), d(2026, 12, 10)); // a week ago, not today
+        assert_eq!(past_day("2026-11-30", today), d(2026, 11, 30));
+        assert_eq!(past_day("someday", today), None);
     }
 
     #[test]

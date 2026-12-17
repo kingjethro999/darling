@@ -335,8 +335,8 @@ pub fn schemas() -> Value {
         ),
         f(
             "recall",
-            "Search past sessions for what was said or decided.",
-            json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})
+            "Past conversations: what was said or decided. No query lists the latest. day: today, yesterday, a weekday or YYYY-MM-DD; days: how many from there.",
+            json!({"type":"object","properties":{"query":{"type":"string"},"day":{"type":"string"},"days":{"type":"integer"}}})
         ),
         f(
             "memory",
@@ -1080,8 +1080,24 @@ impl Tools {
             "memory" => self.memory_tool(a),
             "skills" => self.skills_tool(a).await,
             "recall" => {
-                let hits = crate::learn::Archive::new(self.memory.dir())
-                    .search(s(a, "query").unwrap_or(""), 6);
+                let today = chrono::Local::now().date_naive();
+                let days = match s(a, "day") {
+                    Some(d) => match crate::learn::past_day(d, today) {
+                        Some(from) => {
+                            let span = n(a, "days").unwrap_or(1.0).clamp(1.0, 366.0) as i64;
+                            Some((from, from + chrono::Duration::days(span - 1)))
+                        }
+                        None => {
+                            return err("day must be today, yesterday, a weekday or YYYY-MM-DD");
+                        }
+                    },
+                    None => None,
+                };
+                let hits = crate::learn::Archive::new(self.memory.dir()).search(
+                    s(a, "query").unwrap_or(""),
+                    days,
+                    6,
+                );
                 json!({ "ok": true, "count": hits.len(), "exchanges": hits })
             }
             "mcp" => self.mcp_tool(a).await,
