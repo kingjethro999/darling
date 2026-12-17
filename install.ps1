@@ -5,15 +5,18 @@
 # Downloads the latest Windows setup from GitHub Releases, makes sure FFmpeg is present
 # (Darling plays its voice and records the microphone through it), and installs Darling
 # for the current user. Administrator actions inside Darling use the normal Windows
-# permission prompt (UAC) when you approve them; no password is ever stored.
+# permission prompt (UAC) when you approve them; no password is ever stored. Then it offers
+# to find AI keys you already have on this computer.
 #   -Version v0.19.0   install a specific release instead of the latest
 #   -DryRun            show what would happen, change nothing
 #   -SkipVerify        install a release that has no SHA256SUMS (older than v0.24)
+#   -NoKeySearch       don't offer to look for AI keys already on this computer
 
 param(
     [string]$Version = "latest",
     [switch]$DryRun,
-    [switch]$SkipVerify
+    [switch]$SkipVerify,
+    [switch]$NoKeySearch
 )
 
 $ErrorActionPreference = "Stop"
@@ -53,6 +56,7 @@ if ($DryRun) {
     Write-Host "Would download: $($asset.browser_download_url)"
     if (-not $hasFfmpeg) { Write-Host "Would run:      winget install --id Gyan.FFmpeg -e" }
     Write-Host "Would run:      $($asset.name) /S"
+    if (-not $NoKeySearch) { Write-Host "Would offer:    jarvis.exe --import-keys (find AI keys already on this computer)" }
     exit 0
 }
 
@@ -102,12 +106,64 @@ Remove-Item $setup -Force -ErrorAction SilentlyContinue
 if ($p.ExitCode -ne 0) { Die "The installer exited with code $($p.ExitCode)." }
 Ok "Darling $($release.tag_name) installed"
 
+# ---------------------------------------------------------------- your AI keys
+# Darling can reuse AI keys already on this computer. The look runs locally: the keys never
+# reach an AI model, only their last four characters and lengths are shown, and nothing is
+# saved until you agree. Darling is a windowed app with no console, so it writes what it
+# found to a report file, which is shown here and deleted.
+
+# Where the per-user installer put Darling: %LOCALAPPDATA%\Darling, or what its uninstall
+# entry says.
+function Find-Darling {
+    $places = @()
+    $entry = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -eq "Darling" } | Select-Object -First 1
+    if ($entry -and $entry.InstallLocation) { $places += Join-Path $entry.InstallLocation.Trim('"') "jarvis.exe" }
+    if ($entry -and $entry.DisplayIcon) { $places += ($entry.DisplayIcon -replace ',\d+$', '').Trim('"') }
+    $places += Join-Path $env:LOCALAPPDATA "Darling\jarvis.exe"
+    $places | Where-Object { $_ -like "*.exe" -and (Test-Path $_) } | Select-Object -First 1
+}
+
+# Runs `jarvis.exe --import-keys` with extra arguments, shows its report, returns its exit code.
+function Invoke-KeySearch($Exe, [string[]]$Extra) {
+    $report = Join-Path $env:TEMP "darling-keys-$PID.txt"
+    $argv = @("--import-keys") + $Extra + @("--report", "`"$report`"")
+    $p = Start-Process -FilePath $Exe -ArgumentList $argv -Wait -PassThru -WindowStyle Hidden
+    if (Test-Path $report) {
+        Get-Content $report | ForEach-Object { Write-Host "  $_" }
+        Remove-Item $report -Force -ErrorAction SilentlyContinue
+    }
+    $p.ExitCode
+}
+
+$interactive = [Environment]::UserInteractive -and -not ([Environment]::GetCommandLineArgs() -match '^-NonI')
+if (-not $NoKeySearch -and $interactive) {
+    $exe = Find-Darling
+    if ($exe) {
+        Write-Host ""
+        Write-Host "Look for AI keys you already have on this computer?" -ForegroundColor White
+        Write-Host "Darling reads PowerShell profiles, .env files and other AI apps' settings, never" -ForegroundColor DarkGray
+        Write-Host "browsers, password managers or SSH keys. Keys stay on this computer and never reach" -ForegroundColor DarkGray
+        Write-Host "an AI model; you see only their last four characters." -ForegroundColor DarkGray
+        if ((Read-Host "Look now? [Y/n]") -match '^[nN]') {
+            Ok "skipped (Darling can look later, from Settings > AI Providers)"
+        } elseif ((Invoke-KeySearch $exe @()) -eq 3) {
+            # 3: keys were found and nothing is imported until you say so.
+            if ((Read-Host "Import the keys marked +? [Y/n]") -match '^[nN]') {
+                Ok "nothing imported"
+            } elseif ((Invoke-KeySearch $exe @("--yes")) -ne 0) {
+                Write-Host "! The keys weren't saved. Add them in Darling instead." -ForegroundColor Yellow
+            }
+        }
+    }
+}
+
 Write-Host @"
 
 Next
   1. Open Darling from the Start menu.
-  2. On first launch it walks you through free AI keys (Groq, Gemini, OpenRouter…)
-     with a link to each provider's free sign-up. Keys stay on this computer.
+  2. On first launch it offers to find your keys, and links to free ones (Groq, NVIDIA,
+     OpenRouter, Gemini) if you need them. Keys stay on this computer.
   3. Say "Hey Darling", or press Ctrl+Alt+Space, and ask for anything.
 
 Uninstall any time from Settings → Apps → Darling.

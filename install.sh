@@ -5,22 +5,26 @@
 #
 # Downloads the latest .deb from GitHub Releases and installs it with apt, which also pulls
 # in what Darling uses to control the desktop (wmctrl, xdotool, ffmpeg, PipeWire tools,
-# and PyGObject with AT-SPI for working inside apps).
+# and PyGObject with AT-SPI for working inside apps), then offers to find AI keys you
+# already have on this computer.
 # Options:  --version v0.19.0   install a specific release instead of the latest
 #           --dry-run           show what would happen, change nothing
 #           --skip-verify       install a release that has no SHA256SUMS (older than v0.24)
+#           --no-key-search     don't offer to look for AI keys already on this computer
 set -euo pipefail
 
 REPO="kingjethro999/darling"
 VERSION="latest"
 DRY_RUN=0
 VERIFY=1
+SEEK=1
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:?--version needs a tag, e.g. v0.19.0}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --skip-verify) VERIFY=0; shift ;;
+    --no-key-search) SEEK=0; shift ;;
     -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
@@ -71,6 +75,7 @@ ok "found Darling $tag"
 if [ "$DRY_RUN" = 1 ]; then
   echo "Would download: $url"
   echo "Would run:      sudo apt-get install -y ./$(basename "$url")"
+  [ "$SEEK" = 1 ] && echo "Would offer:    jarvis --import-keys (find AI keys already on this computer)"
   exit 0
 fi
 
@@ -99,12 +104,31 @@ step "Installing (apt will ask for your password)"
 sudo apt-get install -y "$deb" || die "apt could not install the package."
 ok "Darling $tag installed"
 
+# ---------------------------------------------------------------- your AI keys
+# Darling can reuse AI keys already on this computer. The look runs locally: the keys never
+# reach an AI model, only their last four characters and lengths are shown, and nothing is
+# saved until you agree. Under `curl | bash` the script itself is on stdin, so questions
+# are read from the terminal.
+if [ "$SEEK" = 1 ] && (: </dev/tty) 2>/dev/null && command -v jarvis >/dev/null 2>&1; then
+  printf '\n%sLook for AI keys you already have on this computer?%s\n' "$bold" "$reset"
+  printf '%sDarling reads shell profiles, .env files and other AI apps'"'"' settings, never\n' "$dim"
+  printf 'browsers, password managers or SSH keys. Keys stay on this computer and never reach\n'
+  printf 'an AI model; you see only their last four characters.%s\n' "$reset"
+  printf 'Look now? [Y/n] '
+  read -r answer </dev/tty || answer=n
+  case "$answer" in
+    [nN]*) ok "skipped (Darling can look later, from Settings › AI Providers)" ;;
+    *) jarvis --import-keys </dev/tty \
+         || printf '%s! The key search didn'"'"'t finish. Add your keys in Darling instead.%s\n' "$dim" "$reset" ;;
+  esac
+fi
+
 cat <<EOF
 
 ${bold}Next${reset}
   1. Open ${bold}Darling${reset} from your app menu (or run: jarvis).
-  2. On first launch it walks you through free AI keys (Groq, Gemini, OpenRouter…)
-     with a link to each provider's free sign-up. Keys stay on this computer.
+  2. On first launch it offers to find your keys, and links to free ones (Groq, NVIDIA,
+     OpenRouter, Gemini) if you need them. Keys stay on this computer.
   3. Say ${bold}"Hey Darling"${reset}, or press Ctrl+Alt+Space, and ask for anything.
 
 ${dim}Uninstall any time:  sudo apt-get remove darling${reset}
