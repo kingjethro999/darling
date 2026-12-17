@@ -573,6 +573,9 @@ pub async fn run_loop(
     // The quick brain's routed tool set grows when it asks for more_tools.
     let mut schemas = cfg.schemas.clone();
     let mut guard = crate::guard::ToolGuard::default();
+    // The team reads a project's own notes (AGENTS.md, CLAUDE.md) when it first works there.
+    let mut hints =
+        (cfg.role != Role::Quick && !cfg.learning).then(crate::hints::ProjectHints::default);
     for step in 0..=cfg.max_steps {
         if step == cfg.max_steps {
             if !report_at_end || wrap_up {
@@ -766,8 +769,12 @@ pub async fn run_loop(
                 ok,
                 summary,
             });
-            let content =
+            let mut content =
                 tools::fence(&call.name, clip_bytes(result.to_string(), cfg.result_limit));
+            if !refused && let Some(notes) = hints.as_mut().and_then(|h| h.for_call(&args)) {
+                content.push_str("\n\n");
+                content.push_str(&tools::fence_data("project notes", notes));
+            }
             history.push(json!({ "role": "tool", "tool_call_id": call.id, "content": content }));
             recent.push(call_signature(&call.name, &args));
             // The user grabbed the mouse: stop now, like Skydive's hardware priority. Any

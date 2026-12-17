@@ -15,6 +15,7 @@ pub mod fastpath;
 pub mod focus;
 pub mod guard;
 pub mod guide;
+pub mod hints;
 pub mod keys;
 pub mod learn;
 pub mod llm;
