@@ -122,12 +122,14 @@ fn retry_after(msg: &str) -> Option<u64> {
 }
 
 /// Accumulates OpenAI-style streaming deltas into a complete reply. Reasoning blocks
-/// (`<think>…</think>`) never reach `content` or the screen.
+/// (`<think>…</think>`) never reach `content` or the screen, and a reply that falls into a
+/// repetition loop is stopped.
 #[derive(Default)]
 pub struct Accumulator {
     pub content: String,
     pub calls: Vec<ToolCall>,
     think: crate::think::ThinkScrubber,
+    runaway: crate::runaway::RunawayWatch,
 }
 
 impl Accumulator {
@@ -178,6 +180,10 @@ impl Accumulator {
         }
         match delta.get("content").and_then(Value::as_str) {
             Some(t) if !t.is_empty() => {
+                // Raw text, reasoning included: a model can loop inside its thinking too.
+                if self.runaway.feed(t) {
+                    bail!("the reply fell into a repetition loop and was stopped");
+                }
                 let visible = self.think.feed(t);
                 Ok(self.show(visible))
             }
@@ -758,6 +764,14 @@ mod tests {
         }
         assert_eq!(shown, "Volume is 40%.");
         assert_eq!(a.finish().0, "Volume is 40%.");
+    }
+
+    #[test]
+    fn a_looping_reply_is_stopped() {
+        let mut a = Accumulator::default();
+        let chunk = json!({"choices":[{"delta":{"content":"Opening Firefox for you right now, one moment please.\n"}}]});
+        let stopped = (0..1_000).any(|_| a.apply(&chunk).is_err());
+        assert!(stopped);
     }
 
     #[test]
