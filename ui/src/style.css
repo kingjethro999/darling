@@ -88,9 +88,17 @@ svg {
 /* ------------------------------------------------------------- layout */
 
 .app {
+  /* Each side panel's width, and its share of the row: 1 open, 0 folded away (springs
+     in panels.ts move --lw and --rw, and the stage grows into the room). */
+  --left-base: 286px;
+  --right-base: 316px;
+  --lw: 1;
+  --rw: 1;
   height: 100vh;
   display: grid;
-  grid-template-columns: 286px minmax(0, 1fr) 316px;
+  grid-template-columns:
+    calc(var(--left-base) * var(--lw)) minmax(0, 1fr)
+    calc(var(--right-base) * var(--rw));
   grid-template-rows: 52px minmax(0, 1fr) 84px;
   grid-template-areas:
     "top top top"
@@ -1189,7 +1197,8 @@ kbd {
 
 @media (max-width: 1180px) {
   .app {
-    grid-template-columns: 250px minmax(0, 1fr) 270px;
+    --left-base: 250px;
+    --right-base: 270px;
     gap: 0 12px;
     padding: 0 12px;
   }
@@ -1945,5 +1954,119 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   .found-label input[type="checkbox"] {
     transition: none;
+  }
+}
+
+/* ------------------------------------------------------------- folding side panels */
+
+/* A panel keeps its width while its column shrinks, and slides out past the window's
+   edge as --shown goes from 1 to 0 (panels.ts). `translate` leaves the load-in
+   animation's transform alone. */
+.panel.left {
+  width: var(--left-base);
+  justify-self: start;
+  translate: calc((var(--shown, 1) - 1) * (var(--left-base) + 24px)) 0;
+}
+.panel.right {
+  width: var(--right-base);
+  justify-self: end;
+  translate: calc((1 - var(--shown, 1)) * (var(--right-base) + 24px)) 0;
+}
+.panel.settled {
+  animation: none;
+  opacity: var(--shown, 1);
+}
+/* Slid in over the stage (hover mode, or while media is up): a solid surface on top. */
+.panel.peeking {
+  z-index: 4;
+  background: var(--raised);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+.panel.right .panel-title {
+  justify-content: flex-start;
+}
+.panel.right #btn-clear {
+  margin-left: auto;
+}
+.panel-fold {
+  width: 26px;
+  height: 26px;
+  margin: -6px -6px -6px 0;
+  border-radius: 8px;
+}
+.panel.right .panel-fold {
+  margin: -6px 0 -6px -6px;
+}
+.panel-fold svg,
+.edge-tab svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* A folded panel's way back: a slim tab on the window's edge. */
+.edge-tab {
+  position: fixed;
+  top: 50%;
+  z-index: 5;
+  width: 18px;
+  height: 76px;
+  margin-top: -38px;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  backdrop-filter: blur(18px);
+  transition:
+    color 120ms,
+    background 120ms;
+}
+.edge-tab.left {
+  left: 0;
+  border-left: 0;
+  border-radius: 0 9px 9px 0;
+}
+.edge-tab.right {
+  right: 0;
+  border-right: 0;
+  border-radius: 9px 0 0 9px;
+}
+.edge-tab:hover {
+  color: var(--text);
+  background: var(--accent-soft);
+}
+/* Hover mode: the tab stays out of sight unless a keyboard reaches it. */
+.edge-tab.quiet:not(:focus-visible) {
+  opacity: 0 !important;
+}
+/* Hover mode: the strip along the edge that slides a panel in. */
+.edge-zone {
+  position: fixed;
+  top: 52px;
+  bottom: 84px;
+  width: 14px;
+  z-index: 3;
+}
+.edge-zone.left {
+  left: 0;
+}
+.edge-zone.right {
+  right: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel.left,
+  .panel.right {
+    translate: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .edge-tab {
+    background: var(--surface-solid);
+    backdrop-filter: none;
   }
 }

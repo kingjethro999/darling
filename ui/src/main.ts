@@ -3,6 +3,7 @@ import { Spring } from "./spring";
 import { cancelSpring, place, prefersReducedMotion, springTo } from "./springs";
 import { backend } from "./backend";
 import { connectedCount, keysOpen, openKeys } from "./keys";
+import { dismissPeek, setPanelMode, type PanelMode } from "./panels";
 import {
   foundList,
   importKeys,
@@ -91,6 +92,8 @@ interface Prefs {
   mic: string;
   /** ISO 639-1 code; "" to detect. */
   language: string;
+  /** Side panels: collapsible (default) or on hover. */
+  panels?: PanelMode;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => {
@@ -956,6 +959,8 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (ui.listening) void backend.invoke("voice_stop");
     else void backend.invoke("cancel");
+  } else if (e.key === "Escape" && !ui.confirming && dismissPeek()) {
+    e.preventDefault();
   } else if (
     e.key === "/" &&
     document.activeElement !== input &&
@@ -991,6 +996,7 @@ async function savePrefs(
       | "language"
       | "start_at_login"
       | "persona"
+      | "panels"
     >
   >,
 ) {
@@ -1075,6 +1081,7 @@ const segmenteds = new Map<HTMLElement, Segmented>([
   [$("#ob-voice"), new Segmented($("#ob-voice"))],
   [$("#set-voice"), new Segmented($("#set-voice"))],
   [$("#set-wake-sens"), new Segmented($("#set-wake-sens"))],
+  [$("#set-panels"), new Segmented($("#set-panels"))],
 ]);
 window.addEventListener("resize", () =>
   segmenteds.forEach((s) => s.sync(false)),
@@ -1131,6 +1138,15 @@ function applyPrefs(p: Prefs) {
       ),
     );
   segmenteds.get(sens)?.sync(true);
+  const panelMode = p.panels ?? "collapsible";
+  setPanelMode(panelMode);
+  const panelsSeg = $("#set-panels");
+  panelsSeg
+    .querySelectorAll<HTMLButtonElement>("button")
+    .forEach((b) =>
+      b.setAttribute("aria-checked", String(b.dataset.panels === panelMode)),
+    );
+  segmenteds.get(panelsSeg)?.sync(true);
   $("#set-admin-text").textContent = p.admin
     ? "Admin access unlocked"
     : "Admin access locked";
@@ -1495,6 +1511,7 @@ function toggleSettings(open = settings.hidden) {
     settings.hidden = false;
     segmenteds.get($("#set-voice"))?.sync(false);
     segmenteds.get($("#set-wake-sens"))?.sync(false);
+    segmenteds.get($("#set-panels"))?.sync(false);
     void syncKeysSummary();
     void syncMics();
     // Materializes from the gear that summoned it — and exits back the same way.
@@ -1618,6 +1635,13 @@ $<HTMLSelectElement>("#set-lang").addEventListener(
   "change",
   (e) => void savePrefs({ language: (e.target as HTMLSelectElement).value }),
 );
+$("#set-panels").addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>(
+    "button[data-panels]",
+  );
+  if (!b) return;
+  void savePrefs({ panels: b.dataset.panels as PanelMode });
+});
 $("#set-wake-sens").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>(
     "button[data-sens]",

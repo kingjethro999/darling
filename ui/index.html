@@ -78,8 +78,20 @@
         </div>
       </header>
 
-      <aside class="panel left" aria-label="System telemetry">
-        <h2 class="panel-title">Telemetry</h2>
+      <aside class="panel left" id="panel-left" aria-label="System telemetry">
+        <h2 class="panel-title">
+          Telemetry
+          <button
+            type="button"
+            class="icon-btn panel-fold"
+            aria-controls="panel-left"
+            aria-expanded="true"
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M10 3.5 5.5 8l4.5 4.5" />
+            </svg>
+          </button>
+        </h2>
         <div class="rings">
           <figure class="ring" data-key="cpu">
             <svg viewBox="0 0 80 80">
@@ -161,9 +173,20 @@
         </section>
       </main>
 
-      <aside class="panel right" aria-label="Activity">
+      <aside class="panel right" id="panel-right" aria-label="Activity">
         <h2 class="panel-title">
-          Activity <button class="text-btn" id="btn-clear">New session</button>
+          <button
+            type="button"
+            class="icon-btn panel-fold"
+            aria-controls="panel-right"
+            aria-expanded="true"
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="m6 3.5 4.5 4.5L6 12.5" />
+            </svg>
+          </button>
+          <span class="panel-title-text">Activity</span>
+          <button class="text-btn" id="btn-clear">New session</button>
         </h2>
         <ol class="feed" id="feed"></ol>
         <div class="timers" id="timers" hidden>
@@ -171,6 +194,31 @@
           <ul id="timer-list"></ul>
         </div>
       </aside>
+
+      <!-- A folded panel comes back from its edge tab; in hover mode the edge strip
+           slides it in -->
+      <button type="button" class="edge-tab left" id="edge-left" hidden>
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="m6 3.5 4.5 4.5L6 12.5" />
+        </svg>
+      </button>
+      <button type="button" class="edge-tab right" id="edge-right" hidden>
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M10 3.5 5.5 8l4.5 4.5" />
+        </svg>
+      </button>
+      <div
+        class="edge-zone left"
+        id="zone-left"
+        aria-hidden="true"
+        hidden
+      ></div>
+      <div
+        class="edge-zone right"
+        id="zone-right"
+        aria-hidden="true"
+        hidden
+      ></div>
 
       <footer class="command">
         <div class="composer">
@@ -531,6 +579,23 @@
         ><span>Start when I log in</span
         ><input type="checkbox" id="set-login" /><i></i
       ></label>
+      <div class="field">
+        <span class="label">Side panels</span>
+        <div class="segmented" id="set-panels" role="radiogroup">
+          <i class="seg-thumb" aria-hidden="true"></i>
+          <button type="button" role="radio" data-panels="collapsible">
+            Collapsible
+          </button>
+          <button type="button" role="radio" data-panels="hover">
+            On hover
+          </button>
+        </div>
+        <span class="hint-text"
+          >On hover keeps telemetry and activity out of sight until you point at
+          the window's edge. Pictures and videos always get the full
+          stage.</span
+        >
+      </div>
       <div class="set-row set-keys">
         <span
           ><span class="set-row-title">AI Providers</span

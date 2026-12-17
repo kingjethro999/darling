@@ -153,6 +153,7 @@ function preview(): Backend {
     language: "",
     start_at_login: false,
     persona: "",
+    panels: "collapsible",
   };
   let vol = 42;
   let bri = 63;
