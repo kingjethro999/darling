@@ -33,5 +33,10 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", features = ["signal", "fs"] }
 
+# ONNX Runtime publishes its iOS builds with Core ML only; without this feature the iOS
+# build finds no binaries to link.
+[target.'cfg(target_os = "ios")'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["coreml"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.14"
