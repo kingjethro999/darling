@@ -1,27 +1,31 @@
 # Darling — agent context & working agreement
 
-Darling is a native desktop assistant (Tauri 2; Linux first, Windows
-supported): say "Hey Darling" (detected on-device), and it controls the
+Darling is a native desktop assistant (Tauri 2; Linux first, Windows and
+macOS supported): say "Hey Darling" (detected on-device), and it controls the
 machine through verified tools, with spoken replies and an authorization
 sheet for anything risky. Big jobs go to a deep team of models, and a
 Hermes-style learning loop grows its memory and skills over time.
 
 ## Commands
 
-| Task                      | Command                                                  |
-| ------------------------- | -------------------------------------------------------- |
-| Dev (HUD hot-reload)      | `npm run dev`                                            |
-| HUD only in browser       | `npm run ui:dev` (port 1420, mock backend)               |
-| Release build (.deb)      | `npm run build`                                          |
-| Tests + type-check        | `npm test`                                               |
-| Rust only                 | `cargo test --workspace`                                 |
-| Format check              | `cargo fmt --check`                                      |
-| Format TS, JSON, Markdown | `npm run format` (CI fails on unformatted files)         |
-| Brain/tools smoke (no UI) | `cargo run -p jarvis-core --example smoke -- "question"` |
-| Learner probe             | `cargo run -p jarvis-core --example learn_probe`         |
-| Version-sync check        | `python3 scripts/version_bump.py --check`                |
-| Bump-logic tests          | `python3 scripts/test_version_bump.py`                   |
-| Activate hooks (once)     | `./scripts/setup-hooks.sh`                               |
+| Task                      | Command                                                                                         |
+| ------------------------- | ----------------------------------------------------------------------------------------------- |
+| Dev (HUD hot-reload)      | `npm run dev`                                                                                   |
+| HUD only in browser       | `npm run ui:dev` (port 1420, mock backend)                                                      |
+| Release build (.deb)      | `npm run build`                                                                                 |
+| Tests + type-check        | `npm test`                                                                                      |
+| Rust only                 | `cargo test --workspace`                                                                        |
+| Format check              | `cargo fmt --check`                                                                             |
+| Format TS, JSON, Markdown | `npm run format` (CI fails on unformatted files)                                                |
+| Brain/tools smoke (no UI) | `cargo run -p jarvis-core --example smoke -- "question"`                                        |
+| Learner probe             | `cargo run -p jarvis-core --example learn_probe`                                                |
+| Dispatch probe            | `cargo run -p jarvis-core --example dispatch_probe`                                             |
+| Live NVIDIA specialists   | `set -a; . ./.env; set +a; cargo test -p jarvis-core specialists_live -- --ignored --nocapture` |
+| Live AI tools (web)       | `set -a; . ./.env; set +a; cargo test -p jarvis-core ai_tools_live -- --ignored --nocapture`    |
+| Look for keys (no import) | `cargo run -p jarvis -- --import-keys < /dev/null`                                              |
+| Version-sync check        | `python3 scripts/version_bump.py --check`                                                       |
+| Bump-logic tests          | `python3 scripts/test_version_bump.py`                                                          |
+| Activate hooks (once)     | `./scripts/setup-hooks.sh`                                                                      |
 
 ## Layout
 
@@ -44,16 +48,54 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 
 ## Core (`crates/jarvis-core/src/`)
 
-- `config.rs` — providers from env (process > `~/.config/darling/.env` >
-  project `.env`): Groq, Gemini, OpenAI, Claude (its OpenAI-compatible
-  endpoint), NVIDIA, OpenRouter, and a local model (`LOCAL_LLM_*`, provider
-  name `local-model` — "local" means fast-path replies); `Prefs`
-  (name/voice/toggles/mic/language, atomic JSON save, never secrets),
-  `Voice` (Fish Audio ids), per-provider token budgets.
-- `llm.rs` — OpenAI-compatible streaming, provider fallback
-  (Groq -> Groq-fast -> Gemini -> OpenAI -> Claude -> NVIDIA -> OpenRouter ->
-  local, only before any text was shown; offline, only local models run), per-provider cooldowns, context-budget fitting that preserves
-  tool-call pairing, Gemini thought-signature adaptation, `vision()`.
+- `config.rs` — providers from env (process > the user key file, the
+  platform config dir's `darling/.env` (`~/.config/darling/.env`; on macOS
+  `~/Library/Application Support/darling/.env`) > project `.env`;
+  `file_vars` reads the files alone). Quick order (`providers`): Groq,
+  Groq-fast, NVIDIA (Lightning; vision Super-VL), NVIDIA-fast (Bolt),
+  OpenRouter, Gemini, OpenAI, Claude (its OpenAI-compatible endpoint), the
+  uncensored ones, and a local model (`LOCAL_LLM_*`, provider name
+  `local-model`; first with `DARLING_PREFER_LOCAL`). `Provider.deep` and
+  `extra` (merged into the body). `Team::build`: NVIDIA's role chain
+  (`nvidia::team`) first, then the OpenRouter team model, then the rest.
+  `Uncensored` (Venice quick/deep, NoTrack): the only brains while
+  `Prefs.uncensored` is on. `Prefs` (name/voice/toggles/mic/language/
+  uncensored/`panels`, atomic JSON save, never secrets), `Voice` (Fish
+  Audio ids), per-provider token budgets, `web: WebKeys`, `nvidia_key`,
+  `venice_key`.
+- `keys.rs` — the key catalogue (`Kind` provider/tool, `Tier`
+  uncensored/recommended/optional, prefixes, aliases, length range),
+  `check` (typed: Works / Refused / NoFreeCheck / Unreachable) behind
+  `verify`, atomic `save_many`, `mask`.
+- `keyseek.rs` — finding keys already on the computer: shell profiles,
+  `.env` files, other agents' configs (never browsers, keyrings, SSH,
+  credential files); a key counts only with a plausible shape (prefix,
+  length, charset, no placeholders); values are `Zeroizing` and never
+  serialized (the HUD gets name, place, masked tail, length). `check` asks
+  providers (four at a time), `best` picks the newest working key per name,
+  `import` saves one per name, `import_cli` is `jarvis --import-keys`
+  (exit 3 = keys await `--yes`). Found keys must never reach a model.
+- `nvidia.rs` — the NVIDIA chat models (context, media, reasoning switch),
+  `tune(model, deep)` (thinking off for quick replies) and the role chains.
+- `specialists.rs` — NVIDIA models that aren't chat brains: Riva translation
+  (`LANGUAGES`: only the 37 checked live; others answer in the wrong language
+  without an error), the decision model (`safe_to_run_unasked`, the autopilot
+  second look), Kumo predictions from CSV, FLUX images (`flux_aspect` maps to
+  the shapes it accepts) or Venice images, video (Super-VL), sound (Omni) and
+  quantum-calibration plots (Ising). 429s are retried once.
+- `dispatch.rs` — parallel sub-agents (max 4) for independent parts; code on
+  the coder chain, the rest on the worker chain; a part sees only its brief,
+  never gets `WITHHELD` tools (no agents within agents, no screen/keyboard,
+  no memory writes); reports are joined. At most two dispatches a turn.
+- `media.rs` — `find_media` (media folders, Desktop, Documents, home,
+  plugged-in drives; episode numbers parsed, newest first) and `Shown`, the
+  file on the HUD's media stage.
+- `llm.rs` — OpenAI-compatible streaming, provider fallback in `providers`
+  order (only before any text was shown; offline, only local models run),
+  cooldowns per provider _and model_ (`cool_key`), `nvidia::tune` and
+  `Provider.extra` merged into every request, context-budget fitting that
+  preserves tool-call pairing, Gemini thought-signature adaptation,
+  `vision()`. Uncensored mode swaps every chain for `Uncensored`.
 - `agent.rs` — the system prompt is byte-stable (no clock): time, front
   window, open reminders and running agents ride in a `<live-state>` block
   on the newest user message. `run_loop` is shared by every brain (loop guard: repeated
@@ -87,7 +129,8 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 - `llm.rs` also routes a conversation that would only fit Groq by dropping
   turns to a ready provider that holds all of it (retention over speed).
 - `tools.rs` — tools behind the `Host` trait (confirm / HUD visibility /
-  voice / notice / scheduled / agent_done / highlight) in three tiers:
+  voice / notice / scheduled / agent_done / highlight / show_media /
+  close_media) in three tiers:
   `quick_schemas` (desktop + web + ui + remind + memory + recall + skills
   view + delegate + agents + `more_tools`), `team_schemas` (+ edit/search/
   find files, skills, MCP) and `learning_schemas` (memory + skill writes).
@@ -97,11 +140,20 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   keep descriptions terse). Results from web, files, screen, apps, shell
   and MCP are wrapped in an UNTRUSTED DATA fence (`fence`). Every tool
   verifies by reading state back. `narration()` gives the spoken progress
-  phrase for slow tools.
-- `web.rs` — keyless search (DuckDuckGo instant answer + lite links, Bing
-  fallback, top 3 pages fetched in parallel, Wikipedia last; Tavily first
-  when keyed) and `read_page`; every fetch and redirect hop passes the SSRF
-  guard (public addresses only, pinned connection, 512 KB cap).
+  phrase for slow tools. Specialist and media tools: `make_image` (shows the
+  picture via `Host::show_media`), `inspect_media`, `translate`, `predict`,
+  `show`, `find_media`; `dispatch` is the loop's own (in `agent.rs`, like
+  `delegate`), routed in by wording and for requests over 140 characters.
+  `run_shell` on autopilot asks the decision model first (`second_look`): a
+  low "safe unasked" score turns the run into an approval; no key or no
+  answer changes nothing.
+- `web.rs` — search through the user's AI tools first (`WebKeys`: Tavily,
+  Exa, You.com, TinyFish, Firecrawl, Jina, in that order), then keyless
+  (DuckDuckGo instant answer + lite links, Bing fallback, top 3 pages fetched
+  in parallel, Wikipedia last); `read_page` fetches directly and, when the
+  text is thin (< 400 chars) and the address is public, re-reads through a
+  reader tool. Every fetch and redirect hop passes the SSRF guard (public
+  addresses only, pinned connection, 512 KB cap). `WebKeys` never prints.
 - `schedule.rs` — reminders, commitments and jobs in `schedule.json`
   (due/repeat parsing, wall-clock repeats, one catch-up for missed runs).
 - `ui.rs` + `ui_atspi.py` — app control: AT-SPI (PyGObject helper) on
@@ -160,11 +212,16 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 - `win.rs` — the Windows back end (PowerShell, UAC, FFmpeg dshow). It
   compiles everywhere so its parsers are tested on Linux; call sites are
   `cfg(windows)` / `cfg!(windows)`.
+- `mac.rs` — the macOS back end (osascript AppleScript/JXA for windows,
+  volume, Music/Spotify, keys, notifications, power and Core Graphics clicks;
+  ps/vm_stat/sysctl/netstat/pmset telemetry; screencapture; FFmpeg
+  AVFoundation mic; `say`; a LaunchAgent; `.app` bundles). Same pattern as
+  `win.rs`: compiled everywhere, parsers tested on Linux, call sites
+  `cfg(target_os = "macos")`. Its gated code only compiles on a Mac (CI's
+  `macos` job). The `ui` tool's read/act is not available on macOS yet (it
+  says so); `click_at`, keys and screen reading work.
 - `fastpath.rs` — regex intents (volume/brightness/media/mute/lock/
   screenshot/open-app when unambiguous) executed locally, no model call.
-- iOS: the core compiles for iOS (ONNX Runtime with Core ML there); tools that
-  drive a desktop (`tools::DESKTOP_ONLY`) answer with a plain "needs a computer"
-  on a phone. Keep new desktop-only tools in that list.
 
 ## Shell (`src-tauri/src/lib.rs`)
 
@@ -176,9 +233,17 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   `preview_voice`, `unlock_admin`, `lock_admin`, `voice_start`, `voice_stop`,
   `keys_status`, `save_key`, `remove_key`, `open_key_page`, `restart_app`,
   `local_servers`, `save_local_model`, `remove_local_model`, `list_mics`,
-  `save_diagnostics`, `report_problem`.
+  `save_diagnostics`, `report_problem`, `seek_keys` (the HUD gets masked
+  found keys; the values stay in `AppState.seek`), `import_keys` (by id),
+  `open_shown` (the file on the media stage, in the default app).
 - Events to the HUD: `agent`, `prefs`, `confirm`, `confirm_closed`, `voice`,
-  `voice_level`, `speech`, `notice`, `timer`, `connectivity`, `open_setup`.
+  `voice_level`, `speech`, `notice`, `timer`, `connectivity`, `open_setup`,
+  `media` (`media::Shown`), `media_close`.
+- `TauriHost::show_media` opens only the shown file to the webview
+  (`asset_protocol_scope().allow_file`; the configured scope is empty) and
+  brings Darling to the front. The CSP allows `asset:` for img/media only.
+- `jarvis --import-keys [--yes] [--report FILE]` (main.rs) runs the key
+  look for the installers before any Tauri setup.
 - Background loops: `watch_loop` (alerts), `focus_loop` (focus sessions, every
   20 s), `schedule_loop` (reminders and
   jobs every 15 s; jobs run as turns only when idle), `connectivity_loop`
@@ -189,9 +254,9 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   hides to tray; quiet from the tray.
 - Desktop-only code (tray, menus, hotkeys, single-instance, the highlight
   window, start at login) is `#[cfg(desktop)]` in `hotkeys`, `desktop_plugins`
-  and `desktop_setup`; `run()` is also the mobile entry point. CI's `ios` job
-  builds the simulator app (it switches the shell's crate-type to staticlib
-  only there). Gate any new desktop-only Tauri API the same way.
+  and `desktop_setup`. Gate any new desktop-only Tauri API the same way.
+  `src-tauri/Info.plist` (merged into the macOS bundle) declares the
+  microphone and Apple Events use.
 - A transcript that repeats Darling's own speech from the last 20 s (4+ words, 80%
   in order: `voice::is_echo`) is dropped as an echo; short answers always pass.
 - Wake loop pauses while listening or transcribing; while Darling speaks it
@@ -222,8 +287,24 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 - `reactor.ts` — canvas reactor; springs drive spin/glow/bars/sweep/color
   per state. Pauses while the document is hidden.
 - `backend.ts` — Tauri IPC, or a browser-preview mock when not in Tauri
-  (preview admin password is literally `preview` in the mock).
-- Layout: telemetry left, reactor+dialogue center, activity right, and a
+  (preview admin password is literally `preview` in the mock; a picture
+  request shows the logo on the media stage; the key look returns made-up
+  masked keys). `mediaUrl` turns a path into an asset URL.
+- `keys.ts` — the AI Providers / AI tools sheet (tiers, manual paste,
+  the find-keys row); on first run and mid-entry a click beside it doesn't
+  close it. `seek.ts` — the found-keys checklist (one key per provider)
+  shared by the sheet and the welcome's key step.
+- `panels.ts` — the side panels: `room` (grid share, `--lw`/`--rw`) and
+  `shown` (slide, `--shown`) springs per side; collapsible (remembered in
+  localStorage) or hover (`Prefs.panels`: edge strips slide them in over the
+  stage); `makeRoom` folds both for media whatever the mode; folded panels
+  are inert. `media.ts` — the media stage over the reactor (picture, video,
+  song), Esc/close/`media_close` take it down.
+- The welcome: name/voice/admin → find keys (`ob-seek`) → how-to; after an
+  import the how-to's button restarts Darling (it asks for the sudo password
+  again, which is never saved).
+- Layout: telemetry left, reactor+dialogue center (the media stage shares the
+  reactor's cell), activity right, and a
   **centered composer pill** (max-width 760px) at the bottom center —
   mic left, input center, voice toggle + send right. Do not stretch the
   composer full-width again.
@@ -244,7 +325,14 @@ bombs, `curl|sh` — never run, even approved) -> sensitive-path approval
 fields never touched) -> password managers and keyrings blacked out of
 screenshots and asked about before `ui` reads them (`safety::is_sensitive_window`)
 -> the user moving the mouse stops app work -> SSRF guard on web fetches -> audit log
-(`~/.local/share/darling/actions.log`).
+(`~/.local/share/darling/actions.log`). On autopilot, the decision model's
+second look can only add an approval, never remove one.
+
+Key-finding rules: settings files only (never browsers, password managers,
+keyrings, SSH or credential stores); values stay in the shell, zeroized,
+never serialized, never in a prompt or tool result; the HUD and the CLI show
+masked tails and lengths only; nothing is saved without the user's tick (or
+`--yes`).
 
 Sudo rules: password verified with `sudo -v`, kept only in memory
 (`Zeroizing`), passed via a private 0700 askpass helper — never on disk,
@@ -273,7 +361,8 @@ docs, and screenshots — refer to keys by name only.
 - Escape hatches: `DARLING_NO_BUMP=1` for a throwaway local commit; merge
   commits never bump. Never hand-edit `VERSION` to jump to a release number.
 - Git tags are cut manually at milestones (`git tag v<VERSION>`); pushing a
-  `v*.*.*` tag runs the Release workflow, which builds the `.deb` and
+  `v*.*.*` tag runs the Release workflow, which builds the `.deb`, the
+  Windows `-setup.exe` and the (unsigned, Apple silicon) macOS `.dmg` and
   publishes a GitHub release. The hook itself never tags.
 
 ## Commit workflow (follow exactly)
@@ -302,7 +391,8 @@ docs, and screenshots — refer to keys by name only.
 - GNOME/X11 + PipeWire are assumed on Linux (`wmctrl`, `xdotool`,
   `wpctl`, gdbus, `pw-record`, `pw-dump`, PyGObject + AT-SPI for `ui`). Wayland support is a future project, not a
   bug to patch around in passing. Windows goes through PowerShell and
-  FFmpeg (installed by install.ps1); no extra native crates.
+  FFmpeg (installed by install.ps1); macOS through osascript and FFmpeg
+  (`brew install ffmpeg`); no extra native crates.
 - Releases never contain API keys (the owner's decision): users add their
   own free keys in the first-run sheet. Never bundle `.env` values.
 - Team workers can't write skills; only the learner and the reviewer's
@@ -312,8 +402,10 @@ docs, and screenshots — refer to keys by name only.
   those files on their own, or they ride along with whatever commits first.
 - `assets/*.tflite` are legacy openWakeWord variants; the ONNX trio is the
   live path. Keep the `.tflite` files until someone retrains the wake word.
-- Fixed 3-column HUD grid (286 / 1fr / 316) with a 1040px minimum window;
-  the composer stays centered and capped at 760px at every width.
+- 3-column HUD grid (286 / 1fr / 316, 250 / 1fr / 270 under 1180px) with a
+  1040px minimum window; the side columns fold to 0 (`panels.ts`) and the
+  stage takes the room. The composer stays centered and capped at 760px at
+  every width.
 - Screenshots for docs come from the browser preview
   (`npm run ui:dev`, mock backend) at 1360x860 — never from a real session
   with private data on screen.
