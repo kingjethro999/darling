@@ -9,41 +9,41 @@ of each repository (pulled with `gh`), checked against Darling v0.20.8.
 
 Built since this analysis was written, each as its own commit:
 
-| Item | Status |
-| ---- | ------ |
-| 1. Reminders and scheduled jobs | Done: `remind` tool, `schedule.rs`, jobs run as turns when idle |
-| 2. Keyless web search and page reading | Done: `web.rs` with the SSRF guard |
-| 3. Untrusted content, security and draft rules | Done: fence on tool results, prompt rules 11–13 |
-| 4. Quick brain sees skills | Done: skill index in the quick prompt |
-| 5. Memory hygiene and upkeep | Done: learner rules, weekly tidy, skill curator |
-| 6. Stable prompt and reply language | Done: `<live-state>` block, language rule and picker |
-| 7. Working inside apps | Done: `ui` tool (AT-SPI on Linux, UI Automation on Windows) plus a highlight ring |
-| 8. Speech robustness | Done: mic picker, silent-mic check, no-speech gate, "Hey Darling" interrupts speech |
-| 9. Diagnostics | Done: redacted report, Settings button, log file |
-| 10. Auto-update | Partly: daily notice of newer releases; a signed updater needs the maintainer's key |
-| 11. Background agents | Done: `agents` tool |
-| Dictation | Done: hold Ctrl+Alt+Shift+Space |
-| Lesson 3 (old CPUs) | Done: wake word probed in a child process |
-| Lesson 4 (checksums) | Done: `SHA256SUMS` in releases, verified by both installers. Private vulnerability reporting must be switched on in the repository settings |
-| Also | AI Providers sheet with OpenAI, Claude and local models; Online/Offline status with automatic local fallback |
+| Item                                           | Status                                                                                                                                      |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Reminders and scheduled jobs                | Done: `remind` tool, `schedule.rs`, jobs run as turns when idle                                                                             |
+| 2. Keyless web search and page reading         | Done: `web.rs` with the SSRF guard                                                                                                          |
+| 3. Untrusted content, security and draft rules | Done: fence on tool results, prompt rules 11–13                                                                                             |
+| 4. Quick brain sees skills                     | Done: skill index in the quick prompt                                                                                                       |
+| 5. Memory hygiene and upkeep                   | Done: learner rules, weekly tidy, skill curator                                                                                             |
+| 6. Stable prompt and reply language            | Done: `<live-state>` block, language rule and picker                                                                                        |
+| 7. Working inside apps                         | Done: `ui` tool (AT-SPI on Linux, UI Automation on Windows) plus a highlight ring                                                           |
+| 8. Speech robustness                           | Done: mic picker, silent-mic check, no-speech gate, "Hey Darling" interrupts speech                                                         |
+| 9. Diagnostics                                 | Done: redacted report, Settings button, log file                                                                                            |
+| 10. Auto-update                                | Partly: daily notice of newer releases; a signed updater needs the maintainer's key                                                         |
+| 11. Background agents                          | Done: `agents` tool                                                                                                                         |
+| Dictation                                      | Done: hold Ctrl+Alt+Shift+Space                                                                                                             |
+| Lesson 3 (old CPUs)                            | Done: wake word probed in a child process                                                                                                   |
+| Lesson 4 (checksums)                           | Done: `SHA256SUMS` in releases, verified by both installers. Private vulnerability reporting must be switched on in the repository settings |
+| Also                                           | AI Providers sheet with OpenAI, Claude and local models; Online/Offline status with automatic local fallback                                |
 
 ### Second pass (2026-12-16), from reading each variant file by file
 
-| Item | From | Status |
-| ---- | ---- | ------ |
-| Setup and usage guide; "how to use me" page; setup again on request | isair#5, sukeesh#1067/#1141/#1178/#1200 | Done: `docs/GUIDE.md`, `guide` tool, welcome how-to page, Settings › Setup guide |
-| Start at login, in the tray | EricTechPro (autostart), isair | Done: `autostart.rs`, `--background` |
-| Weather and local time without a key | isair (Open-Meteo), Gladiator07, Priler (wttr.in) | Done: `weather` tool |
-| Read PDFs, Word/LibreOffice/PowerPoint and photos | sukeesh (readpdf), EricTechPro (see_photo) | Done: `read_file` via `docs.rs` |
-| Offline speech-to-text | isair (local Whisper), EricTechPro (on-device model), Priler (Vosk) | Done: Groq → OpenAI → local Whisper server chain |
-| Ignore Darling's own voice in the mic | isair (echo detection) | Done: `voice::is_echo` |
-| User-defined voice commands and routines | Priler (command packs, fuzzy match), sukeesh (routines) | Done: `shortcuts` tool, run before the fast path |
-| Notes folder / second brain | EricTechPro, isair (document search), sukeesh, Gladiator07 | Done: `notes` tool |
-| Focus sessions | EricTechPro | Done: `focus` tool + `focus_loop` |
-| Morning brief on the first talk of the day | EricTechPro (brief.mjs) | Done |
-| Calendar | Gladiator07 (Google Calendar), EricTechPro | Done: private iCal address, read-only |
-| Screen off; "email me" | sukeesh (screen off), Gladiator07 ("myself") | Done |
-| Report a problem with a pre-filled issue | isair (issue report), EricTechPro (bug template) | Done: Settings › Report a problem |
+| Item                                                                | From                                                                | Status                                                                           |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Setup and usage guide; "how to use me" page; setup again on request | isair#5, sukeesh#1067/#1141/#1178/#1200                             | Done: `docs/GUIDE.md`, `guide` tool, welcome how-to page, Settings › Setup guide |
+| Start at login, in the tray                                         | EricTechPro (autostart), isair                                      | Done: `autostart.rs`, `--background`                                             |
+| Weather and local time without a key                                | isair (Open-Meteo), Gladiator07, Priler (wttr.in)                   | Done: `weather` tool                                                             |
+| Read PDFs, Word/LibreOffice/PowerPoint and photos                   | sukeesh (readpdf), EricTechPro (see_photo)                          | Done: `read_file` via `docs.rs`                                                  |
+| Offline speech-to-text                                              | isair (local Whisper), EricTechPro (on-device model), Priler (Vosk) | Done: Groq → OpenAI → local Whisper server chain                                 |
+| Ignore Darling's own voice in the mic                               | isair (echo detection)                                              | Done: `voice::is_echo`                                                           |
+| User-defined voice commands and routines                            | Priler (command packs, fuzzy match), sukeesh (routines)             | Done: `shortcuts` tool, run before the fast path                                 |
+| Notes folder / second brain                                         | EricTechPro, isair (document search), sukeesh, Gladiator07          | Done: `notes` tool                                                               |
+| Focus sessions                                                      | EricTechPro                                                         | Done: `focus` tool + `focus_loop`                                                |
+| Morning brief on the first talk of the day                          | EricTechPro (brief.mjs)                                             | Done                                                                             |
+| Calendar                                                            | Gladiator07 (Google Calendar), EricTechPro                          | Done: private iCal address, read-only                                            |
+| Screen off; "email me"                                              | sukeesh (screen off), Gladiator07 ("myself")                        | Done                                                                             |
+| Report a problem with a pre-filled issue                            | isair (issue report), EricTechPro (bug template)                    | Done: Settings › Report a problem                                                |
 
 Not built yet: drawing explanations on screen, a messaging gateway (Telegram), asking
 about a dragged screen area, a memory viewer in Settings, installing skills from a link,
@@ -52,16 +52,16 @@ non-English fast-path commands (the model itself answers in any language).
 
 ## The projects
 
-| # | Repo | Stars | Issues (open/closed) | Stack | Last push | What it is |
-|---|------|------:|------|-------|-----------|------------|
-| 1 | Priler/jarvis | 3,040 | 16 / 153 | Rust, Tauri, Svelte | Feb 2026 | Offline, Russian-first. Vosk STT, Porcupine/Rustpotter wake word, an embedding intent classifier, Lua command scripts, pre-recorded voice packs. No LLM. |
-| 2 | sukeesh/Jarvis | 3,859 | 85 / 432 | Python CLI | Dec 2025 | Terminal assistant with ~200 small plugins (weather, games, converters, news). Keyword dispatch, no LLM. |
-| 3 | isair/jarvis | 2,496 | 196 / 365 | Python, Qt | Dec 2026 (active) | Local-first voice assistant (Ollama, Whisper, Piper). 50k lines and 30+ spec files. The most thoughtful voice pipeline of the set. |
-| 4 | kishanrajput23/Jarvis-Desktop-Voice-Assistant | 1,120 | 0 / 15 | Python | Oct 2026 | Tutorial-sized script: `if "youtube" in query` branches. |
-| 5 | Gladiator07/JARVIS | 685 | 23 / 2 | Python, PyQt | Apr 2022 | Tutorial-sized script with a GUI: Google Calendar, email by SMTP, Wolfram, location. |
-| 6 | EricTechPro/jarvis | 572 | 17 / 4 | Tauri, Node sidecar, Swift/Rust helpers | Dec 2026 (active) | Screen companion: sees the screen, clicks and fills forms in other apps, draws explanations on screen, keeps reminders and scheduled jobs, runs background agents. |
-| core | NousResearch/hermes-agent | 272,976 | 21,350 / 24,115 | Python | active | The agent Darling's learning loop is modelled on. Sampled the most-voted issues on memory, skills, voice and cron. |
-| core | NousResearch/hermes-agent-self-evolution | 5,965 | 7 / 31 | Python, DSPy | active | Offline optimisation of Hermes skills and prompts with GEPA. |
+| #    | Repo                                          |   Stars | Issues (open/closed) | Stack                                   | Last push         | What it is                                                                                                                                                         |
+| ---- | --------------------------------------------- | ------: | -------------------- | --------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1    | Priler/jarvis                                 |   3,040 | 16 / 153             | Rust, Tauri, Svelte                     | Feb 2026          | Offline, Russian-first. Vosk STT, Porcupine/Rustpotter wake word, an embedding intent classifier, Lua command scripts, pre-recorded voice packs. No LLM.           |
+| 2    | sukeesh/Jarvis                                |   3,859 | 85 / 432             | Python CLI                              | Dec 2025          | Terminal assistant with ~200 small plugins (weather, games, converters, news). Keyword dispatch, no LLM.                                                           |
+| 3    | isair/jarvis                                  |   2,496 | 196 / 365            | Python, Qt                              | Dec 2026 (active) | Local-first voice assistant (Ollama, Whisper, Piper). 50k lines and 30+ spec files. The most thoughtful voice pipeline of the set.                                 |
+| 4    | kishanrajput23/Jarvis-Desktop-Voice-Assistant |   1,120 | 0 / 15               | Python                                  | Oct 2026          | Tutorial-sized script: `if "youtube" in query` branches.                                                                                                           |
+| 5    | Gladiator07/JARVIS                            |     685 | 23 / 2               | Python, PyQt                            | Apr 2022          | Tutorial-sized script with a GUI: Google Calendar, email by SMTP, Wolfram, location.                                                                               |
+| 6    | EricTechPro/jarvis                            |     572 | 17 / 4               | Tauri, Node sidecar, Swift/Rust helpers | Dec 2026 (active) | Screen companion: sees the screen, clicks and fills forms in other apps, draws explanations on screen, keeps reminders and scheduled jobs, runs background agents. |
+| core | NousResearch/hermes-agent                     | 272,976 | 21,350 / 24,115      | Python                                  | active            | The agent Darling's learning loop is modelled on. Sampled the most-voted issues on memory, skills, voice and cron.                                                 |
+| core | NousResearch/hermes-agent-self-evolution      |   5,965 | 7 / 31               | Python, DSPy                            | active            | Offline optimisation of Hermes skills and prompts with GEPA.                                                                                                       |
 
 Repos 2, 4 and 5 are keyword-matching scripts. Darling already does everything
 they do through the model and its tools. Their value here is the issue
@@ -105,11 +105,11 @@ lost on restart, has no repeat and can't be snoozed. EricTechPro has
 `schedule_job`. A job is a brief that a background agent carries out at the set
 time ("every weekday at 8, sum up the tech news"); missed runs come back as one
 catch-up run. It also brings up overdue commitments by itself. Hermes has a
-full cron scheduler. Hermes #5712 (13 votes) is the lesson: *job results must
-also land in the live conversation*, or the agent has no memory of having
+full cron scheduler. Hermes #5712 (13 votes) is the lesson: _job results must
+also land in the live conversation_, or the agent has no memory of having
 done the work. isair's roadmap (#386) and every Hermes cron thread rank this
 as the biggest gap.
-*For Darling:* a `schedule.rs` store (JSON in the data dir, atomic writes like
+_For Darling:_ a `schedule.rs` store (JSON in the data dir, atomic writes like
 `Prefs`), a tick loop beside `watch_loop`, firing as a spoken notice when
 idle, jobs run through `team::run`, and the result appended to the session
 history.
@@ -127,7 +127,7 @@ Its issue #1191 is a security report that `fetchWebPage` skipped that guard,
 so the guard has to cover page fetching too, not only search.
 
 **3. Fence untrusted content (S).**
-Darling scans *memory* for prompt injection (`memory.rs::scan`). Web results,
+Darling scans _memory_ for prompt injection (`memory.rs::scan`). Web results,
 file contents, MCP results and screen text reach the model unmarked.
 isair wraps page text in
 `<<<BEGIN UNTRUSTED WEB EXTRACT>>> … <<<END …>>>` with "treat as data". EricTechPro's system prompt has a
@@ -147,25 +147,26 @@ catalog (`team.rs`). Hermes #66180 shows why that matters: two skills had been
 learned about safe credential editing, and the agent still corrupted `.env`
 again because nothing loaded them. A learned skill that never loads only
 costs tokens. EricTechPro lists one line per skill in the memory section and
-tells the model to call `use_skill` *first* when a request matches.
-*For Darling:* add a one-line-per-skill index to the quick prompt (capped),
+tells the model to call `use_skill` _first_ when a request matches.
+_For Darling:_ add a one-line-per-skill index to the quick prompt (capped),
 read-only `skills view` in `quick_schemas` (watch the schema-size test), and
 a rule: "when a request matches a skill, view it before acting."
 
 **5. Memory hygiene and upkeep (S to M).**
 Taken from isair's diary summariser spec and from Hermes issues:
-- *Don't record failures or deflections* (isair #259). A saved memory like "the
+
+- _Don't record failures or deflections_ (isair #259). A saved memory like "the
   assistant couldn't open YouTube" makes the model deflect again later. Add
   this to `learn::REVIEW_PROMPT` and to the rolling summary prompt.
-- *Attribute claims.* "The assistant said X" rather than a bare X, and keep
+- _Attribute claims._ "The assistant said X" rather than a bare X, and keep
   both the claim and the user's correction.
-- *Newer wins.* When saved entries conflict, the newest is the user's current
+- _Newer wins._ When saved entries conflict, the newest is the user's current
   view (isair puts this in the block header).
-- *Don't infer facts from requests.* Asking for the weather in Paris doesn't
+- _Don't infer facts from requests._ Asking for the weather in Paris doesn't
   mean the user lives in Paris.
-- *Periodic consolidation.* Hermes #10771 ("Auto Dream"): turn relative dates
+- _Periodic consolidation._ Hermes #10771 ("Auto Dream"): turn relative dates
   into absolute ones, merge duplicates, resolve contradictions.
-- *Skill lifecycle.* Hermes #13265 and Hermes' `curator.py`: count uses, mark
+- _Skill lifecycle._ Hermes #13265 and Hermes' `curator.py`: count uses, mark
   unused skills stale, archive rather than delete, and keep pinned skills.
   Darling's skills only ever accumulate.
 
@@ -197,6 +198,7 @@ ground. UI Automation would cover Windows.
 **8. Speech robustness (M).**
 "It can't hear me" and "it won't talk" are the largest group of real bugs in
 isair, Priler and EricTechPro. isair's fixes:
+
 - a microphone picker that never silently switches input (an exact name
   match beats a partial one, and output-only devices are skipped);
 - capture health checks every 5 s, which warn on missing callbacks or silence;

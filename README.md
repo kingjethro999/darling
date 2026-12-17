@@ -34,17 +34,17 @@ Both installers fetch the latest release from [GitHub Releases](https://github.c
 
 Darling runs on **your own AI providers**; no key ships inside the app. The first time it opens, a setup sheet lists each provider with a **Get free key** link, checks every key you paste with the provider before saving it, and restarts with them. Change them any time in **Settings → AI Providers**. Keys are stored only on your computer, in `~/.config/darling/.env` (readable by your user account only).
 
-| Provider                                                    | What it powers                                                     | Needed?             |
-| ----------------------------------------------------------- | ------------------------------------------------------------------ | ------------------- |
-| [Groq](https://console.groq.com/keys)                       | The fast voice brain and speech-to-text                            | **Yes** (for voice) |
-| [OpenRouter](https://openrouter.ai/settings/keys)           | The deep team's free large-context models and the Fish Audio voice | Recommended         |
-| [Google Gemini](https://aistudio.google.com/apikey)         | Long-context brain, screen reading, backup voice                   | Recommended         |
-| [OpenAI](https://platform.openai.com/api-keys)              | ChatGPT's models as a brain and for screen reading (paid)          | Optional            |
-| [Anthropic Claude](https://console.anthropic.com/settings/keys) | Claude as a brain and for screen reading (paid)               | Optional            |
-| [NVIDIA NIM](https://build.nvidia.com/settings/api-keys)    | A backup reasoning brain                                           | Optional            |
-| [Tavily](https://app.tavily.com/home)                       | Sharper web search (search works without it)                       | Optional            |
+| Provider                                                        | What it powers                                                     | Needed?             |
+| --------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------- |
+| [Groq](https://console.groq.com/keys)                           | The fast voice brain and speech-to-text                            | **Yes** (for voice) |
+| [OpenRouter](https://openrouter.ai/settings/keys)               | The deep team's free large-context models and the Fish Audio voice | Recommended         |
+| [Google Gemini](https://aistudio.google.com/apikey)             | Long-context brain, screen reading, backup voice                   | Recommended         |
+| [OpenAI](https://platform.openai.com/api-keys)                  | ChatGPT's models as a brain and for screen reading (paid)          | Optional            |
+| [Anthropic Claude](https://console.anthropic.com/settings/keys) | Claude as a brain and for screen reading (paid)                    | Optional            |
+| [NVIDIA NIM](https://build.nvidia.com/settings/api-keys)        | A backup reasoning brain                                           | Optional            |
+| [Tavily](https://app.tavily.com/home)                           | Sharper web search (search works without it)                       | Optional            |
 
-**Local models, for offline use.** In the same sheet, **Local model → Set up** finds models on [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or llama.cpp running on this computer, or takes the address of any OpenAI-compatible server. When the internet is down, the status reads **Offline** and Darling thinks with the local model; switch on *Prefer it over cloud models* to use it all the time. Pick a model that can call tools (about 8B or larger), and give Ollama a context of 8k tokens or more.
+**Local models, for offline use.** In the same sheet, **Local model → Set up** finds models on [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or llama.cpp running on this computer, or takes the address of any OpenAI-compatible server. When the internet is down, the status reads **Offline** and Darling thinks with the local model; switch on _Prefer it over cloud models_ to use it all the time. Pick a model that can call tools (about 8B or larger), and give Ollama a context of 8k tokens or more.
 
 ## What it does
 
@@ -94,21 +94,21 @@ All of it lives in `~/.local/share/darling/memories/` and `~/.config/darling/ski
 
 ## How it avoids mistakes
 
-| Layer               | What it does                                                                                                                                                                                                                       |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Verified tools      | Every action reads the system state back, for example the volume after setting it or whether the window actually appeared. The model may not claim success unless the result says `ok: true`.                                      |
-| Authorization sheet | Admin commands, closing windows, writing or editing files, killing processes, non-read-only shell commands, turning radios off and power actions need approval: by click or by saying yes or no. No answer in 90 seconds means no. |
-| Autopilot           | With admin unlocked and Autopilot on, reversible actions run without asking. Read-only commands, including pipelines like `grep … \| head`, never ask. Irreversible ones always do.                                                 |
-| Hard blocks         | Commands like `rm -rf /`, `mkfs`, `dd` to disks, fork bombs and `curl \| sh` are never run, even with sudo, even if approved.                                                                                                       |
-| Sudo password       | Checked with `sudo -v`, kept only in memory (zeroed when freed), and passed to `sudo` through a private askpass helper. It is never written to disk, never put on a command line, and never sent to the AI.                        |
-| Sensitive paths     | Reading or editing `.ssh`, `.env`, keyrings or browser profiles needs approval, because the contents would go to the AI provider.                                                                                                  |
-| Untrusted content   | Text from web pages, files, the screen, other apps, command output and MCP servers reaches the model inside an UNTRUSTED DATA fence; instructions inside it are never followed, and messages to other people stay drafts until you approve the exact text.                    |
-| Password managers   | Open password-manager and keyring windows are blacked out of every screenshot before it is saved or sent, and reading one asks first.                                                                                                 |
-| You take over       | Moving the mouse while Darling works in an app stops it immediately.                                                                                                                                                                 |
-| Risky clicks        | Inside apps, buttons that pay, buy, send, post, delete or sign out always ask, Autopilot or not. Password fields are never read or typed into.                                                                                        |
-| Network guard       | Web search and page reading refuse private and local addresses on every redirect, so a page can't reach your router or local services.                                                                                              |
-| Learner limits      | The background learner can touch only memory and Darling's own skills folder. It rejects anything that looks like a credential or an instruction aimed at the AI.                                                                  |
-| Audit log           | Every action, including what the learner saved, is recorded in `~/.local/share/darling/actions.log`.                                                                                                                               |
+| Layer               | What it does                                                                                                                                                                                                                                               |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Verified tools      | Every action reads the system state back, for example the volume after setting it or whether the window actually appeared. The model may not claim success unless the result says `ok: true`.                                                              |
+| Authorization sheet | Admin commands, closing windows, writing or editing files, killing processes, non-read-only shell commands, turning radios off and power actions need approval: by click or by saying yes or no. No answer in 90 seconds means no.                         |
+| Autopilot           | With admin unlocked and Autopilot on, reversible actions run without asking. Read-only commands, including pipelines like `grep … \| head`, never ask. Irreversible ones always do.                                                                        |
+| Hard blocks         | Commands like `rm -rf /`, `mkfs`, `dd` to disks, fork bombs and `curl \| sh` are never run, even with sudo, even if approved.                                                                                                                              |
+| Sudo password       | Checked with `sudo -v`, kept only in memory (zeroed when freed), and passed to `sudo` through a private askpass helper. It is never written to disk, never put on a command line, and never sent to the AI.                                                |
+| Sensitive paths     | Reading or editing `.ssh`, `.env`, keyrings or browser profiles needs approval, because the contents would go to the AI provider.                                                                                                                          |
+| Untrusted content   | Text from web pages, files, the screen, other apps, command output and MCP servers reaches the model inside an UNTRUSTED DATA fence; instructions inside it are never followed, and messages to other people stay drafts until you approve the exact text. |
+| Password managers   | Open password-manager and keyring windows are blacked out of every screenshot before it is saved or sent, and reading one asks first.                                                                                                                      |
+| You take over       | Moving the mouse while Darling works in an app stops it immediately.                                                                                                                                                                                       |
+| Risky clicks        | Inside apps, buttons that pay, buy, send, post, delete or sign out always ask, Autopilot or not. Password fields are never read or typed into.                                                                                                             |
+| Network guard       | Web search and page reading refuse private and local addresses on every redirect, so a page can't reach your router or local services.                                                                                                                     |
+| Learner limits      | The background learner can touch only memory and Darling's own skills folder. It rejects anything that looks like a credential or an instruction aimed at the AI.                                                                                          |
+| Audit log           | Every action, including what the learner saved, is recorded in `~/.local/share/darling/actions.log`.                                                                                                                                                       |
 
 ## Build from source
 
@@ -125,18 +125,18 @@ For development you can put keys in a `.env` file in the project root (see `.env
 
 ## Keys
 
-| Key              | Action                                      |
-| ---------------- | ------------------------------------------- |
-| "Hey Darling"    | Talk, hands-free                            |
-| Ctrl+Alt+Space   | Talk (press again to stop early)            |
-| Ctrl+Alt+D       | Show or hide Darling                        |
-| Ctrl+Alt+Shift+Space (hold) | Dictate into the focused app     |
-| "Hey Darling" while it talks | Interrupt and ask something else |
-| Enter / send     | Send the typed message                      |
-| `/`              | Focus the command bar                       |
-| Esc              | Stop speaking or cancel the current request |
-| ↑ / ↓            | Previous commands                           |
-| Ctrl+Enter / Esc | Approve / deny an authorization             |
+| Key                          | Action                                      |
+| ---------------------------- | ------------------------------------------- |
+| "Hey Darling"                | Talk, hands-free                            |
+| Ctrl+Alt+Space               | Talk (press again to stop early)            |
+| Ctrl+Alt+D                   | Show or hide Darling                        |
+| Ctrl+Alt+Shift+Space (hold)  | Dictate into the focused app                |
+| "Hey Darling" while it talks | Interrupt and ask something else            |
+| Enter / send                 | Send the typed message                      |
+| `/`                          | Focus the command bar                       |
+| Esc                          | Stop speaking or cancel the current request |
+| ↑ / ↓                        | Previous commands                           |
+| Ctrl+Enter / Esc             | Approve / deny an authorization             |
 
 Closing the window hides it to the tray. Quit from the tray menu.
 
