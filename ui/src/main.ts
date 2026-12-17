@@ -3,6 +3,16 @@ import { Spring } from "./spring";
 import { cancelSpring, place, prefersReducedMotion, springTo } from "./springs";
 import { backend } from "./backend";
 import { connectedCount, keysOpen, openKeys } from "./keys";
+import {
+  foundList,
+  importKeys,
+  listNames,
+  seekKeys,
+  summary,
+  ticked,
+  type FoundKey,
+  type SeekResult,
+} from "./seek";
 
 // ------------------------------------------------------------------ types
 
@@ -842,7 +852,7 @@ backend.listen<boolean>("speech", (speaking) => {
   refreshState();
 });
 backend.listen<string>("notice", (msg) => toast(msg));
-backend.listen("open_setup", () => openOnboarding("welcome"));
+backend.listen("open_setup", () => void openOnboarding("welcome"));
 backend.listen<{ online: boolean; local: boolean }>("connectivity", (c) => {
   ui.online = c.online;
   refreshState();
@@ -1141,8 +1151,14 @@ const obPass = $<HTMLInputElement>("#ob-pass");
 const obErr = $("#ob-error");
 const obGo = $<HTMLButtonElement>("#ob-go");
 let obVoice: VoiceName = "female";
-type ObMode = "welcome" | "unlock" | "howto";
+type ObMode = "welcome" | "unlock" | "seek" | "howto";
 let obMode: ObMode = "welcome";
+/** Keys were imported during the welcome: Darling restarts at the end to use them. */
+let obRestart = false;
+/** Resolves the promise `openOnboarding` returned. */
+let obClosed: (() => void) | null = null;
+/** Words a "Try saying" chip leaves for the command bar across the restart. */
+const NEXT_INPUT = "darling.next-input";
 /** Windows has no sudo password: admin mode asks through the Windows permission prompt. */
 const onWindows = /Windows/i.test(navigator.userAgent);
 
@@ -1153,30 +1169,131 @@ async function enableWindowsAdmin() {
   );
 }
 
+/** Shows one page of the welcome card and hides the others. */
+function showPage(id: string) {
+  for (const page of ["ob-profile", "ob-admin", "ob-seek", "ob-howto"])
+    $(`#${page}`).hidden = page !== id;
+}
+
 /** The last welcome page: how to talk to Darling, and things to try. */
 function howtoCopy() {
-  $("#ob-profile").hidden = true;
-  $("#ob-admin").hidden = true;
-  $("#ob-howto").hidden = false;
+  showPage("ob-howto");
   $("#ob-skip").hidden = true;
   $("#ob-title").textContent = prefs?.name
     ? `Here's how to use me, ${prefs.name}.`
     : "Here's how to use me.";
-  $("#ob-sub").textContent =
-    "Talk to me like you would to a person. I act on your computer and check my work.";
-  obGo.textContent = "Start";
+  $("#ob-sub").textContent = obRestart
+    ? `Talk to me like you would to a person. I restart once to start using your keys${prefs?.admin ? ", then ask for your password again, since I never save it." : "."}`
+    : "Talk to me like you would to a person. I act on your computer and check my work.";
+  obGo.textContent = obRestart ? "Restart and start" : "Start";
 }
 
-/** Welcome → how-to: the card dips and comes back with the new page. */
-function showHowto() {
-  obMode = "howto";
+// ---- the welcome's key look: find keys already on this computer and import them
+
+type SeekStage = "ask" | "looking" | "found" | "empty";
+let seekStage: SeekStage = "ask";
+let seekFound: FoundKey[] = [];
+const seekStatus = $("#ob-seek-status");
+const seekHost = $("#ob-found");
+
+function seekCopy() {
+  showPage("ob-seek");
+  seekStage = "ask";
+  seekFound = [];
+  $("#ob-seek-promise").hidden = false;
+  seekHost.replaceChildren();
+  seekStatus.textContent = "";
+  seekStatus.dataset.tone = "";
+  $("#ob-skip").hidden = false;
+  $("#ob-skip").textContent = "Not now";
+  $("#ob-title").textContent = "Want me to find your AI keys?";
+  $("#ob-sub").textContent =
+    "If you've used other AI apps, your keys are probably on this computer already. I can find them and set them up, so you don't paste each one.";
+  obGo.textContent = "Look for keys";
+}
+
+/** The import button counts the ticked keys. */
+function syncImportLabel() {
+  const list = seekHost.querySelector<HTMLElement>(".found-list");
+  const n = list ? ticked(list, seekFound).length : 0;
+  obGo.textContent = n ? `Import ${n} key${n === 1 ? "" : "s"}` : "Continue";
+}
+
+async function lookForKeys() {
+  seekStage = "looking";
+  obGo.disabled = true;
+  obGo.textContent = "Looking…";
+  seekStatus.textContent =
+    "Looking through your settings files, then asking each provider whether its key still works…";
+  let result: SeekResult;
+  try {
+    result = await seekKeys();
+  } catch (e) {
+    if (obMode !== "seek") return;
+    seekStage = "empty";
+    seekStatus.textContent = `I couldn't look just now: ${e}`;
+    seekStatus.dataset.tone = "error";
+    obGo.disabled = false;
+    obGo.textContent = "Continue";
+    return;
+  }
+  // Skipped while looking.
+  if (obMode !== "seek") return;
+  obGo.disabled = false;
+  seekFound = result.keys;
+  seekStatus.textContent = "";
+  if (!seekFound.some((k) => !k.saved)) {
+    seekStage = "empty";
+    seekStatus.textContent = `${summary(result)} You can add keys in the next step or in Settings › AI Providers.`;
+    $("#ob-skip").hidden = true;
+    obGo.textContent = "Continue";
+    return;
+  }
+  seekStage = "found";
+  $("#ob-seek-promise").hidden = true;
+  $("#ob-title").textContent = "Here's what I found.";
+  $("#ob-sub").textContent = summary(result);
+  $("#ob-skip").textContent = "Skip";
+  const list = foundList(seekFound, syncImportLabel);
+  seekHost.replaceChildren(list);
+  place(list, { opacity: 0, y: 6 });
+  springTo(list, { opacity: 1, y: 0, response: 0.34 });
+  syncImportLabel();
+}
+
+async function importTicked() {
+  const list = seekHost.querySelector<HTMLElement>(".found-list");
+  const chosen = list ? ticked(list, seekFound) : [];
+  if (!chosen.length) {
+    turnPage("howto");
+    return;
+  }
+  obGo.disabled = true;
+  obGo.textContent = "Importing…";
+  try {
+    const names = await importKeys(chosen);
+    obRestart = true;
+    toast(`Imported ${listNames(names)}.`);
+    turnPage("howto");
+  } catch (e) {
+    seekStatus.textContent = String(e);
+    seekStatus.dataset.tone = "error";
+    obGo.disabled = false;
+    syncImportLabel();
+  }
+}
+
+/** Welcome → key look → how-to: the card dips and comes back with the next page. */
+function turnPage(mode: "seek" | "howto") {
+  obMode = mode;
   const card = onboard.querySelector<HTMLElement>(".onboard")!;
   springTo(card, {
     opacity: 0,
     y: -8,
     response: 0.22,
     onDone: () => {
-      howtoCopy();
+      (mode === "seek" ? seekCopy : howtoCopy)();
+      obGo.disabled = false;
       card.scrollTop = 0;
       place(card, { opacity: 0, y: 10 });
       springTo(card, { opacity: 1, y: 0, response: 0.34 });
@@ -1185,11 +1302,28 @@ function showHowto() {
   });
 }
 
-function openOnboarding(mode: "welcome" | "unlock") {
+/** After the welcome imported keys: restart so Darling starts using them. */
+async function restartForKeys() {
+  obGo.disabled = true;
+  obGo.textContent = "Restarting…";
+  try {
+    await backend.invoke("restart_app");
+  } catch (e) {
+    toast(`Couldn't restart: ${e}. Restart Darling to use your keys.`, true);
+    obGo.disabled = false;
+    closeOnboarding();
+  }
+}
+
+/** Opens the welcome (first run, or "run setup again") or the admin unlock. Resolves when
+ *  the card closes. */
+function openOnboarding(mode: "welcome" | "unlock"): Promise<void> {
   obMode = mode;
   const p = prefs;
   $("#ob-howto").hidden = true;
+  $("#ob-seek").hidden = true;
   $("#ob-skip").hidden = false;
+  $("#ob-skip").textContent = "Skip admin";
   $("#ob-profile").hidden = mode === "unlock";
   $("#ob-admin").hidden = onWindows;
   $("#ob-title").textContent =
@@ -1216,6 +1350,8 @@ function openOnboarding(mode: "welcome" | "unlock") {
   place(card, { opacity: 0, y: 14, scale: 0.97 });
   springTo(card, { opacity: 1, y: 0, scale: 1, response: 0.42, damping: 0.9 });
   (mode === "welcome" ? obName : obPass).focus();
+  obClosed?.();
+  return new Promise((r) => (obClosed = r));
 }
 
 function closeOnboarding() {
@@ -1232,6 +1368,8 @@ function closeOnboarding() {
   springTo(onboard, { opacity: 0, response: 0.3 });
   obPass.value = "";
   input.focus();
+  obClosed?.();
+  obClosed = null;
 }
 
 $("#ob-voice").addEventListener("click", (e) => {
@@ -1258,7 +1396,14 @@ obForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   obErr.textContent = "";
   if (obMode === "howto") {
-    closeOnboarding();
+    if (obRestart) await restartForKeys();
+    else closeOnboarding();
+    return;
+  }
+  if (obMode === "seek") {
+    if (seekStage === "ask") await lookForKeys();
+    else if (seekStage === "found") await importTicked();
+    else if (seekStage === "empty") turnPage("howto");
     return;
   }
   const password = obPass.value;
@@ -1270,7 +1415,7 @@ obForm.addEventListener("submit", async (e) => {
     }
     const welcome = obMode === "welcome";
     await finishWelcome();
-    if (welcome) showHowto();
+    if (welcome) turnPage("seek");
     else closeOnboarding();
     return;
   }
@@ -1281,7 +1426,7 @@ obForm.addEventListener("submit", async (e) => {
     const welcome = obMode === "welcome";
     await finishWelcome();
     toast("Admin access unlocked for this session.");
-    if (welcome) showHowto();
+    if (welcome) turnPage("seek");
     else closeOnboarding();
   } catch (err) {
     obErr.textContent = String(err);
@@ -1291,16 +1436,20 @@ obForm.addEventListener("submit", async (e) => {
     obForm.classList.add("shake");
   } finally {
     obGo.disabled = false;
-    // showHowto() may have changed the mode while we waited.
-    if ((obMode as ObMode) !== "howto")
+    // turnPage() may have changed the mode while we waited.
+    if ((obMode as ObMode) === "welcome" || (obMode as ObMode) === "unlock")
       obGo.textContent = obMode === "welcome" ? "Continue" : "Unlock";
   }
 });
 
 $("#ob-skip").addEventListener("click", async () => {
+  if (obMode === "seek") {
+    turnPage("howto");
+    return;
+  }
   const welcome = obMode === "welcome";
   await finishWelcome();
-  if (welcome) showHowto();
+  if (welcome) turnPage("seek");
   else closeOnboarding();
 });
 
@@ -1310,8 +1459,15 @@ $("#ob-try").addEventListener("click", (e) => {
     ".try-chip",
   );
   if (!chip) return;
+  const words = chip.textContent?.trim() ?? "";
+  if (obRestart) {
+    // Keys were imported: restart first, and keep the words for the command bar.
+    localStorage.setItem(NEXT_INPUT, words);
+    void restartForKeys();
+    return;
+  }
   closeOnboarding();
-  input.value = chip.textContent?.trim() ?? "";
+  input.value = words;
   input.focus();
 });
 
@@ -1320,7 +1476,7 @@ adminBtn.addEventListener("click", async () => {
     applyPrefs(await backend.invoke<Prefs>("lock_admin"));
     toast("Admin access locked.");
   } else if (onWindows) await enableWindowsAdmin();
-  else openOnboarding("unlock");
+  else void openOnboarding("unlock");
 });
 
 // ------------------------------------------------------------------ settings popover
@@ -1465,7 +1621,7 @@ $("#set-wake-sens").addEventListener("click", (e) => {
 });
 $("#set-guide-btn").addEventListener("click", () => {
   toggleSettings(false);
-  openOnboarding("welcome");
+  void openOnboarding("welcome");
 });
 
 $("#set-diag-btn").addEventListener("click", async () => {
@@ -1767,7 +1923,10 @@ $("#btn-close").addEventListener("click", () => void backend.window("close"));
   try {
     const p = await backend.invoke<Prefs>("get_prefs");
     applyPrefs(p);
-    // No brain connected yet: show where to get free keys before anything else.
+    // First run: the welcome, which can find and import keys already on this computer
+    // (and then restarts).
+    if (!p.onboarded) await openOnboarding("welcome");
+    // No brain connected yet: show where to get free keys.
     if (ui.noBrain) {
       finishReply(
         "I need an AI provider to think: a free key, or a model on this computer. Open Settings › AI Providers.",
@@ -1775,9 +1934,13 @@ $("#btn-close").addEventListener("click", () => void backend.window("close"));
       );
       await openKeys("setup");
     }
-    // First run: full welcome. Every later launch: ask for the sudo password (it is never stored).
-    if (!p.onboarded) openOnboarding("welcome");
-    else if (!p.admin && !onWindows) openOnboarding("unlock");
+    // Every later launch: ask for the sudo password (it is never stored).
+    if (p.onboarded && !p.admin && !onWindows) void openOnboarding("unlock");
+    const next = localStorage.getItem(NEXT_INPUT);
+    if (next !== null) {
+      localStorage.removeItem(NEXT_INPUT);
+      input.value = next;
+    }
   } catch (e) {
     toast(`Backend unavailable: ${e}`, true);
   }
