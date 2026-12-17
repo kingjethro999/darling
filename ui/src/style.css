@@ -1679,6 +1679,15 @@ kbd {
 .key-group:first-child {
   padding-top: 0;
 }
+.key-section {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+  padding: 22px 0 2px;
+}
+.key-section:first-child {
+  padding-top: 0;
+}
 .key-row {
   display: grid;
   grid-template-columns: 1fr auto;

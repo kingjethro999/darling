@@ -1,30 +1,32 @@
-// AI Providers: the first thing a new install sees when no brain is connected, and the
-// manager behind Settings. Keys are verified with the provider where that's free, saved to
-// the user's own key file by the backend, and only ever come back masked ("…x9Qa"). A local
-// model (Ollama, LM Studio, llama.cpp, any OpenAI-compatible server) lets Darling think
-// with no internet.
+// AI Providers and AI Tools: the first thing a new install sees when no brain is connected,
+// and the manager behind Settings. Providers are the brains Darling thinks with; tools are
+// the search and page-reading services it calls. Keys are verified with the provider where
+// that's free, saved to the user's own key file by the backend, and only ever come back
+// masked ("…x9Qa"). A local model (Ollama, LM Studio, llama.cpp, any OpenAI-compatible
+// server) lets Darling think with no internet.
 
 import { backend } from "./backend";
 import { place, springTo } from "./springs";
 
-type Tier = "essential" | "recommended" | "optional";
+type Tier = "uncensored" | "recommended" | "optional";
 export interface KeyStatus {
   env: string;
   name: string;
   purpose: string;
   url: string;
+  kind: "provider" | "tool";
   tier: Tier;
-  prefix: string | null;
+  prefixes: string[];
   set: boolean;
   hint: string | null;
 }
 
 const TIER_LABEL: Record<Tier, string> = {
-  essential: "Start here",
-  recommended: "Recommended",
-  optional: "Optional",
+  uncensored: "Uncensored · used while Uncensored mode is on",
+  recommended: "Recommended · free",
+  optional: "Optional · paid",
 };
-const TIER_ORDER: Tier[] = ["essential", "recommended", "optional"];
+const TIER_ORDER: Tier[] = ["uncensored", "recommended", "optional"];
 
 const $ = <T extends HTMLElement = HTMLElement>(
   sel: string,
@@ -123,19 +125,30 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return e;
 }
 
+function groupHead(text: string, section = false): HTMLLIElement {
+  const head = el("li", section ? "key-section" : "key-group", text);
+  head.setAttribute("aria-hidden", "true");
+  return head;
+}
+
 function render() {
-  list.replaceChildren();
+  list.replaceChildren(groupHead("AI providers", true));
+  const providers = keys.filter((k) => k.kind === "provider");
   for (const tier of TIER_ORDER) {
-    const group = keys.filter((k) => k.tier === tier);
+    const group = providers.filter((k) => k.tier === tier);
     if (!group.length) continue;
-    const head = el("li", "key-group", TIER_LABEL[tier]);
-    head.setAttribute("aria-hidden", "true");
-    list.append(head);
+    list.append(groupHead(TIER_LABEL[tier]));
     for (const k of group) list.append(row(k));
   }
-  const head = el("li", "key-group", "On this computer · works offline");
-  head.setAttribute("aria-hidden", "true");
-  list.append(head, localRow());
+  list.append(groupHead("On this computer · works offline"), localRow());
+  const tools = keys.filter((k) => k.kind === "tool");
+  if (tools.length) {
+    list.append(
+      groupHead("AI tools", true),
+      groupHead("Search and page reading · Darling uses whichever you add"),
+    );
+    for (const k of tools) list.append(row(k));
+  }
   syncRestart();
 }
 
@@ -280,11 +293,16 @@ function row(k: KeyStatus): HTMLLIElement {
     remove.setAttribute("aria-label", `Remove ${k.name} key`);
     side.append(replace, remove);
   } else {
-    const get = el("button", "text-btn key-get", "Get free key ↗");
+    const free = k.tier === "recommended" || k.kind === "tool";
+    const get = el(
+      "button",
+      "text-btn key-get",
+      free ? "Get free key ↗" : "Get key ↗",
+    );
     get.type = "button";
     get.setAttribute(
       "aria-label",
-      `Get a free ${k.name} key (opens your browser)`,
+      `Get a ${free ? "free " : ""}${k.name} key (opens your browser)`,
     );
     const add = el("button", "btn key-add", "Add");
     add.type = "button";
@@ -298,8 +316,8 @@ function row(k: KeyStatus): HTMLLIElement {
   input.type = "password";
   input.spellcheck = false;
   input.autocomplete = "off";
-  input.placeholder = k.prefix
-    ? `Paste your ${k.name} key (${k.prefix}…)`
+  input.placeholder = k.prefixes.length
+    ? `Paste your ${k.name} key (${k.prefixes[0]}…)`
     : `Paste your ${k.name} key`;
   input.setAttribute("aria-label", `${k.name} API key`);
   const save = el("button", "btn accent", "Save");
