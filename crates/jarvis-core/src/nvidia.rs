@@ -189,7 +189,10 @@ mod tests {
             tune(SUPER_VL, false),
             Some(json!({"reasoning_effort": "none"}))
         );
-        assert_eq!(tune(SUPER_VL, true), Some(json!({"reasoning_effort": "low"})));
+        assert_eq!(
+            tune(SUPER_VL, true),
+            Some(json!({"reasoning_effort": "low"}))
+        );
         assert_eq!(tune(KIMI, false), Some(json!({"reasoning_effort": "low"})));
         assert_eq!(tune(KIMI, true), Some(json!({"reasoning_effort": "high"})));
         assert_eq!(tune(LAGUNA, true), None);
