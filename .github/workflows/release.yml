@@ -1,7 +1,8 @@
 name: Release
 
-# Pushing a v*.*.* tag builds the Linux .deb and the Windows -setup.exe and publishes them
-# to GitHub Releases, where install.sh and install.ps1 find them. Releases carry no API keys:
+# Pushing a v*.*.* tag builds the Linux .deb, the Windows -setup.exe and the macOS .dmg
+# (Apple silicon, unsigned) and publishes them to GitHub Releases, where install.sh and
+# install.ps1 find theirs. Releases carry no API keys:
 # users connect their own free keys on first launch.
 
 on:
@@ -24,6 +25,9 @@ jobs:
           - os: windows-latest
             bundle: nsis
             artifact: target/release/bundle/nsis/*-setup.exe
+          - os: macos-latest
+            bundle: dmg
+            artifact: target/release/bundle/dmg/*.dmg
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -63,11 +67,12 @@ jobs:
           merge-multiple: true
       # The installers refuse a download whose hash isn't listed here.
       - name: Checksums
-        run: sha256sum *.deb *-setup.exe > SHA256SUMS && cat SHA256SUMS
+        run: sha256sum *.deb *-setup.exe *.dmg > SHA256SUMS && cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
             *.deb
             *-setup.exe
+            *.dmg
             SHA256SUMS
