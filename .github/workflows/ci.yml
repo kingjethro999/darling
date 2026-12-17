@@ -55,6 +55,12 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
+      - name: Format with Prettier
+        # Writes the formatting, then fails (showing the diff) if anything changed, so
+        # unformatted code never lands. Fix locally with: npm run format
+        run: |
+          npx prettier --write .
+          git diff --exit-code
       - name: Type-check HUD
         run: npx tsc --noEmit -p ui
       - name: Build HUD
