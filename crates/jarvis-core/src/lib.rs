@@ -28,6 +28,7 @@ pub mod stt;
 pub mod sudo;
 pub mod sys;
 pub mod team;
+pub mod think;
 pub mod tools;
 pub mod tts;
 pub mod ui;

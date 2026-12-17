@@ -121,11 +121,13 @@ fn retry_after(msg: &str) -> Option<u64> {
     num.parse::<f64>().ok().map(|s| s.ceil() as u64 + 1)
 }
 
-/// Accumulates OpenAI-style streaming deltas into a complete reply.
+/// Accumulates OpenAI-style streaming deltas into a complete reply. Reasoning blocks
+/// (`<think>…</think>`) never reach `content` or the screen.
 #[derive(Default)]
 pub struct Accumulator {
     pub content: String,
     pub calls: Vec<ToolCall>,
+    think: crate::think::ThinkScrubber,
 }
 
 impl Accumulator {
@@ -176,14 +178,29 @@ impl Accumulator {
         }
         match delta.get("content").and_then(Value::as_str) {
             Some(t) if !t.is_empty() => {
-                self.content.push_str(t);
-                Ok(Some(t.to_string()))
+                let visible = self.think.feed(t);
+                Ok(self.show(visible))
             }
             _ => Ok(None),
         }
     }
 
+    fn show(&mut self, visible: String) -> Option<String> {
+        if visible.is_empty() {
+            return None;
+        }
+        self.content.push_str(&visible);
+        Some(visible)
+    }
+
+    /// End of the stream: releases text held back while a tag was undecided.
+    pub fn flush(&mut self) -> Option<String> {
+        let tail = self.think.flush();
+        self.show(tail)
+    }
+
     pub fn finish(mut self) -> (String, Vec<ToolCall>) {
+        let _ = self.flush();
         self.calls.retain(|c| !c.name.is_empty());
         for (i, c) in self.calls.iter_mut().enumerate() {
             if c.id.is_empty() {
@@ -484,6 +501,9 @@ impl Llm {
                 }
             }
         }
+        if let Some(t) = acc.flush() {
+            on_text(&t);
+        }
         let (content, calls) = acc.finish();
         if content.trim().is_empty() && calls.is_empty() {
             bail!("empty response");
@@ -521,7 +541,10 @@ impl Llm {
                         .pointer("/choices/0/message/content")
                         .and_then(Value::as_str)
                     {
-                        return Ok(t.to_string());
+                        let answer = crate::think::strip(t);
+                        if !answer.trim().is_empty() {
+                            return Ok(answer.trim().to_string());
+                        }
                     }
                     errors.push(format!("{}: no content", p.name));
                 }
@@ -710,6 +733,31 @@ mod tests {
             calls[0].extra.as_ref().unwrap()["google"]["thought_signature"],
             "S"
         );
+    }
+
+    #[test]
+    fn reasoning_never_reaches_the_reply() {
+        let mut a = Accumulator::default();
+        let mut shown = String::new();
+        for t in [
+            "<think>",
+            "they want the volume",
+            "</think>",
+            "Volume is ",
+            "40%.",
+        ] {
+            if let Some(v) = a
+                .apply(&json!({"choices":[{"delta":{"content":t}}]}))
+                .unwrap()
+            {
+                shown.push_str(&v);
+            }
+        }
+        if let Some(v) = a.flush() {
+            shown.push_str(&v);
+        }
+        assert_eq!(shown, "Volume is 40%.");
+        assert_eq!(a.finish().0, "Volume is 40%.");
     }
 
     #[test]
