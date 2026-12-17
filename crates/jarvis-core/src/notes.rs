@@ -137,7 +137,7 @@ impl Notes {
                 break;
             }
         }
-        out.sort_by(|a, b| b.1.cmp(&a.1));
+        out.sort_by_key(|(_, modified)| std::cmp::Reverse(*modified));
         out
     }
 
