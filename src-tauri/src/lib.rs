@@ -3,7 +3,7 @@
 use jarvis_core::{
     agent::{Agent, Event},
     config::{Config, Prefs, TtsMode, Voice, WakeSensitivity},
-    keys,
+    keys, keyseek,
     llm::Llm,
     sudo::Sudo,
     sys,
@@ -180,6 +180,9 @@ struct AppState {
     /// Stops the running dictation (held Ctrl+Alt+Shift+Space; desktops only).
     #[cfg_attr(mobile, allow(dead_code))]
     dictating: Mutex<Option<oneshot::Sender<()>>>,
+    /// Keys the last look through this computer found, until imported or looked for again.
+    /// The values stay here; the HUD only ever gets them masked.
+    seek: Mutex<Option<Vec<keyseek::Found>>>,
 }
 
 impl AppState {
@@ -900,6 +903,37 @@ async fn unlock_admin(app: AppHandle, password: String) -> Result<PrefsView, Str
     let v = view(&st, &st.cfg.prefs());
     let _ = app.emit("prefs", &v);
     Ok(v)
+}
+
+/// Looks for the user's API keys on this computer and checks each with its provider where
+/// that's free. The HUD gets names, places, masked tails and lengths, never the keys.
+#[tauri::command]
+async fn seek_keys(app: AppHandle) -> Result<serde_json::Value, String> {
+    let st = app.state::<AppState>();
+    let (scan, status, picks) = keyseek::seek(st.llm.http(), project_dir().as_deref()).await;
+    let keys: Vec<serde_json::Value> = scan
+        .found
+        .iter()
+        .zip(&status)
+        .map(|(f, s)| {
+            let mut v = serde_json::to_value(f).unwrap_or_default();
+            v["status"] = json!(s);
+            v["pick"] = json!(picks.contains(&f.id));
+            v
+        })
+        .collect();
+    *lock(&st.seek) = Some(scan.found);
+    Ok(json!({ "files": scan.files, "keys": keys }))
+}
+
+/// Saves the found keys the user ticked (by id) to Darling's key file.
+#[tauri::command]
+fn import_keys(state: tauri::State<'_, AppState>, ids: Vec<usize>) -> Result<Vec<String>, String> {
+    let mut seek = lock(&state.seek);
+    let found = seek.as_ref().ok_or("Look for keys again first.")?;
+    let names = keyseek::import(found, &ids).map_err(|e| e.to_string())?;
+    *seek = None;
+    Ok(names.into_iter().map(String::from).collect())
 }
 
 #[tauri::command]
@@ -1754,6 +1788,26 @@ fn desktop_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// `darling --import-keys [--yes] [--report FILE]`: the install scripts' key import (see
+/// [`keyseek::import_cli`]). Returns the exit code.
+pub fn import_keys_cli(args: &[String]) -> i32 {
+    #[cfg(windows)]
+    if !args.iter().any(|a| a == "--report") {
+        // A Windows app has no console of its own: borrow the one it was started from.
+        unsafe extern "system" {
+            fn AttachConsole(process: u32) -> i32;
+        }
+        // SAFETY: plain Win32 call; ATTACH_PARENT_PROCESS is (DWORD)-1.
+        unsafe {
+            AttachConsole(u32::MAX);
+        }
+    }
+    match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt.block_on(keyseek::import_cli(args)),
+        Err(_) => 1,
+    }
+}
+
 pub fn run() {
     use tracing_subscriber::fmt::writer::MakeWriterExt;
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -1847,6 +1901,7 @@ pub fn run() {
                 mic_missing: AtomicBool::new(false),
                 announce: Mutex::new(VecDeque::new()),
                 dictating: Mutex::new(None),
+                seek: Mutex::new(None),
             });
             let st = handle.state::<AppState>();
             st.apply_speech_prefs(&cfg.prefs());
@@ -1911,6 +1966,8 @@ pub fn run() {
             restart_app,
             open_key_page,
             report_problem,
+            seek_keys,
+            import_keys,
             voice_stop
         ])
         .run(tauri::generate_context!())
