@@ -398,6 +398,47 @@ pub fn quick_schemas() -> Value {
 
 pub const MORE_TOOLS: &str = "more_tools";
 
+/// Tools that drive a desktop: its apps, windows, shell, files and hardware. On a phone
+/// (the iOS build) they answer with [`PHONE_ONLY`] instead of a failed system call.
+const DESKTOP_ONLY: &[&str] = &[
+    "system_status",
+    "find_apps",
+    "open_app",
+    "list_windows",
+    "focus_window",
+    "window_action",
+    "set_volume",
+    "set_brightness",
+    "media",
+    "open_path",
+    "look_at_screen",
+    "take_screenshot",
+    "ui",
+    "type_text",
+    "press_keys",
+    "clipboard",
+    "notify",
+    "list_dir",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "search_files",
+    "find_files",
+    "run_shell",
+    "processes",
+    "kill_process",
+    "network",
+    "power",
+    "focus",
+    "undo",
+];
+
+pub fn desktop_only(name: &str) -> bool {
+    DESKTOP_ONLY.contains(&name)
+}
+
+const PHONE_ONLY: &str = "That needs Darling on a computer. On this phone Darling can talk, search the web, remember things, keep notes and reminders, and check the weather and your calendar.";
+
 /// Sent on every quick request: enough for conversation, the desktop, the web and memory.
 const CORE: &[&str] = &[
     "system_status",
@@ -924,7 +965,11 @@ impl Tools {
 
     pub async fn call(&self, name: &str, args: &Value) -> Value {
         let started = std::time::Instant::now();
-        let result = self.dispatch(name, args).await;
+        let result = if cfg!(target_os = "ios") && desktop_only(name) {
+            err(PHONE_ONLY)
+        } else {
+            self.dispatch(name, args).await
+        };
         safety::audit(
             &self.cfg.data_dir,
             json!({ "tool": name, "args": args, "ok": result["ok"], "denied": result.get("denied"), "ms": started.elapsed().as_millis() as u64 }),
@@ -3139,6 +3184,34 @@ mod tests {
             crate::llm::estimate_tokens(quick_schemas().to_string().len())
         );
         assert!(crate::llm::estimate_tokens(chars) < 2_200, "{chars} chars");
+    }
+
+    #[test]
+    fn desktop_tools_are_marked_for_the_phone_build() {
+        for t in ["run_shell", "ui", "open_app", "power", "write_file"] {
+            assert!(desktop_only(t), "{t}");
+        }
+        for t in [
+            "web_search",
+            "memory",
+            "recall",
+            "weather",
+            "notes",
+            "remind",
+            "email",
+        ] {
+            assert!(!desktop_only(t), "{t}");
+        }
+        // Every name in the list is a real tool.
+        let mut names: Vec<String> = vec![];
+        for set in [quick_schemas(), team_schemas()] {
+            for t in set.as_array().unwrap() {
+                names.push(t["function"]["name"].as_str().unwrap().to_string());
+            }
+        }
+        for t in DESKTOP_ONLY {
+            assert!(names.iter().any(|n| n == t), "{t} is not a tool");
+        }
     }
 
     #[test]
