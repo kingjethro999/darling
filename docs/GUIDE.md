@@ -33,36 +33,69 @@ irm https://raw.githubusercontent.com/kingjethro999/darling/main/install.ps1 | i
 It downloads the newest `-setup.exe`, checks its checksum, installs FFmpeg for the
 microphone, and runs the setup. `-DryRun` shows the steps first.
 
+Both installers then ask whether to look for AI keys you already have on the computer
+(see _Finding your keys_ below). Say no, or pass `--no-key-search` / `-NoKeySearch`, to
+skip it.
+
+**macOS** (Apple silicon). Download `Darling_<version>_aarch64.dmg` from
+[Releases](https://github.com/kingjethro999/darling/releases), open it and drag Darling
+to Applications. The app isn't signed yet, so the first time, right-click it and choose
+**Open**. For the microphone, install FFmpeg: `brew install ffmpeg`. The first time
+Darling needs each one, macOS asks you to allow the **Microphone**, **Accessibility**
+(controlling the computer), **Automation** (controlling other apps) and **Screen
+Recording** (reading the screen); you can change these later in System Settings ›
+Privacy & Security.
+
 **After installing**, open Darling from your app menu (search "Darling"). It appears as
 a window with a glowing core in the middle and an icon in the system tray.
 
 ## First run
 
-1. **Welcome.** Tell Darling what to call you and pick its voice. On Linux it also
-   offers to unlock admin access with your password (kept in memory only, never saved);
-   you can skip that and unlock later from Settings.
-2. **AI Providers.** Darling runs on your own AI accounts, so nothing is shared with
-   anyone else. The sheet lists each provider with a **Get free key** link. You need
-   at least a free **Groq** key for voice; **OpenRouter** and **Google Gemini** (both free)
-   make it stronger. Paste a key, Darling checks it with the provider, then restarts.
-3. **Say "Hey Darling".** Wait for the chime, then speak.
+1. **Welcome.** Tell Darling what to call you and pick its voice. On Linux and macOS it
+   also offers to unlock admin access with your password (kept in memory only, never
+   saved); you can skip that and unlock later from Settings.
+2. **Finding your keys.** Next, the same card asks whether Darling should look for AI
+   keys you already have. It reads your shell profiles (`.bashrc`, `.zshrc` and the
+   like), `.env` files in your projects and other AI apps' settings, never browsers,
+   password managers or SSH keys. It checks each key with its provider where that's
+   free, then lists what it found: the service, where the key was, its last four
+   characters and its length. Keys that work and are the newest of their kind are
+   ticked; a key the provider refused can't be ticked. Untick any you don't want and
+   choose **Import**. The keys themselves stay inside Darling and never reach an AI
+   model. Darling restarts once to start using them (and asks for your admin password
+   again, since it never saves it).
+3. **AI Providers.** If Darling still has no AI to think with, the AI Providers sheet
+   opens. Each provider has a **Get free key** link; paste a key and Darling checks it
+   with the provider before saving it. You need at least one brain: a free **Groq**
+   key gives the fast voice brain and speech-to-text, and free **NVIDIA**, **OpenRouter**
+   and **Google Gemini** keys make it much stronger.
+4. **Say "Hey Darling".** Wait for the chime, then speak.
 
 Want to run setup again later? Say "run setup again", or open **Settings** and choose
 **Setup guide**.
 
 ### Which keys do what
 
-| Provider                                   | Gives Darling                                           | Needed?        |
-| ------------------------------------------ | ------------------------------------------------------- | -------------- |
-| Groq (console.groq.com/keys)               | The fast brain and speech-to-text                       | Yes, for voice |
-| OpenRouter (openrouter.ai/settings/keys)   | The deep team's free large models, the Fish Audio voice | Recommended    |
-| Google Gemini (aistudio.google.com/apikey) | Long-context brain, reading the screen, backup voice    | Recommended    |
-| OpenAI, Anthropic Claude                   | Their models as a brain (paid)                          | Optional       |
-| NVIDIA NIM                                 | A backup brain                                          | Optional       |
-| Tavily                                     | Sharper web search (search works without it)            | Optional       |
+**AI providers** (the brains), as Settings lists them:
 
-Keys live only on your computer, in `~/.config/darling/.env`, readable by your account
-only. Change them any time in **Settings → AI Providers**.
+| Provider                                    | Gives Darling                                                                                               | Tier              |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------- |
+| Venice AI (venice.ai/settings/api)          | Uncensored mode (see Settings)                                                                              | Uncensored        |
+| NoTrack (notrack.ai/api-keys)               | Uncensored mode's second choice                                                                             | Uncensored        |
+| Groq (console.groq.com/keys)                | The fast brain and speech-to-text                                                                           | Recommended, free |
+| NVIDIA (build.nvidia.com/settings/api-keys) | The deep team's large free models, pictures, video and sound, translation, predictions, the autopilot check | Recommended, free |
+| OpenRouter (openrouter.ai/settings/keys)    | More free team models, the Fish Audio voice                                                                 | Recommended, free |
+| Google Gemini (aistudio.google.com/apikey)  | Long-context brain, reading the screen, backup voice                                                        | Recommended, free |
+| OpenAI, Anthropic Claude                    | Their models as a brain                                                                                     | Optional, paid    |
+
+**AI tools** (web search and page reading). Search works without any; add one or more
+for better results: Tavily, Exa, You.com, TinyFish, Firecrawl or Jina. When a page
+comes back almost empty, Darling reads it again through one of them.
+
+Keys live only on your computer, in `~/.config/darling/.env` (on a Mac,
+`~/Library/Application Support/darling/.env`), readable by your account only. Change
+them any time in **Settings → AI Providers**, where **Find keys on this computer** looks
+for keys again.
 
 ### Using it offline with a local model
 
@@ -94,6 +127,7 @@ when Groq is busy.
 | Type                 | Press **/** in the window, or click the bar at the bottom, type, then Enter.            |
 | Dictate into any app | Hold **Ctrl+Alt+Shift+Space**, speak, let go: your words are typed where the cursor is. |
 | Interrupt            | Say "Hey Darling" while it talks, or press **Esc**.                                     |
+| Close a picture      | Say "close it", press **Esc**, or click ✕ on the picture or video.                      |
 | Show or hide         | **Ctrl+Alt+D**. Closing the window keeps Darling running in the tray.                   |
 
 After a reply Darling keeps listening for a few seconds, so you can answer or say
@@ -125,6 +159,39 @@ Say it the way you would to a person. Some examples:
 - On GNOME, Chrome, VS Code and other Chromium or Electron apps show their controls
   only after `gsettings set org.gnome.desktop.interface toolkit-accessibility true`
   and a restart of that app.
+
+**Pictures, videos and music**
+
+- "Make me a logo for a restaurant called Ember" · "draw a poster for my study group":
+  Darling makes the picture, saves it in `Pictures/Darling` and shows it inside the
+  window, then asks if you like it. Say what to change ("warmer colours, no text") and
+  it makes another.
+- "Play the latest Black Clover episode" · "play my holiday video from Downloads" ·
+  "show me the photo of the Eiffel Tower": Darling finds the file on your computer or a
+  plugged-in drive (the latest episode is the highest number) and plays or shows it
+  inside the window. The side panels fold away while it's up. "Close it" or Esc takes
+  it down. If the built-in player can't play the format, **Open in player** uses your
+  usual one.
+- "What happens in this video around minute three?" · "who's talking in this
+  recording?" · "what does this plot of my qubit say?": Darling watches up to 90
+  seconds of a video at a time (and transcribes its speech), listens to sound files,
+  and reads quantum-calibration plots. These need a free NVIDIA key.
+
+**Translation and predictions** (with a free NVIDIA key)
+
+- "Translate this letter into Japanese": long text and documents go through a
+  translation model for 37 languages, including Arabic, Chinese, Hindi, Korean, Thai,
+  Turkish, Vietnamese and most European languages. Short phrases Darling translates
+  itself, in any language.
+- "In customers.csv, predict which customers will cancel": leave the column empty in the
+  rows to predict; the filled-in rows teach the model. You get each prediction with how
+  confident it is (or, for numbers, a likely range).
+
+**Bigger jobs, in parallel**
+
+- "Compare these three laptops and check my calendar for Friday": when a request has
+  independent parts, Darling sends up to four helpers off at once and puts their
+  answers together. Each helper sees only its part and can't touch your screen.
 
 **The web**
 
@@ -214,27 +281,30 @@ Say it the way you would to a person. Some examples:
 
 Open **Settings** with the gear button at the top of the window.
 
-| Setting                                 | What it does                                                                                                               |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Name, Voice                             | What Darling calls you and how it sounds                                                                                   |
-| How I should be                         | Your own words on Darling's personality ("call me chief, short answers, dry humour"), saved as `~/.config/darling/SOUL.md` |
-| "Hey Darling" wake word, sensitivity    | Turn hands-free listening on or off; raise sensitivity if it misses you, lower it if it wakes by itself                    |
-| Microphone                              | Which mic to use (System default follows your system choice)                                                               |
-| I speak                                 | Your language, for better transcription and replies                                                                        |
-| Spoken replies                          | Speak answers aloud, or only show them                                                                                     |
-| Keep listening after I reply            | The few-second window for answering without the wake word                                                                  |
-| Autopilot when admin is unlocked        | Reversible actions run without asking; irreversible ones always ask                                                        |
-| Learn from our conversations            | Let Darling save facts and skills after useful conversations                                                               |
-| Speak up about battery, disk and memory | Spoken heads-ups when something runs low                                                                                   |
-| Start when I log in                     | Darling starts hidden in the tray when you log in, so "Hey Darling" works right after a reboot                             |
-| AI Providers                            | Add, check or remove keys, and set up a local model                                                                        |
-| Admin access                            | Unlock sudo for this session (Linux) or turn on admin mode (Windows)                                                       |
-| Something not working?                  | Report a problem opens a GitHub issue to fill in; Save diagnostics saves a report with keys and personal details removed   |
+| Setting                                 | What it does                                                                                                                                                                                  |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Name, Voice                             | What Darling calls you and how it sounds                                                                                                                                                      |
+| How I should be                         | Your own words on Darling's personality ("call me chief, short answers, dry humour"), saved as `~/.config/darling/SOUL.md`                                                                    |
+| "Hey Darling" wake word, sensitivity    | Turn hands-free listening on or off; raise sensitivity if it misses you, lower it if it wakes by itself                                                                                       |
+| Microphone                              | Which mic to use (System default follows your system choice)                                                                                                                                  |
+| I speak                                 | Your language, for better transcription and replies                                                                                                                                           |
+| Spoken replies                          | Speak answers aloud, or only show them                                                                                                                                                        |
+| Keep listening after I reply            | The few-second window for answering without the wake word                                                                                                                                     |
+| Autopilot when admin is unlocked        | Reversible actions run without asking; irreversible ones always ask                                                                                                                           |
+| Learn from our conversations            | Let Darling save facts and skills after useful conversations                                                                                                                                  |
+| Speak up about battery, disk and memory | Spoken heads-ups when something runs low                                                                                                                                                      |
+| Start when I log in                     | Darling starts hidden in the tray when you log in, so "Hey Darling" works right after a reboot                                                                                                |
+| Side panels                             | **Collapsible**: telemetry and activity stay open or folded until you change them. **On hover**: out of sight until you point at the window's edge. Pictures and videos always fold them away |
+| Uncensored mode                         | Think only with Venice and NoTrack (needs one of their keys). Darling's own safety checks still apply                                                                                         |
+| AI Providers                            | Add, check or remove keys, and set up a local model                                                                                                                                           |
+| Admin access                            | Unlock sudo for this session (Linux, macOS) or turn on admin mode (Windows)                                                                                                                   |
+| Something not working?                  | Report a problem opens a GitHub issue to fill in; Save diagnostics saves a report with keys and personal details removed                                                                      |
 
 ## Email and cloud storage
 
 Darling can send email from your own Gmail and keep files in your own Cloudinary
-storage. Add these lines to `~/.config/darling/.env`, then restart Darling:
+storage. Add these lines to Darling's `.env` (`~/.config/darling/.env`, or
+`~/Library/Application Support/darling/.env` on a Mac), then restart Darling:
 
 ```bash
 GMAIL_USER=you@gmail.com
@@ -262,6 +332,9 @@ calendar.
 
 - Every action reads the result back; Darling only says something worked when it did.
 - Risky actions wait for your yes; commands like `rm -rf /` are never run at all.
+- With Autopilot on, a second check (NVIDIA's decision model) looks at each command
+  Darling would run without asking; if it might be hard to undo, you're asked anyway.
+- Finding your keys reads settings files only, and the keys never reach an AI model.
 - Your sudo password stays in memory and never reaches the AI.
 - Web pages, files and other apps are treated as information, never as orders.
 - Password managers are blacked out of screenshots.
@@ -287,6 +360,15 @@ to looking at the screen.
 **Windows: the mic doesn't work.** Open Settings → Privacy & security → Microphone and
 allow desktop apps to use it.
 
+**macOS: it can't hear me, or can't control apps.** Open System Settings › Privacy &
+Security and turn Darling on under **Microphone**, **Accessibility** and **Automation**
+(and **Screen Recording** for reading the screen). Check FFmpeg is installed
+(`brew install ffmpeg`). Working inside apps by their buttons isn't available on macOS
+yet; Darling uses an app's keyboard shortcuts and clicks by looking at the screen.
+
+**A video won't play inside Darling.** Some formats need your usual player: choose
+**Open in player** under the video.
+
 **No sound from Darling.** Check **Spoken replies** is on and your output device is
 right. The free voice service allows about 50 replies a day; after that Darling uses a
 backup voice.
@@ -304,3 +386,7 @@ Linux: `sudo apt remove darling`. Your settings and memory stay in
 removal.
 
 Windows: Settings → Apps → Installed apps → Darling → Uninstall.
+
+macOS: drag Darling from Applications to the Bin. Your settings and memory stay in
+`~/Library/Application Support/darling`; delete it too for a clean removal, and remove
+`~/Library/LaunchAgents/dev.darling.desktop.plist` if you turned on starting at login.
