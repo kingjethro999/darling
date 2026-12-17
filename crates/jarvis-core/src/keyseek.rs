@@ -598,10 +598,15 @@ pub fn import(found: &[Found], ids: &[usize]) -> anyhow::Result<Vec<&'static str
     Ok(chosen.iter().map(|f| f.name).collect())
 }
 
-/// `darling --import-keys [--yes] [--report FILE]`, for the install scripts: looks for keys,
+/// Exit code of [`import_cli`] when it found keys to import but didn't (no `--yes`, and no
+/// terminal to ask in): the installers then ask and run it again with `--yes`.
+pub const AWAITING_IMPORT: i32 = 3;
+
+/// `jarvis --import-keys [--yes] [--report FILE]`, for the install scripts: looks for keys,
 /// prints what it found (masked), and imports the default picks after asking (or at once
 /// with `--yes`). With `--report` the text goes to that file instead of the terminal (a
-/// Windows app has no console). Returns the exit code.
+/// Windows app has no console). Exit codes: 0 done or nothing to import, 1 the keys couldn't
+/// be saved, 2 the report couldn't be written, [`AWAITING_IMPORT`].
 pub async fn import_cli(args: &[String]) -> i32 {
     use std::io::Write;
     let yes = args.iter().any(|a| a == "--yes");
@@ -659,7 +664,7 @@ pub async fn import_cli(args: &[String]) -> i32 {
         use std::io::IsTerminal;
         if !std::io::stdin().is_terminal() {
             let _ = writeln!(out, "Run again with --yes to import: {}.", names.join(", "));
-            return 0;
+            return AWAITING_IMPORT;
         }
         print!("Import the keys marked + ({})? [Y/n] ", names.join(", "));
         let _ = std::io::stdout().flush();

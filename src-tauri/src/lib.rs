@@ -1788,7 +1788,7 @@ fn desktop_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
-/// `darling --import-keys [--yes] [--report FILE]`: the install scripts' key import (see
+/// `jarvis --import-keys [--yes] [--report FILE]`: the install scripts' key import (see
 /// [`keyseek::import_cli`]). Returns the exit code.
 pub fn import_keys_cli(args: &[String]) -> i32 {
     #[cfg(windows)]
