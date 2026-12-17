@@ -340,8 +340,8 @@ pub fn schemas() -> Value {
         ),
         f(
             "memory",
-            "Lasting memory. user: about the user; memory: projects, setup, lessons. No secrets.",
-            json!({"type":"object","properties":{"action":{"type":"string","enum":["add","replace","remove"]},"target":{"type":"string","enum":["user","memory"]},"text":{"type":"string"},"old_text":{"type":"string","description":"text in entry to change"}},"required":["action","target"]})
+            "Lasting memory. user: about the user; memory: projects, setup, lessons. No secrets. operations: several changes at once, checked against the size limit together (free room and add in one call).",
+            json!({"type":"object","properties":{"action":{"type":"string","enum":["add","replace","remove"]},"target":{"type":"string","enum":["user","memory"]},"text":{"type":"string"},"old_text":{"type":"string","description":"text in entry to change"},"operations":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string"},"text":{"type":"string"},"old_text":{"type":"string"}}}}},"required":["target"]})
         ),
     ])
 }
@@ -1077,15 +1077,7 @@ impl Tools {
                 self.find_files(s(a, "name").unwrap_or(""), s(a, "path").unwrap_or("~"))
                     .await
             }
-            "memory" => match s(a, "target").and_then(Target::parse) {
-                Some(t) => self.memory.apply(
-                    s(a, "action").unwrap_or(""),
-                    t,
-                    a.get("text").and_then(Value::as_str).unwrap_or(""),
-                    a.get("old_text").and_then(Value::as_str).unwrap_or(""),
-                ),
-                None => err("target must be user or memory"),
-            },
+            "memory" => self.memory_tool(a),
             "skills" => self.skills_tool(a).await,
             "recall" => {
                 let hits = crate::learn::Archive::new(self.memory.dir())
@@ -2191,17 +2183,40 @@ impl Tools {
 
     /// The background learner's dispatcher: memory and Darling's own skills, written without
     /// asking (nothing here can leave the machine or touch anything else), and audited.
+    /// One change (action, text, old_text) or several at once (operations).
+    fn memory_tool(&self, a: &Value) -> Value {
+        let Some(t) = s(a, "target").and_then(Target::parse) else {
+            return err("target must be user or memory");
+        };
+        let field = |o: &'_ Value, k: &str| -> String {
+            o.get(k).and_then(Value::as_str).unwrap_or("").to_string()
+        };
+        let ops: Vec<(String, String, String)> = match a.get("operations").and_then(Value::as_array)
+        {
+            Some(list) => list
+                .iter()
+                .map(|o| {
+                    // Hermes names the new text "content"; accept either.
+                    let text = if o.get("text").is_some() {
+                        field(o, "text")
+                    } else {
+                        field(o, "content")
+                    };
+                    (field(o, "action"), text, field(o, "old_text"))
+                })
+                .collect(),
+            None => vec![(field(a, "action"), field(a, "text"), field(a, "old_text"))],
+        };
+        let ops: Vec<crate::memory::Op> = ops
+            .iter()
+            .map(|(action, text, old)| crate::memory::Op { action, text, old })
+            .collect();
+        self.memory.apply_all(t, &ops)
+    }
+
     pub async fn learn_call(&self, name: &str, a: &Value) -> Value {
         let result = match (name, s(a, "action").unwrap_or("")) {
-            ("memory", _) => match s(a, "target").and_then(Target::parse) {
-                Some(t) => self.memory.apply(
-                    s(a, "action").unwrap_or(""),
-                    t,
-                    a.get("text").and_then(Value::as_str).unwrap_or(""),
-                    a.get("old_text").and_then(Value::as_str).unwrap_or(""),
-                ),
-                None => err("target must be user or memory"),
-            },
+            ("memory", _) => self.memory_tool(a),
             ("skills", "save") => self.skills.save(
                 s(a, "name").unwrap_or(""),
                 s(a, "description").unwrap_or(""),

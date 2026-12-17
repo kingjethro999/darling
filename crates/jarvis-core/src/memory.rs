@@ -127,6 +127,89 @@ fn join(entries: &[String]) -> String {
     entries.join(DELIMITER)
 }
 
+/// One change to a memory store.
+#[derive(Debug, Clone, Copy)]
+pub struct Op<'a> {
+    /// add, replace or remove.
+    pub action: &'a str,
+    pub text: &'a str,
+    /// Words from the entry to replace or remove.
+    pub old: &'a str,
+}
+
+fn find(entries: &[String], needle: &str) -> Result<usize, String> {
+    let needle = needle.trim().to_lowercase();
+    if needle.is_empty() {
+        return Err("old_text is required to pick the entry.".into());
+    }
+    let hits: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.to_lowercase().contains(&needle))
+        .map(|(i, _)| i)
+        .collect();
+    match hits.as_slice() {
+        [i] => Ok(*i),
+        [] => Err("No entry contains that text.".into()),
+        _ => Err("Several entries match; quote more of the one you mean.".into()),
+    }
+}
+
+/// Applies one change to `entries` in place.
+fn apply_one(entries: &mut Vec<String>, op: &Op<'_>) -> Result<(), String> {
+    match op.action {
+        "add" | "replace" => {
+            let text = op.text.trim();
+            if text.is_empty() {
+                return Err("text is required".into());
+            }
+            if let Some(why) = scan(text) {
+                return Err(why.into());
+            }
+            if op.action == "replace" && op.old.trim().is_empty() {
+                // No old_text (weaker models often omit it): update the entry this one
+                // most resembles, if any resembles it enough.
+                let new = words(text);
+                let best = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| (i, covered(&words(e), &new)))
+                    .max_by(|a, b| a.1.total_cmp(&b.1));
+                match best {
+                    Some((i, score)) if score >= 0.4 => entries[i] = text.to_string(),
+                    _ => return Err("No entry resembles this; use add, or give old_text.".into()),
+                }
+            } else if op.action == "replace" {
+                let i = find(entries, op.old)?;
+                entries[i] = text.to_string();
+            } else {
+                // Keep one entry per fact: a new entry already covered by an old one is a
+                // duplicate (nothing to do); one that extends an old entry replaces it.
+                let new = words(text);
+                if entries
+                    .iter()
+                    .any(|e| covered(&new, &words(e)) >= SAME_FACT)
+                {
+                    return Ok(());
+                }
+                match entries
+                    .iter()
+                    .position(|e| covered(&words(e), &new) >= SAME_FACT)
+                {
+                    Some(i) => entries[i] = text.to_string(),
+                    None => entries.push(text.to_string()),
+                }
+            }
+        }
+        "remove" => {
+            let i = find(entries, op.old)?;
+            entries.remove(i);
+        }
+        _ => return Err("action must be add, replace or remove".into()),
+    }
+    Ok(())
+}
+
 impl Memory {
     pub fn new(data_dir: &Path) -> Memory {
         let mut shared = vec![];
@@ -183,84 +266,42 @@ impl Memory {
 
     /// Adds, replaces or removes one entry. Returns the tool result.
     pub fn apply(&self, action: &str, t: Target, text: &str, old: &str) -> Value {
+        self.apply_all(t, &[Op { action, text, old }])
+    }
+
+    /// Applies several changes to one store at once (Hermes' batch): they succeed or fail
+    /// together, and the size limit is checked on the result, so stale entries can be
+    /// removed and a new one added in the same call even when the store is full.
+    pub fn apply_all(&self, t: Target, ops: &[Op<'_>]) -> Value {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut entries = self.entries(t);
-        let find = |entries: &[String], needle: &str| -> Result<usize, String> {
-            let needle = needle.trim().to_lowercase();
-            if needle.is_empty() {
-                return Err("old_text is required to pick the entry.".into());
-            }
-            let hits: Vec<usize> = entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.to_lowercase().contains(&needle))
-                .map(|(i, _)| i)
-                .collect();
-            match hits.as_slice() {
-                [i] => Ok(*i),
-                [] => Err("No entry contains that text.".into()),
-                _ => Err("Several entries match; quote more of the one you mean.".into()),
-            }
-        };
-        match action {
-            "add" | "replace" => {
-                let text = text.trim();
-                if text.is_empty() {
-                    return json!({ "ok": false, "error": "text is required" });
-                }
-                if let Some(why) = scan(text) {
-                    return json!({ "ok": false, "error": why });
-                }
-                if action == "replace" && old.trim().is_empty() {
-                    // No old_text (weaker models often omit it): update the entry this one
-                    // most resembles, if any resembles it enough.
-                    let new = words(text);
-                    let best = entries
-                        .iter()
-                        .enumerate()
-                        .map(|(i, e)| (i, covered(&words(e), &new)))
-                        .max_by(|a, b| a.1.total_cmp(&b.1));
-                    match best {
-                        Some((i, score)) if score >= 0.4 => entries[i] = text.to_string(),
-                        _ => {
-                            return json!({ "ok": false, "error": "No entry resembles this; use add, or give old_text." });
-                        }
-                    }
-                } else if action == "replace" {
-                    match find(&entries, old) {
-                        Ok(i) => entries[i] = text.to_string(),
-                        Err(e) => return json!({ "ok": false, "error": e }),
-                    }
+        if ops.is_empty() {
+            return json!({ "ok": false, "error": "No changes given." });
+        }
+        let before = self.entries(t);
+        let mut entries = before.clone();
+        for (i, op) in ops.iter().enumerate() {
+            if let Err(e) = apply_one(&mut entries, op) {
+                let error = if ops.len() == 1 {
+                    e
                 } else {
-                    // Keep one entry per fact: a new entry already covered by an old one is a
-                    // duplicate; one that extends an old entry replaces it.
-                    let new = words(text);
-                    if let Some(e) = entries
-                        .iter()
-                        .find(|e| covered(&new, &words(e)) >= SAME_FACT)
-                    {
-                        return json!({ "ok": true, "note": "Already remembered.", "entry": e });
-                    }
-                    match entries
-                        .iter()
-                        .position(|e| covered(&words(e), &new) >= SAME_FACT)
-                    {
-                        Some(i) => entries[i] = text.to_string(),
-                        None => entries.push(text.to_string()),
-                    }
-                }
+                    format!("Change {} of {}: {e} Nothing was saved.", i + 1, ops.len())
+                };
+                return json!({ "ok": false, "error": error });
             }
-            "remove" => match find(&entries, old) {
-                Ok(i) => {
-                    entries.remove(i);
-                }
-                Err(e) => return json!({ "ok": false, "error": e }),
-            },
-            _ => return json!({ "ok": false, "error": "action must be add, replace or remove" }),
+        }
+        if entries == before {
+            return json!({ "ok": true, "note": "Already remembered." });
         }
         let used = join(&entries).chars().count();
         if used > t.limit() {
-            return json!({ "ok": false, "error": format!("Memory would be {used}/{} characters. Replace or remove an older entry first.", t.limit()) });
+            return json!({
+                "ok": false,
+                "error": format!(
+                    "That would make this store {used}/{} characters, so nothing was saved. In one call (operations), remove or shorten stale entries and add the new one.",
+                    t.limit()
+                ),
+                "entries": before,
+            });
         }
         if let Err(e) = self.save(t, &entries) {
             return json!({ "ok": false, "error": e.to_string() });
@@ -445,6 +486,63 @@ mod tests {
         let big = "x".repeat(MEMORY_LIMIT + 1);
         assert_eq!(m.apply("add", Target::Memory, &big, "")["ok"], false);
         assert!(m.entries(Target::Memory).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_batch_frees_room_and_adds_in_one_go() {
+        let (m, dir) = temp();
+        let filler = "y".repeat(USER_LIMIT - 40);
+        assert_eq!(m.apply("add", Target::User, &filler, "")["ok"], true);
+        // On its own the new fact doesn't fit; the refusal shows what is there.
+        let full = m.apply(
+            "add",
+            Target::User,
+            "Prefers voice replies under ten seconds",
+            "",
+        );
+        assert_eq!(full["ok"], false);
+        assert!(full["error"].as_str().unwrap().contains("operations"));
+        assert_eq!(full["entries"].as_array().unwrap().len(), 1);
+        // Removing the stale entry in the same call makes room.
+        let r = m.apply_all(
+            Target::User,
+            &[
+                Op {
+                    action: "remove",
+                    text: "",
+                    old: "yyyy",
+                },
+                Op {
+                    action: "add",
+                    text: "Prefers voice replies under ten seconds",
+                    old: "",
+                },
+            ],
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(
+            m.entries(Target::User),
+            vec!["Prefers voice replies under ten seconds"]
+        );
+        // One bad change cancels the whole batch.
+        let r = m.apply_all(
+            Target::User,
+            &[
+                Op {
+                    action: "add",
+                    text: "Lives in Abuja",
+                    old: "",
+                },
+                Op {
+                    action: "remove",
+                    text: "",
+                    old: "no such entry",
+                },
+            ],
+        );
+        assert!(r["error"].as_str().unwrap().starts_with("Change 2 of 2"));
+        assert_eq!(m.entries(Target::User).len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 
