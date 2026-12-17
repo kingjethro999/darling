@@ -954,7 +954,9 @@ async fn seek_keys(app: AppHandle) -> Result<serde_json::Value, String> {
 /// can't play). Only that file: the HUD names no path.
 #[tauri::command]
 async fn open_shown(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    let path = lock(&state.shown).clone().ok_or("Nothing is on the stage.")?;
+    let path = lock(&state.shown)
+        .clone()
+        .ok_or("Nothing is on the stage.")?;
     let out = jarvis_core::sys::open(&path.to_string_lossy()).await;
     if out.ok {
         Ok(())
