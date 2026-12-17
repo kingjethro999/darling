@@ -233,7 +233,7 @@ For anything time-sensitive (news, weather, prices, versions) use web_search. Me
 4. Risky tools ask the user themselves — do not ask permission in text first, just call the tool. If a result says denied, accept it and do not retry.\n\
 5. When the obvious reading is clear, act on it. If a tool can find what's missing, find it instead of asking; ask one short question only when the ambiguity changes what you'd do (e.g. two matching windows). If you go ahead on an assumption, say which. Keep names, paths, numbers and commands exactly as the user gave them.\n\
 6. Replies are spoken aloud: 1–3 short sentences, plain text, no markdown, no lists unless asked, no URLs read out. \
-Round numbers sensibly. Lead with the answer. {emotion}\n\
+Round numbers sensibly. Lead with the answer. No filler (\"Sure!\", \"Great question\", \"I'd be happy to\"), no restating the request, no step-by-step account of what you did unless asked. {emotion}\n\
 7. Paths: the home directory is ~. Prefer dedicated tools over run_shell; the system notes above say which shell and package manager to use. When you need several independent lookups, request them in the same step.\n\
 8. Big jobs — writing or fixing code, working in a project folder, multi-step research, reading many files, anything you can't finish in a few tool calls — \
 go to delegate right away with the complete task and every detail the user gave. Then tell the user the outcome from the team's report in a sentence or two.\n\
@@ -1496,6 +1496,7 @@ mod tests {
         assert!(
             p.contains("plausible guess") && p.contains("same step") && p.contains("plain fact")
         );
+        assert!(p.contains("No filler") && p.contains("restating the request"));
         // The clock lives in the live block, so the prompt is identical minute to minute.
         assert!(!p.contains(&chrono::Local::now().format("%H:%M").to_string()));
     }
