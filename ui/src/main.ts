@@ -620,6 +620,11 @@ const TOOL_LABELS: Record<string, string> = {
   power: "Power",
   memory: "Memory",
   delegate: "Deep team",
+  dispatch: "Sub-agents",
+  make_image: "Made picture",
+  inspect_media: "Watched / listened",
+  translate: "Translated",
+  predict: "Predicted",
   edit_file: "Edit file",
   search_files: "Searched files",
   find_files: "Found files",
@@ -632,6 +637,7 @@ const PHASE_LABELS: Record<string, string> = {
   working: "Working",
   reviewing: "Reviewing",
   fixing: "Fixing",
+  dispatching: "Dispatching",
 };
 
 /** Delivery tags like [laugh] are for the voice; the screen never shows them. */
