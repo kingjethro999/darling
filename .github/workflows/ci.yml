@@ -108,3 +108,20 @@ jobs:
         run: python3 scripts/version_bump.py --check
       - name: Bump-logic unit tests
         run: python3 scripts/test_version_bump.py
+
+  installers:
+    # Both install scripts run on users' machines straight from main, so they must at least
+    # parse; shellcheck also catches the classic shell mistakes.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check install.sh
+        run: |
+          bash -n install.sh
+          shellcheck -S warning install.sh
+      - name: Parse install.ps1
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { Write-Error "$($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
