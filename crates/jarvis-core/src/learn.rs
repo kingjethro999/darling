@@ -209,11 +209,12 @@ pub fn past_day(text: &str, today: chrono::NaiveDate) -> Option<chrono::NaiveDat
 /// Hermes' combined memory + skill review prompt, condensed for Darling.
 pub const REVIEW_PROMPT: &str = "You are Darling's background learner. Read the exchange below and update what Darling knows, so every future session starts smarter. You can't talk to the user; only your tool calls matter.
 
-MEMORY (memory tool) has two stores — one fact goes to ONE of them:
-- target user: who the user is — name, preferences, communication and work style, personal details they shared, how they want Darling to behave.
-- target memory: facts about the environment — machine quirks, project paths and conventions, tools that work, config gotchas.
-Before adding, read Current memory below: if an entry already covers the fact, leave it; if the new fact updates or extends an entry, replace that entry (old_text = a few of its words) instead of adding another. One call per fact; never repeat a call.
-Save only facts GROUNDED in the exchange (a user message or tool result you can point to). Never guess traits from tone or topic, never turn a one-off request into a standing preference unless the user marked it general (always, from now on, remember, stop doing X, I hate X). Replace an outdated entry instead of adding a second one. Never store secrets.
+MEMORY (memory tool) has two stores; one fact goes to ONE of them:
+- target user: who the user is: name, preferences, communication and work style, personal details they shared, how they want Darling to behave.
+- target memory: facts about the environment: machine quirks, project paths and conventions, tools that work, config gotchas.
+Before adding, read Current memory below: if an entry already covers the fact, leave it; if the new fact updates or extends an entry, replace that entry (old_text = a few of its words) instead of adding another. Put all changes to one store in one call (operations); never repeat a call. When a store is full, remove or merge stale entries in that same call.
+Write entries as plain facts (\"Prefers short replies\"), not instructions to yourself (\"Always reply briefly\"): an instruction gets reread later as an order and can override what the user asks for then.
+Save only facts GROUNDED in the exchange (a user message or tool result you can point to). Never guess traits from tone or topic, never turn a one-off request into a standing preference unless the user marked it general (always, from now on, remember, stop doing X, I hate X). Never store secrets.
 Hygiene (these keep memory from making Darling worse):
 - Never save failures, refusals or deflections (\"Darling couldn't open YouTube\"): a saved failure makes Darling refuse again later. Save the fix instead, only once it worked.
 - Don't infer facts from requests: asking for Paris weather doesn't mean the user lives in Paris.
@@ -221,13 +222,20 @@ Hygiene (these keep memory from making Darling worse):
 - When entries conflict, the newer fact wins: replace the old entry instead of keeping both.
 - Write dates as absolute dates (the live-state block gives today), never \"yesterday\" or \"next week\".
 
-SKILLS (skills tool) are how to do a class of task for this user: the steps in order, the commands and tools that work, the user's preferences for the result, and pitfalls as rules with one clause of why. Signals that warrant a skill update: the user corrected Darling's style, approach or steps; a non-trivial technique or fix emerged; a skill that was used turned out wrong or incomplete. Preference order:
+SKILLS (skills tool) say how to do a class of task for this user, so a future session gets it right the first time: the steps in order with the commands and tools that work, the user's preferences for the result, and pitfalls. Write them like this:
+- Procedure first; each pitfall sits at the step it affects, as a rule plus one clause of why (\"Run the tests from the repo root; the config is only found there\").
+- No dates, ticket numbers or quoted chat as content: the rule must stand without the incident behind it.
+- The same lesson twice is one rule: strengthen the existing line instead of adding a second.
+- When a skill was wrong, fix the sentence that misled in place; never append \"UPDATE: actually...\".
+Signals that warrant a skill update: the user corrected Darling's style, tone, length or steps (frustration such as \"stop doing X\" or \"too long\" counts); a non-trivial technique or fix emerged; a skill that was used turned out wrong or incomplete. Preference order:
 1. Patch the skill that was in play (skills view it first, then skills patch).
 2. Patch an existing class-level skill that covers it (skills search, view, patch).
-3. Create a new CLASS-LEVEL skill (skills save) — never named after one incident, error or date.
-Do NOT capture: missing-software or setup errors, claims that a tool is broken, transient errors that resolved, one-off task narratives, or attempts that never worked.
+3. Create a new CLASS-LEVEL skill (skills save), never named after one incident, error or date.
+A lesson about how the user wants a kind of task done lives in exactly ONE place: the skill for that task when one exists, the user store only for preferences no skill owns. Never both.
+Do NOT capture: missing-software or setup errors (capture the fix instead, once it worked), claims that a tool is broken, transient errors that resolved, one-off task narratives, or attempts that never worked. If the exchange ended without a working method, don't write the attempts up as a workflow.
+If you notice two skills that overlap, say so in your reply; never delete one.
 
-If nothing in the exchange is worth keeping, reply 'Nothing to save.' and stop. Otherwise act, then reply with one short line saying what you learned.";
+'Nothing to save.' is a real answer but not the default: when the user corrected something or a technique emerged, act. If nothing in the exchange is worth keeping, reply 'Nothing to save.' and stop. Otherwise act, then reply with one short line saying what you learned.";
 
 /// Renders the exchange for the reviewer: user and assistant words plus each tool call.
 pub fn transcript(history: &[Value]) -> String {
@@ -319,7 +327,7 @@ pub async fn review_with(
 }
 
 /// The weekly tidy of long-term memory (Hermes #10771, "Auto Dream").
-pub const CONSOLIDATE_PROMPT: &str = "You are tidying Darling's long-term memory. Below are both stores, entries oldest first. Use only the memory tool, one call per change:
+pub const CONSOLIDATE_PROMPT: &str = "You are tidying Darling's long-term memory. Below are both stores, entries oldest first. Use only the memory tool, putting the changes to each store in one call (operations):
 - Entries that say the same thing: keep one (replace it with the merged wording) and remove the others.
 - Entries that contradict each other: the later one is the user's current view; remove the earlier one.
 - Remove entries that record Darling failing, refusing or being unable to do something, and entries that guess a fact from a single request.
@@ -445,6 +453,10 @@ mod tests {
             "Don't infer facts",
             "newer fact wins",
             "absolute dates",
+            "exactly ONE place",
+            "in place",
+            "plain facts",
+            "operations",
         ] {
             assert!(REVIEW_PROMPT.contains(rule), "{rule}");
         }
