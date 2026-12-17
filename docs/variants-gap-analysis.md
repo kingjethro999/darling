@@ -50,6 +50,38 @@ about a dragged screen area, a memory viewer in Settings, installing skills from
 a lite mode for very small local models, prompt evals, the ambient transcript, and
 non-English fast-path commands (the model itself answers in any language).
 
+### Third pass (2026-12-17): Hermes Agent's core, read module by module
+
+Hermes is about 391,000 lines of Python (without tests), far more than one person can read
+line by line in a day, so this pass read in full the modules that make its agent loop and
+learning work: `agent/system_prompt.py`, `agent/prompt_builder.py` (every guidance block),
+`agent/conversation_loop.py`, `agent/tool_guardrails.py`, `agent/repetition_guard.py`,
+`agent/empty_response_guard.py`, `agent/think_scrubber.py`, the argument repair in
+`agent/message_sanitization.py`, the memory and session-search tool schemas,
+`tools/todo_tool.py`, `agent/review_signals.py`, the prompts in
+`agent/background_review.py`, and the heads of the curator, micro-compaction,
+checkpoint, subdirectory-hint and verify-on-stop modules.
+
+| Item                                                                                | Hermes module                                    | Status                                                              |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------- |
+| Hide `<think>` reasoning from replies and speech                                    | `think_scrubber.py`                              | Done: `think.rs`                                                    |
+| Repair malformed tool arguments; refuse cut-off calls                               | `message_sanitization.py`                        | Done: `args.rs`                                                     |
+| Stop a reply stuck in a repetition loop                                             | `repetition_guard.py`                            | Done: `runaway.rs`                                                  |
+| Loop guard: repeated failures, unchanged lookups, repeated side effects, cycles     | `tool_guardrails.py`                             | Done: `guard.rs`, all brains                                        |
+| Misspelt tool names folded; "did you mean"                                          | `conversation_loop.py`                           | Done                                                                |
+| Prompt guidance: no invented results, batch lookups, plain-fact memory, no filler   | `prompt_builder.py`                              | Done (quick brain and team worker)                                  |
+| Independent read-only calls run concurrently                                        | `prompt_builder.py` (parallel calls)             | Done                                                                |
+| User-written persona (SOUL.md)                                                      | `prompt_builder.load_soul_md`                    | Done, with a Settings field                                         |
+| Memory changes in one atomic batch; full store lists its entries                    | `memory_tool.py`                                 | Done                                                                |
+| Recall: browse, filter by day, rare words rank higher                               | `session_search_tool.py`                         | Done (word ranking, not SQLite FTS5)                                |
+| Learner rules: one place per lesson, fix in place, no failed attempts as a workflow | `background_review.py`                           | Done                                                                |
+| Project notes (AGENTS.md, CLAUDE.md) when the team enters a folder                  | `subdirectory_hints.py`                          | Done: `hints.rs`                                                    |
+| Run what was changed before reporting                                               | `verification_stop.py`                           | Done                                                                |
+| Long tool results kept whole in a file                                              | `tool_guardrails.py` (spillover)                 | Done                                                                |
+| Undo file changes                                                                   | `checkpoints/manager.py`                         | Done as file copies, not a shadow git store                         |
+| Todo list tool, clarify tool, LSP diagnostics, mixture-of-agents, side questions    | `todo_tool.py`, `clarify_tool.py`, `lsp/`, …     | Not built: the team's plan and the voice follow-up cover most of it |
+| Credential pools, prompt-cache warming, provider adapters, the messaging gateway    | `credential_pool/`, `prompt_cache_*`, `gateway/` | Not built: Darling uses OpenAI-compatible endpoints and one desktop |
+
 ## The projects
 
 | #    | Repo                                          |   Stars | Issues (open/closed) | Stack                                   | Last push         | What it is                                                                                                                                                         |
