@@ -491,7 +491,11 @@ async fn notify_desktop(title: &str, body: &str) {
     {
         jarvis_core::win::notify(title, body).await;
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        jarvis_core::mac::notify(title, body).await;
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = sys::run(
             "notify-send",
@@ -1171,6 +1175,17 @@ fn play(sound: &Option<PathBuf>, volume: f32) {
             .spawn();
         return;
     }
+    // macOS: afplay ships with the system.
+    #[cfg(target_os = "macos")]
+    if let Some(path) = sound {
+        let _ = std::process::Command::new("afplay")
+            .args(["-v", &volume.clamp(0.0, 1.0).to_string()])
+            .arg(path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        return;
+    }
     if let Some(path) = sound {
         let _ = std::process::Command::new("pw-play")
             .arg(format!("--volume={volume}"))
@@ -1319,7 +1334,9 @@ fn start_dictation(app: &AppHandle) {
                 let ok = jarvis_core::win::send_keys(&jarvis_core::win::sendkeys_text(&t))
                     .await
                     .ok;
-                #[cfg(not(windows))]
+                #[cfg(target_os = "macos")]
+                let ok = jarvis_core::mac::send_text(&t).await.ok;
+                #[cfg(not(any(windows, target_os = "macos")))]
                 let ok = sys::run(
                     "xdotool",
                     &["type", "--delay", "4", "--", &t],
