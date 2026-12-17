@@ -1829,3 +1829,121 @@ kbd {
 .keys-note {
   line-height: 1.5;
 }
+
+/* Key seeking: keys found on this computer, one tickable row each. The HUD only ever has
+   a key's name, where it was found, its last four characters and its length. */
+.found-list {
+  list-style: none;
+  display: grid;
+}
+.found-row + .found-row {
+  border-top: 1px solid var(--line);
+}
+.found-label {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  grid-template-areas:
+    "box name tail status"
+    ". from from from";
+  align-items: center;
+  gap: 3px 10px;
+  padding: 10px 2px;
+  cursor: pointer;
+}
+.found-label:has(input:disabled) {
+  cursor: default;
+}
+.found-label input {
+  grid-area: box;
+}
+.found-name {
+  grid-area: name;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+.found-tail {
+  grid-area: tail;
+  font: 500 12px var(--mono);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.found-status {
+  grid-area: status;
+  font: 500 11.5px var(--mono);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.found-status[data-tone="ok"] {
+  color: var(--accent);
+}
+.found-status[data-tone="bad"] {
+  color: var(--amber);
+}
+.found-from {
+  grid-area: from;
+  font-size: 12px;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.found-label:has(input:disabled) :is(.found-name, .found-tail) {
+  color: var(--text-3);
+}
+/* A hairline square that fills with the accent when ticked. */
+.found-label input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border-radius: 5px;
+  border: 1.5px solid var(--line-strong);
+  background: rgba(0, 0, 0, 0.32) center / 12px 12px no-repeat;
+  cursor: inherit;
+  transition:
+    background-color 120ms,
+    border-color 120ms;
+}
+.found-label input[type="checkbox"]:checked {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.3 2.3 4.7-5' fill='none' stroke='%23032029' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+.found-label input[type="checkbox"]:disabled {
+  opacity: 0.4;
+}
+.found-label input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.found-label:hover input[type="checkbox"]:not(:disabled):not(:checked) {
+  border-color: var(--text-2);
+}
+#ob-seek-status[data-tone="error"] {
+  color: var(--amber);
+}
+.seek-row {
+  border-top: 0;
+  padding-top: 0;
+}
+.seek-body {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 8px;
+}
+.seek-body:empty {
+  display: none;
+}
+.seek-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.seek-actions .btn {
+  height: 34px;
+  padding: 0 16px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .found-label input[type="checkbox"] {
+    transition: none;
+  }
+}

@@ -6,6 +6,15 @@
 // server) lets Darling think with no internet.
 
 import { backend } from "./backend";
+import {
+  foundList,
+  importKeys,
+  listNames,
+  seekKeys,
+  summary,
+  ticked,
+  type FoundKey,
+} from "./seek";
 import { place, springTo } from "./springs";
 
 type Tier = "uncensored" | "recommended" | "optional";
@@ -57,6 +66,10 @@ let resolveClose: (() => void) | null = null;
 let lastFocus: HTMLElement | null = null;
 /** First run (`setup`) or Settings (`manage`). */
 let sheetMode: "setup" | "manage" = "manage";
+/** The last look for keys on this computer, until its keys are imported or it's redone. */
+let seekFound: FoundKey[] | null = null;
+/** What the last import did, shown in the find-keys row. */
+let seekNote = "";
 
 export const keysOpen = () => !scrim.hidden;
 
@@ -89,6 +102,8 @@ export async function openKeys(mode: "setup" | "manage"): Promise<void> {
       : "Add, replace or remove the AI providers Darling uses, in the cloud or on this computer.";
   laterBtn.textContent = mode === "setup" ? "Later" : "Done";
   sheetMode = mode;
+  seekFound = null;
+  seekNote = "";
   render();
   lastFocus = document.activeElement as HTMLElement | null;
   scrim.hidden = false;
@@ -135,7 +150,7 @@ function groupHead(text: string, section = false): HTMLLIElement {
 }
 
 function render() {
-  list.replaceChildren(groupHead("AI providers", true));
+  list.replaceChildren(seekRow(), groupHead("AI providers", true));
   const providers = keys.filter((k) => k.kind === "provider");
   for (const tier of TIER_ORDER) {
     const group = providers.filter((k) => k.tier === tier);
@@ -153,6 +168,107 @@ function render() {
     for (const k of tools) list.append(row(k));
   }
   syncRestart();
+}
+
+/** The find-keys row: look through this computer's settings files for keys the user
+ *  already has, then tick the ones to import. */
+function seekRow(): HTMLLIElement {
+  const li = el("li", "key-row seek-row");
+  li.dataset.env = "SEEK";
+  const info = el("div", "key-info");
+  info.append(
+    el("div", "key-name", "Find keys on this computer"),
+    el(
+      "p",
+      "key-purpose",
+      "Darling looks through shell profiles, .env files and other AI apps' settings for keys you already have. The keys never reach an AI model; you see only their last four characters.",
+    ),
+  );
+  const side = el("div", "key-side");
+  const look = el(
+    "button",
+    seekFound ? "text-btn seek-look" : "btn seek-look",
+    seekFound ? "Look again" : "Look",
+  );
+  look.type = "button";
+  side.append(look);
+  const body = el("div", "seek-body");
+  const msg = el("p", "key-msg", seekNote);
+  msg.setAttribute("role", "status");
+  msg.dataset.tone = seekNote ? "ok" : "";
+  body.append(msg);
+  if (seekFound?.some((k) => !k.saved)) {
+    const found = foundList(seekFound, () => syncSeekImport(li));
+    const actions = el("div", "seek-actions");
+    const imp = el("button", "btn accent seek-import", "Import");
+    imp.type = "button";
+    actions.append(imp);
+    body.append(found, actions);
+  }
+  li.append(info, side, body);
+  if (seekFound) syncSeekImport(li);
+  return li;
+}
+
+function syncSeekImport(li: HTMLElement) {
+  const found = li.querySelector<HTMLElement>(".found-list");
+  const imp = li.querySelector<HTMLButtonElement>(".seek-import");
+  if (!found || !imp || !seekFound) return;
+  const n = ticked(found, seekFound).length;
+  imp.disabled = n === 0;
+  imp.textContent = n ? `Import ${n} key${n === 1 ? "" : "s"}` : "Import";
+}
+
+async function look(li: HTMLElement) {
+  const btn = $<HTMLButtonElement>(".seek-look", li);
+  const msg = $(".key-msg", li);
+  btn.disabled = true;
+  btn.textContent = "Looking…";
+  msg.dataset.tone = "";
+  msg.textContent =
+    "Looking through your settings files, then asking each provider whether its key still works…";
+  try {
+    const r = await seekKeys();
+    seekFound = r.keys;
+    seekNote = summary(r);
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = seekFound ? "Look again" : "Look";
+    msg.dataset.tone = "error";
+    msg.textContent = `Couldn't look just now: ${e}`;
+    return;
+  }
+  const fresh = seekRow();
+  $(".key-msg", fresh).dataset.tone = "";
+  li.replaceWith(fresh);
+  const found = fresh.querySelector<HTMLElement>(".found-list");
+  if (found) {
+    place(found, { opacity: 0, y: -4 });
+    springTo(found, { opacity: 1, y: 0, response: 0.3 });
+  }
+  seekNote = "";
+}
+
+async function importFound(li: HTMLElement) {
+  const found = li.querySelector<HTMLElement>(".found-list");
+  if (!found || !seekFound) return;
+  const chosen = ticked(found, seekFound);
+  const imp = $<HTMLButtonElement>(".seek-import", li);
+  const msg = $(".key-msg", li);
+  imp.disabled = true;
+  imp.textContent = "Importing…";
+  try {
+    const names = await importKeys(chosen);
+    for (const k of chosen) pending.set(k.env, "saved");
+    seekFound = null;
+    seekNote = `Imported ${listNames(names)}. Restart Darling to start using them.`;
+    render();
+    restartBtn.focus();
+  } catch (e) {
+    msg.dataset.tone = "error";
+    msg.textContent = String(e);
+    syncSeekImport(li);
+  }
 }
 
 /** The local model row: find running servers, pick a model, or enter any server. */
@@ -352,6 +468,14 @@ list.addEventListener("click", async (e) => {
   const li = t.closest<HTMLElement>(".key-row");
   if (!li) return;
   const env = li.dataset.env!;
+  if (t.closest(".seek-look")) {
+    void look(li);
+    return;
+  }
+  if (t.closest(".seek-import")) {
+    void importFound(li);
+    return;
+  }
   if (t.closest(".local-find")) {
     void findLocal(li);
     return;
@@ -515,12 +639,12 @@ scrim.addEventListener("keydown", (e) => {
     closeKeys();
   }
 });
-/** A key is being entered: a form with a field showing. Coming back from the browser with
- *  a new key, a click beside the sheet mustn't lose it. */
+/** A key is being entered: a form with a field showing, or found keys not yet imported.
+ *  Coming back from the browser with a new key, a click beside the sheet mustn't lose it. */
 const midEntry = () =>
   Boolean(
     list.querySelector(
-      ".key-form:not([hidden]) :is(input, select):not([hidden])",
+      ".key-form:not([hidden]) :is(input, select):not([hidden]), .seek-body .found-list",
     ),
   );
 // On first run and mid-entry only Later, Done or Esc close the sheet.

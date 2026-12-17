@@ -66,6 +66,66 @@ const previewKeys = () =>
     hint: env === "GROQ_API_KEY" ? "…x9Qa" : null,
   }));
 
+/** Made-up keys for the preview's key look: masked tails and lengths only, like the app. */
+const previewFound = () => {
+  const keys = (
+    [
+      ["GROQ_API_KEY", "Groq", "~/.bashrc", "…a7Fq", 56, "active", true],
+      [
+        "NVIDIA_API_KEY",
+        "NVIDIA",
+        "~/projects/bot/.env",
+        "…Lm2Q",
+        70,
+        "active",
+        true,
+      ],
+      [
+        "OPENROUTER_API_KEY",
+        "OpenRouter",
+        "~/.codex/config.toml",
+        "…9c1e",
+        73,
+        "active",
+        true,
+      ],
+      [
+        "OPENROUTER_API_KEY",
+        "OpenRouter",
+        "~/projects/old/.env",
+        "…04ab",
+        73,
+        "active",
+        false,
+      ],
+      [
+        "GEMINI_API_KEY",
+        "Google Gemini",
+        "~/projects/site/.env",
+        "…kT0w",
+        39,
+        "rejected",
+        false,
+      ],
+      ["TAVILY_API_KEY", "Tavily", "~/.zshrc", "…Rr8d", 58, "active", true],
+      ["JINA_API_KEY", "Jina", "environment", "…uP3x", 65, "unchecked", true],
+    ] as const
+  ).map(([env, name, source, hint, len, status, pick], id) => ({
+    id,
+    env,
+    name,
+    var: env,
+    source,
+    also: id === 0 ? 1 : 0,
+    hint,
+    len,
+    saved: false,
+    status,
+    pick,
+  }));
+  return { files: 21, keys };
+};
+
 /** Browser-only stand-in so the HUD can be previewed with `npm run ui:dev`. Never used in the app. */
 function preview(): Backend {
   const handlers = new Map<string, Handler<unknown>[]>();
@@ -138,6 +198,17 @@ function preview(): Backend {
         if (args?.env === "GROQ_API_KEY" && !v.startsWith("gsk_"))
           throw 'Groq keys start with "gsk_". Check you copied the whole key.';
         return (args?.env === "GROQ_API_KEY") as T;
+      }
+      if (cmd === "seek_keys") {
+        await new Promise((r) => setTimeout(r, 1400));
+        return previewFound() as T;
+      }
+      if (cmd === "import_keys") {
+        await new Promise((r) => setTimeout(r, 400));
+        const ids = (args?.ids as number[]) ?? [];
+        return previewFound()
+          .keys.filter((k) => ids.includes(k.id))
+          .map((k) => k.name) as T;
       }
       if (cmd === "local_servers") {
         await new Promise((r) => setTimeout(r, 500));
