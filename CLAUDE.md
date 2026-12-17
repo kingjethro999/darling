@@ -16,6 +16,7 @@ Hermes-style learning loop grows its memory and skills over time.
 | Tests + type-check        | `npm test`                                               |
 | Rust only                 | `cargo test --workspace`                                 |
 | Format check              | `cargo fmt --check`                                      |
+| Format TS, JSON, Markdown | `npm run format` (CI fails on unformatted files)         |
 | Brain/tools smoke (no UI) | `cargo run -p jarvis-core --example smoke -- "question"` |
 | Learner probe             | `cargo run -p jarvis-core --example learn_probe`         |
 | Version-sync check        | `python3 scripts/version_bump.py --check`                |
