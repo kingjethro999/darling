@@ -46,39 +46,24 @@ jobs:
       - name: Check the desktop shell on Windows
         run: cargo check -p jarvis
 
-  ios:
-    # Tauri builds Darling for iOS too: the HUD and the brain (chat, web, memory, notes,
-    # weather, calendar). A phone has no shell or windows to control, so the desktop tools
-    # fail there with an error. This job builds for the iOS simulator, which needs no
-    # signing; installing on an iPhone needs an Apple developer account.
+  macos:
+    # Darling's macOS back end (osascript, screencapture, AVFoundation) only compiles on a
+    # Mac: test the core there and check the desktop shell builds.
     runs-on: macos-latest
-    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@v2
+      - name: Test core on macOS
+        run: cargo test -p jarvis-core
       - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
-      - run: npm ci
-      - name: Build the shell as a static library (iOS links against it)
-        # Desktops only need the rlib, so the extra library kinds are added here only.
-        run: |
-          sed -i '' 's/^crate-type = \["lib"\]$/crate-type = ["staticlib", "cdylib", "rlib"]/' src-tauri/Cargo.toml
-          grep -q 'crate-type = \["staticlib"' src-tauri/Cargo.toml
-      - name: Generate the Xcode project
-        run: npx tauri ios init --ci
-      - name: Build for the iOS simulator
-        run: npx tauri ios build --debug --target aarch64-sim --ci
-      - uses: actions/upload-artifact@v4
-        with:
-          name: darling-ios-simulator
-          path: src-tauri/gen/apple/build/
-          if-no-files-found: warn
-          retention-days: 7
+      - name: Build HUD (embedded by the shell)
+        run: npm ci && npm run ui:build
+      - name: Check the desktop shell on macOS
+        run: cargo check -p jarvis
 
   frontend:
     runs-on: ubuntu-24.04
