@@ -407,6 +407,80 @@ pub fn unverified_edits(actions: &[Action]) -> Vec<String> {
 
 const WRAP_UP: &str = "[Darling] Stop using tools now. Write your final report from what you have already found: what you did, what you verified, and anything left undone.";
 
+/// Saved full results kept on disk (oldest removed first).
+const SPILL_KEEP: usize = 30;
+
+/// A tool result as a person would read it: long text fields keep their line breaks, so
+/// `read_file` with start/lines can page through a saved command output.
+fn readable(v: &Value) -> String {
+    let Some(map) = v.as_object() else {
+        return serde_json::to_string_pretty(v).unwrap_or_default();
+    };
+    map.iter()
+        .map(|(k, val)| match val {
+            Value::String(t) if t.len() > 200 || t.contains('\n') => format!("{k}:\n{t}\n"),
+            other => format!("{k}: {other}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Writes a full result under `data_dir/results` (readable only by the user) and prunes
+/// old ones. Returns the path as the user would type it (`~/…`).
+fn save_spill(data_dir: &std::path::Path, tool: &str, text: &str) -> Option<String> {
+    use std::io::Write;
+    let dir = data_dir.join("results");
+    std::fs::create_dir_all(&dir).ok()?;
+    let safe: String = tool
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    // A counter keeps two results saved in the same millisecond apart.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 10_000;
+    let path = dir.join(format!(
+        "{}-{seq:04}-{safe}.txt",
+        chrono::Local::now().format("%Y%m%d-%H%M%S%3f")
+    ));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    opts.open(&path).ok()?.write_all(text.as_bytes()).ok()?;
+    let mut saved: Vec<_> = std::fs::read_dir(&dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "txt"))
+        .collect();
+    saved.sort();
+    for old in saved.iter().take(saved.len().saturating_sub(SPILL_KEEP)) {
+        let _ = std::fs::remove_file(old);
+    }
+    let shown =
+        match dirs::home_dir().and_then(|h| path.strip_prefix(h).ok().map(|r| r.to_path_buf())) {
+            Some(rel) => format!("~/{}", rel.display()),
+            None => path.display().to_string(),
+        };
+    Some(shown)
+}
+
+/// The result as the model receives it: whole when it fits, else cut at `limit` with the
+/// full text saved to a file it can page through (Hermes' persisted tool output).
+fn clip_or_spill(data_dir: &std::path::Path, tool: &str, result: &Value, limit: usize) -> String {
+    let text = result.to_string();
+    if text.len() <= limit {
+        return text;
+    }
+    match save_spill(data_dir, tool, &readable(result)) {
+        Some(path) => format!(
+            "{}…[cut here; the whole result ({} KB) is saved in {path}: read_file it with start/lines for the rest]",
+            &text[..text.floor_char_boundary(limit)],
+            text.len().div_ceil(1024)
+        ),
+        None => clip_bytes(text, limit),
+    }
+}
+
 fn clip_bytes(s: String, max: usize) -> String {
     if s.len() <= max {
         return s;
@@ -820,8 +894,10 @@ pub async fn run_loop(
                 ok,
                 summary,
             });
-            let mut content =
-                tools::fence(&call.name, clip_bytes(result.to_string(), cfg.result_limit));
+            let mut content = tools::fence(
+                &call.name,
+                clip_or_spill(&tools.cfg.data_dir, &call.name, &result, cfg.result_limit),
+            );
             if !refused && let Some(notes) = hints.as_mut().and_then(|h| h.for_call(&args)) {
                 content.push_str("\n\n");
                 content.push_str(&tools::fence_data("project notes", notes));
@@ -1354,6 +1430,34 @@ mod tests {
         assert!(
             unverified_edits(&[act("write_file", json!({ "path": "~/p/x.py" }), false)]).is_empty()
         );
+    }
+
+    #[test]
+    fn long_results_are_saved_whole() {
+        let dir = std::env::temp_dir().join(format!("darling-spill-{}", std::process::id()));
+        let out: String = (0..2_000).map(|i| format!("line {i}\n")).collect();
+        let result = json!({ "ok": true, "stdout": out });
+        let small = clip_or_spill(&dir, "run_shell", &json!({"ok":true}), 1_000);
+        assert_eq!(small, r#"{"ok":true}"#);
+        let cut = clip_or_spill(&dir, "run_shell", &result, 1_000);
+        assert!(cut.contains("cut here") && cut.contains("read_file"));
+        let saved = std::fs::read_dir(dir.join("results"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let text = std::fs::read_to_string(&saved).unwrap();
+        assert!(text.contains("stdout:\nline 0\nline 1\n") && text.contains("line 1999"));
+        // Only the newest are kept.
+        for _ in 0..SPILL_KEEP + 5 {
+            save_spill(&dir, "x", "y");
+        }
+        assert_eq!(
+            std::fs::read_dir(dir.join("results")).unwrap().count(),
+            SPILL_KEEP
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
