@@ -22,12 +22,16 @@ use std::{
     },
     time::Duration,
 };
+use tauri::{AppHandle, Emitter, Manager, async_runtime::JoinHandle};
+// Tray, menus, global hotkeys and a second instance exist on desktops only; the iOS build
+// is the HUD and the brain.
+#[cfg(desktop)]
 use tauri::{
-    AppHandle, Emitter, Manager, WindowEvent,
-    async_runtime::JoinHandle,
+    WindowEvent,
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
+#[cfg(desktop)]
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tokio::sync::oneshot;
 
@@ -173,7 +177,8 @@ struct AppState {
     mic_missing: AtomicBool,
     /// Lines to speak once Darling is quiet: reminders, background agent results.
     announce: Mutex<VecDeque<String>>,
-    /// Stops the running dictation (held Ctrl+Alt+Shift+Space).
+    /// Stops the running dictation (held Ctrl+Alt+Shift+Space; desktops only).
+    #[cfg_attr(mobile, allow(dead_code))]
     dictating: Mutex<Option<oneshot::Sender<()>>>,
 }
 
@@ -220,12 +225,14 @@ impl AppState {
 
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
+        #[cfg(desktop)]
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
     }
 }
 
+#[cfg(desktop)]
 fn toggle_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
@@ -518,9 +525,14 @@ fn connectivity_loop(app: AppHandle) {
     });
 }
 
+/// On a phone there is no other app's control to ring.
+#[cfg(mobile)]
+fn show_highlight(_app: &AppHandle, _rect: [i64; 4], _label: &str) {}
+
 /// The transparent, click-through ring around the control Darling is about to use
 /// (Skydive draws on screen while it works; this is the smallest useful version). The
 /// window is created on first use and hidden again after 420 ms, before the action runs.
+#[cfg(desktop)]
 fn show_highlight(app: &AppHandle, rect: [i64; 4], label: &str) {
     use tauri::{PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
     const PAD: i64 = 6;
@@ -1185,6 +1197,7 @@ async fn save_diagnostics(state: tauri::State<'_, AppState>) -> Result<String, S
 
 /// Dictation (isair): while Ctrl+Alt+Shift+Space is held, record; on release, transcribe
 /// and type the words into the app that has focus. Darling doesn't answer or show itself.
+#[cfg(desktop)]
 fn start_dictation(app: &AppHandle) {
     let st = app.state::<AppState>();
     if st.busy_voice.swap(true, Ordering::SeqCst) {
@@ -1240,6 +1253,7 @@ fn start_dictation(app: &AppHandle) {
     });
 }
 
+#[cfg(desktop)]
 fn stop_dictation(app: &AppHandle) {
     if let Some(tx) = lock(&app.state::<AppState>().dictating).take() {
         let _ = tx.send(());
@@ -1247,6 +1261,7 @@ fn stop_dictation(app: &AppHandle) {
 }
 
 /// Records the app in front before Darling's HUD covers it (see `Tools::note_front_window`).
+#[cfg(desktop)]
 fn note_front(app: &AppHandle) {
     let title = tauri::async_runtime::block_on(sys::active_window()).1;
     // The pre-read is spawned onto Tokio; the shortcut handler isn't inside its runtime.
@@ -1399,6 +1414,8 @@ fn answer_by_voice(app: &AppHandle, id: u64, text: &str) {
     }
 }
 
+/// Starts listening, or stops the capture in progress (the hotkey and the tray item).
+#[cfg(desktop)]
 fn toggle_listening(app: &AppHandle) {
     let st = app.state::<AppState>();
     if let Some(tx) = lock(&st.recording).take() {
@@ -1627,27 +1644,24 @@ fn log_file() -> Option<std::fs::File> {
         .ok()
 }
 
-pub fn run() {
-    use tracing_subscriber::fmt::writer::MakeWriterExt;
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "warn,jarvis_app=info,jarvis_core=info".into());
-    match log_file() {
-        Some(file) => tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .with_ansi(false)
-            .with_writer(std::io::stderr.and(Mutex::new(file)))
-            .init(),
-        None => tracing_subscriber::fmt().with_env_filter(filter).init(),
-    }
+/// The hotkeys: talk, show or hide, and hold to dictate.
+#[cfg(desktop)]
+fn hotkeys() -> (Shortcut, Shortcut, Shortcut) {
+    (
+        Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space),
+        Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD),
+        Shortcut::new(
+            Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT),
+            Code::Space,
+        ),
+    )
+}
 
-    let talk = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
-    let toggle = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD);
-    let dictate = Shortcut::new(
-        Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT),
-        Code::Space,
-    );
-
-    tauri::Builder::default()
+/// One Darling per desktop session, and the global hotkeys.
+#[cfg(desktop)]
+fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    let (talk, toggle, dictate) = hotkeys();
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app)
         }))
@@ -1675,6 +1689,81 @@ pub fn run() {
                 })
                 .build(),
         )
+}
+
+/// Registers the hotkeys and builds the tray (Darling keeps running when the window closes).
+#[cfg(desktop)]
+fn desktop_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let (talk, toggle, dictate) = hotkeys();
+    for (sc, name) in [
+        (talk, "Ctrl+Alt+Space"),
+        (toggle, "Ctrl+Alt+D"),
+        (dictate, "Ctrl+Alt+Shift+Space"),
+    ] {
+        if let Err(e) = app.global_shortcut().register(sc) {
+            tracing::warn!("could not register {name}: {e}");
+        }
+    }
+    let show = MenuItemBuilder::with_id("show", "Show Darling").build(app)?;
+    let listen = MenuItemBuilder::with_id("listen", "Listen  (Ctrl+Alt+Space)").build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", "Quit Darling").build(app)?;
+    let menu = MenuBuilder::new(app)
+        .items(&[&show, &listen])
+        .separator()
+        .items(&[&quit])
+        .build()?;
+    TrayIconBuilder::with_id("darling")
+        .icon(app.default_window_icon().cloned().ok_or("missing icon")?)
+        .tooltip("Darling")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, e| match e.id().as_ref() {
+            "show" => show_main(app),
+            "listen" => {
+                show_main(app);
+                toggle_listening(app);
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, e| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = e
+            {
+                toggle_main(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    use tracing_subscriber::fmt::writer::MakeWriterExt;
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "warn,jarvis_app=info,jarvis_core=info".into());
+    match log_file() {
+        Some(file) => tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(std::io::stderr.and(Mutex::new(file)))
+            .init(),
+        None => tracing_subscriber::fmt().with_env_filter(filter).init(),
+    }
+
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = desktop_plugins(builder).on_window_event(|window, event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            // Closing the HUD hides it; quit from the tray.
+            api.prevent_close();
+            let _ = window.hide();
+        }
+    });
+    builder
         .setup(move |app| {
             // Core types spawn onto Tokio; give them Tauri's runtime.
             let _rt = tauri::async_runtime::handle().inner().enter();
@@ -1754,51 +1843,8 @@ pub fn run() {
             connectivity_loop(handle.clone());
             update_loop(handle.clone());
 
-            for (sc, name) in [
-                (talk, "Ctrl+Alt+Space"),
-                (toggle, "Ctrl+Alt+D"),
-                (dictate, "Ctrl+Alt+Shift+Space"),
-            ] {
-                if let Err(e) = app.global_shortcut().register(sc) {
-                    tracing::warn!("could not register {name}: {e}");
-                }
-            }
-
-            // Tray: Darling keeps running in the background when the window is closed.
-            let show = MenuItemBuilder::with_id("show", "Show Darling").build(app)?;
-            let listen =
-                MenuItemBuilder::with_id("listen", "Listen  (Ctrl+Alt+Space)").build(app)?;
-            let quit = MenuItemBuilder::with_id("quit", "Quit Darling").build(app)?;
-            let menu = MenuBuilder::new(app)
-                .items(&[&show, &listen])
-                .separator()
-                .items(&[&quit])
-                .build()?;
-            TrayIconBuilder::with_id("darling")
-                .icon(app.default_window_icon().cloned().ok_or("missing icon")?)
-                .tooltip("Darling")
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, e| match e.id().as_ref() {
-                    "show" => show_main(app),
-                    "listen" => {
-                        show_main(app);
-                        toggle_listening(app);
-                    }
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, e| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = e
-                    {
-                        toggle_main(tray.app_handle());
-                    }
-                })
-                .build(app)?;
+            #[cfg(desktop)]
+            desktop_setup(app)?;
 
             let warm = llm.clone();
             tauri::async_runtime::spawn(async move { warm.warm_up().await });
@@ -1806,6 +1852,7 @@ pub fn run() {
             // Started at login: stay in the tray, quietly listening for the wake word.
             let background = std::env::args().any(|a| a == jarvis_core::autostart::BACKGROUND_FLAG);
             let prefs = cfg.prefs().clone();
+            #[cfg(desktop)]
             if prefs.start_at_login
                 && let Ok(exe) = std::env::current_exe()
                 && !jarvis_core::autostart::is_on(&exe)
@@ -1825,13 +1872,6 @@ pub fn run() {
                 }
             }
             Ok(())
-        })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                // Closing the HUD hides it; quit from the tray.
-                api.prevent_close();
-                let _ = window.hide();
-            }
         })
         .invoke_handler(tauri::generate_handler![
             ask,
