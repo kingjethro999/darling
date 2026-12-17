@@ -17,6 +17,7 @@ pub mod guard;
 pub mod guide;
 pub mod hints;
 pub mod keys;
+pub mod keyseek;
 pub mod learn;
 pub mod llm;
 pub mod mcp;
