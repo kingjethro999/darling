@@ -388,7 +388,8 @@ pub struct Config {
     pub gemini_key: Option<String>,
     /// Gemini native-audio model used as a fallback voice.
     pub gemini_tts_model: String,
-    pub tavily_key: Option<String>,
+    /// The user's AI tools for web search and page reading.
+    pub web: crate::web::WebKeys,
     /// The user's mail account for `email` (Gmail app password or SMTP_*), if set.
     pub email: Option<crate::email::Account>,
     /// The user's calendars (private iCal addresses), read by `calendar`.
@@ -618,7 +619,7 @@ impl Config {
             gemini_key: get("GEMINI_API_KEY"),
             gemini_tts_model: get("DARLING_GEMINI_TTS_MODEL")
                 .unwrap_or_else(|| "gemini-2.5-flash-preview-tts".into()),
-            tavily_key: get("TAVILY_API_KEY"),
+            web: crate::web::WebKeys::from_vars(&get),
             email: crate::email::Account::from_vars(&get),
             cloud: crate::cloud::Account::from_vars(&get),
             notes_dir: crate::notes::Notes::default_dir(&get),

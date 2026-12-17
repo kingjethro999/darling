@@ -4,7 +4,12 @@
 //! from a keyless engine (DuckDuckGo's lite page, else Bing's), then the top three pages
 //! fetched in parallel under one wall-clock cap. A page that shares no words with the query
 //! is boilerplate (cookie wall, 404, modal) and is dropped. Wikipedia is the last resort.
-//! A Tavily key, when set, is used first.
+//!
+//! The user's AI tools come first when they have keys: Tavily, Exa, You.com, TinyFish,
+//! Firecrawl and Jina for search, in that order (fastest with page text first), and
+//! Firecrawl, Jina, TinyFish and You.com to read a page Darling can't read itself (one
+//! that needs a browser, or one that blocks plain fetches). Only public addresses are ever
+//! handed to them.
 //!
 //! Every fetch, and every redirect hop, is checked by [`check_url`]: http(s) only, and the
 //! host must resolve to public addresses only (isair #1191 was a page fetch that skipped
@@ -534,39 +539,419 @@ async fn wikipedia(http: &reqwest::Client, query: &str) -> Option<(String, Strin
     (!extract.is_empty()).then_some((extract, url))
 }
 
-async fn tavily(http: &reqwest::Client, key: &str, query: &str) -> Option<Value> {
-    let v: Value = http
-        .post("https://api.tavily.com/search")
-        .bearer_auth(key)
-        .json(&json!({ "query": query, "max_results": 5, "include_answer": true, "search_depth": "basic" }))
-        .timeout(Duration::from_secs(20))
+/// The user's AI tool keys for search and page reading. Each is optional.
+#[derive(Clone, Default)]
+pub struct WebKeys {
+    pub tavily: Option<String>,
+    pub exa: Option<String>,
+    pub you: Option<String>,
+    pub tinyfish: Option<String>,
+    pub firecrawl: Option<String>,
+    pub jina: Option<String>,
+}
+
+impl std::fmt::Debug for WebKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WebKeys(")?;
+        f.write_str(&self.names().join(", "))?;
+        f.write_str(")")
+    }
+}
+
+impl WebKeys {
+    pub fn from_vars(get: &dyn Fn(&str) -> Option<String>) -> WebKeys {
+        WebKeys {
+            tavily: get("TAVILY_API_KEY"),
+            exa: get("EXA_API_KEY"),
+            you: get("YOU_API_KEY"),
+            tinyfish: get("TINYFISH_API_KEY"),
+            firecrawl: get("FIRECRAWL_API_KEY"),
+            jina: get("JINA_API_KEY"),
+        }
+    }
+
+    /// The services with a key, in search order.
+    pub fn names(&self) -> Vec<&'static str> {
+        [
+            ("tavily", &self.tavily),
+            ("exa", &self.exa),
+            ("you.com", &self.you),
+            ("tinyfish", &self.tinyfish),
+            ("firecrawl", &self.firecrawl),
+            ("jina", &self.jina),
+        ]
+        .into_iter()
+        .filter(|(_, k)| k.is_some())
+        .map(|(n, _)| n)
+        .collect()
+    }
+}
+
+/// Sends a request and returns its JSON body, or None on any failure (the next service
+/// is tried).
+async fn json_of(req: reqwest::RequestBuilder, secs: u64) -> Option<Value> {
+    let r = req
+        .timeout(Duration::from_secs(secs))
         .send()
         .await
         .ok()?
         .error_for_status()
-        .ok()?
-        .json()
-        .await
         .ok()?;
-    let results: Vec<_> = v["results"]
-        .as_array()?
+    r.json().await.ok()
+}
+
+/// A search result in Darling's shape: title, url and a short snippet.
+fn hit(title: &Value, url: &Value, snippet: &str) -> Value {
+    json!({ "title": title, "url": url, "snippet": clip(snippet.trim(), 500) })
+}
+
+/// The search answer: results, plus the first result's page text when the service sent it.
+fn found(source: &str, results: Vec<Value>, page: Option<(&Value, &str)>) -> Option<Value> {
+    if results.is_empty() {
+        return None;
+    }
+    let mut out = json!({ "ok": true, "source": source, "results": results });
+    if let Some((url, text)) = page.filter(|(_, t)| !t.trim().is_empty()) {
+        out["content"] = json!({ "url": url, "text": clip(text.trim(), EXTRACT_CHARS) });
+    }
+    Some(out)
+}
+
+async fn tavily(http: &reqwest::Client, key: &str, query: &str) -> Option<Value> {
+    let v = json_of(
+        http.post("https://api.tavily.com/search")
+            .bearer_auth(key)
+            .json(&json!({ "query": query, "max_results": 5, "include_answer": true, "search_depth": "basic" })),
+        20,
+    )
+    .await?;
+    let mut out = parse_tavily(&v)?;
+    if v["answer"].as_str().is_some_and(|a| !a.is_empty()) {
+        out["answer"] = v["answer"].clone();
+    }
+    Some(out)
+}
+
+pub fn parse_tavily(v: &Value) -> Option<Value> {
+    let results = v["results"].as_array()?;
+    found(
+        "tavily",
+        results
+            .iter()
+            .map(|r| hit(&r["title"], &r["url"], r["content"].as_str().unwrap_or("")))
+            .collect(),
+        None,
+    )
+}
+
+async fn exa(http: &reqwest::Client, key: &str, query: &str) -> Option<Value> {
+    let v = json_of(
+        http.post("https://api.exa.ai/search")
+            .header("x-api-key", key)
+            .json(&json!({ "query": query, "numResults": 5, "contents": { "text": { "maxCharacters": EXTRACT_CHARS } } })),
+        20,
+    )
+    .await?;
+    parse_exa(&v)
+}
+
+pub fn parse_exa(v: &Value) -> Option<Value> {
+    let results = v["results"].as_array()?;
+    let text = |r: &Value| r["text"].as_str().unwrap_or("").to_string();
+    found(
+        "exa",
+        results
+            .iter()
+            .map(|r| hit(&r["title"], &r["url"], &text(r)))
+            .collect(),
+        results
+            .first()
+            .map(|r| (&r["url"], r["text"].as_str().unwrap_or(""))),
+    )
+}
+
+async fn you(http: &reqwest::Client, key: &str, query: &str) -> Option<Value> {
+    let v = json_of(
+        http.post("https://ydc-index.io/v1/search")
+            .header("X-API-Key", key)
+            .json(&json!({ "query": query, "count": 5 })),
+        15,
+    )
+    .await?;
+    parse_you(&v)
+}
+
+pub fn parse_you(v: &Value) -> Option<Value> {
+    let web = v.pointer("/results/web")?.as_array()?;
+    let text = |r: &Value| -> String {
+        let snips: Vec<&str> = r["snippets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if snips.is_empty() {
+            r["description"].as_str().unwrap_or("").to_string()
+        } else {
+            snips.join(" ")
+        }
+    };
+    let first = web.first().map(text);
+    found(
+        "you.com",
+        web.iter()
+            .map(|r| hit(&r["title"], &r["url"], &text(r)))
+            .collect(),
+        web.first()
+            .zip(first.as_deref())
+            .map(|(r, t)| (&r["url"], t)),
+    )
+}
+
+async fn tinyfish(http: &reqwest::Client, key: &str, query: &str) -> Option<Value> {
+    let mut u = Url::parse("https://api.search.tinyfish.ai").ok()?;
+    u.query_pairs_mut()
+        .append_pair("query", query)
+        .append_pair("language", "en");
+    let v = json_of(http.get(u).header("X-API-Key", key), 12).await?;
+    parse_tinyfish(&v)
+}
+
+pub fn parse_tinyfish(v: &Value) -> Option<Value> {
+    let results = v["results"].as_array()?;
+    found(
+        "tinyfish",
+        results
+            .iter()
+            .take(5)
+            .map(|r| hit(&r["title"], &r["url"], r["snippet"].as_str().unwrap_or("")))
+            .collect(),
+        None,
+    )
+}
+
+async fn firecrawl(http: &reqwest::Client, key: &str, query: &str) -> Option<Value> {
+    let v = json_of(
+        http.post("https://api.firecrawl.dev/v2/search")
+            .bearer_auth(key)
+            .json(&json!({
+                "query": query,
+                "limit": 3,
+                "scrapeOptions": { "formats": ["markdown"], "onlyMainContent": true }
+            })),
+        25,
+    )
+    .await?;
+    parse_firecrawl(&v)
+}
+
+pub fn parse_firecrawl(v: &Value) -> Option<Value> {
+    let web = v.pointer("/data/web")?.as_array()?;
+    let text = |r: &Value| {
+        r["markdown"]
+            .as_str()
+            .or(r["description"].as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let page = web
         .iter()
-        .map(|r| json!({ "title": r["title"], "url": r["url"], "snippet": clip(r["content"].as_str().unwrap_or(""), 500) }))
-        .collect();
-    Some(json!({ "ok": true, "source": "tavily", "answer": v["answer"], "results": results }))
+        .find(|r| r["markdown"].as_str().is_some_and(|m| !m.trim().is_empty()));
+    found(
+        "firecrawl",
+        web.iter()
+            .map(|r| hit(&r["title"], &r["url"], &text(r)))
+            .collect(),
+        page.map(|r| (&r["url"], r["markdown"].as_str().unwrap_or(""))),
+    )
+}
+
+async fn jina(http: &reqwest::Client, key: &str, query: &str) -> Option<Value> {
+    let mut u = Url::parse("https://s.jina.ai/").ok()?;
+    u.query_pairs_mut()
+        .append_pair("q", query)
+        .append_pair("count", "5");
+    // Without this Jina reads every result in full first, which takes over 20 s.
+    let v = json_of(
+        http.get(u)
+            .bearer_auth(key)
+            .header("Accept", "application/json")
+            .header("X-Respond-With", "no-content"),
+        12,
+    )
+    .await?;
+    parse_jina(&v)
+}
+
+pub fn parse_jina(v: &Value) -> Option<Value> {
+    let data = v["data"].as_array()?;
+    let text = |r: &Value| {
+        r["content"]
+            .as_str()
+            .filter(|c| !c.trim().is_empty())
+            .or(r["description"].as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    found(
+        "jina",
+        data.iter()
+            .map(|r| hit(&r["title"], &r["url"], &text(r)))
+            .collect(),
+        data.first()
+            .map(|r| (&r["url"], r["content"].as_str().unwrap_or(""))),
+    )
+}
+
+/// Searches with the user's AI tools in order; None when none has a key or all failed.
+async fn keyed_search(http: &reqwest::Client, keys: &WebKeys, query: &str) -> Option<Value> {
+    if let Some(k) = &keys.tavily
+        && let Some(v) = tavily(http, k, query).await
+    {
+        return Some(v);
+    }
+    if let Some(k) = &keys.exa
+        && let Some(v) = exa(http, k, query).await
+    {
+        return Some(v);
+    }
+    if let Some(k) = &keys.you
+        && let Some(v) = you(http, k, query).await
+    {
+        return Some(v);
+    }
+    if let Some(k) = &keys.tinyfish
+        && let Some(v) = tinyfish(http, k, query).await
+    {
+        return Some(v);
+    }
+    if let Some(k) = &keys.firecrawl
+        && let Some(v) = firecrawl(http, k, query).await
+    {
+        return Some(v);
+    }
+    if let Some(k) = &keys.jina
+        && let Some(v) = jina(http, k, query).await
+    {
+        return Some(v);
+    }
+    None
+}
+
+// ------------------------------------------------------------------ page readers
+
+/// A page read by one of the user's AI tools: (source, final url, title, text).
+type Read = (&'static str, String, String, String);
+
+async fn read_firecrawl(http: &reqwest::Client, key: &str, url: &str) -> Option<Read> {
+    let v = json_of(
+        http.post("https://api.firecrawl.dev/v2/scrape")
+            .bearer_auth(key)
+            .json(&json!({ "url": url, "formats": ["markdown"], "onlyMainContent": true })),
+        45,
+    )
+    .await?;
+    let d = &v["data"];
+    Some((
+        "firecrawl",
+        d.pointer("/metadata/sourceURL")
+            .and_then(Value::as_str)
+            .unwrap_or(url)
+            .to_string(),
+        d.pointer("/metadata/title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        d["markdown"].as_str()?.to_string(),
+    ))
+}
+
+async fn read_jina(http: &reqwest::Client, key: &str, url: &str) -> Option<Read> {
+    let v = json_of(
+        http.get(format!("https://r.jina.ai/{url}"))
+            .bearer_auth(key)
+            .header("Accept", "application/json"),
+        40,
+    )
+    .await?;
+    let d = &v["data"];
+    Some((
+        "jina",
+        d["url"].as_str().unwrap_or(url).to_string(),
+        d["title"].as_str().unwrap_or("").to_string(),
+        d["content"].as_str()?.to_string(),
+    ))
+}
+
+async fn read_tinyfish(http: &reqwest::Client, key: &str, url: &str) -> Option<Read> {
+    let v = json_of(
+        http.post("https://api.fetch.tinyfish.ai")
+            .header("X-API-Key", key)
+            .json(&json!({ "urls": [url], "format": "markdown" })),
+        45,
+    )
+    .await?;
+    let r = v.pointer("/results/0")?;
+    Some((
+        "tinyfish",
+        r["final_url"].as_str().unwrap_or(url).to_string(),
+        r["title"].as_str().unwrap_or("").to_string(),
+        r["text"].as_str()?.to_string(),
+    ))
+}
+
+async fn read_you(http: &reqwest::Client, key: &str, url: &str) -> Option<Read> {
+    let v = json_of(
+        http.post("https://ydc-index.io/v1/contents")
+            .header("X-API-Key", key)
+            .json(&json!({ "urls": [url], "formats": ["markdown"] })),
+        30,
+    )
+    .await?;
+    let r = v.get(0)?;
+    Some((
+        "you.com",
+        r["url"].as_str().unwrap_or(url).to_string(),
+        r["title"].as_str().unwrap_or("").to_string(),
+        r["markdown"].as_str()?.to_string(),
+    ))
+}
+
+/// Reads a public page with the user's AI tools, best reader first.
+async fn keyed_read(http: &reqwest::Client, keys: &WebKeys, url: &str) -> Option<Read> {
+    let ok = |r: Option<Read>| r.filter(|(_, _, _, t)| !t.trim().is_empty());
+    if let Some(k) = &keys.firecrawl
+        && let Some(r) = ok(read_firecrawl(http, k, url).await)
+    {
+        return Some(r);
+    }
+    if let Some(k) = &keys.jina
+        && let Some(r) = ok(read_jina(http, k, url).await)
+    {
+        return Some(r);
+    }
+    if let Some(k) = &keys.tinyfish
+        && let Some(r) = ok(read_tinyfish(http, k, url).await)
+    {
+        return Some(r);
+    }
+    if let Some(k) = &keys.you
+        && let Some(r) = ok(read_you(http, k, url).await)
+    {
+        return Some(r);
+    }
+    None
 }
 
 const NO_CONTENT: &str = "Links only: none of the pages could be read. Tell the user you couldn't read them this time and offer to open or retry one. State NO specific facts about the topic, not even ones you remember; if you do, you have failed.";
 
-/// Searches the web without a key (Tavily first when the user has a key).
-pub async fn search(http: &reqwest::Client, tavily_key: Option<&str>, query: &str) -> Value {
+/// Searches the web: the user's AI tools first, then keyless engines.
+pub async fn search(http: &reqwest::Client, keys: &WebKeys, query: &str) -> Value {
     let query = query.trim();
     if query.is_empty() {
         return json!({ "ok": false, "error": "query is required" });
     }
-    if let Some(k) = tavily_key
-        && let Some(v) = tavily(http, k, query).await
-    {
+    if let Some(v) = keyed_search(http, keys, query).await {
         return v;
     }
     let started = Instant::now();
@@ -610,30 +995,60 @@ pub async fn search(http: &reqwest::Client, tavily_key: Option<&str>, query: &st
     out
 }
 
+/// Fewer characters than this and a page probably needs a browser (an app shell) or blocked
+/// the plain fetch; an AI reader is tried when the user has one.
+const THIN_PAGE: usize = 400;
+
 /// One slice of a page's text, from `offset` characters; `next_offset` when more remains.
-pub async fn read_page(url: &str, offset: usize) -> Value {
+/// Fetched directly; a page that fails or comes back nearly empty is read by the user's AI
+/// tools instead (public addresses only).
+pub async fn read_page(http: &reqwest::Client, keys: &WebKeys, url: &str, offset: usize) -> Value {
     let url = if url.contains("://") {
         url.trim().to_string()
     } else {
         format!("https://{}", url.trim())
     };
-    let f = match fetch(&url, Duration::from_secs(15)).await {
-        Ok(f) => f,
-        Err(e) => return json!({ "ok": false, "error": format!("{e:#}") }),
+    let direct = fetch(&url, Duration::from_secs(15)).await;
+    let (mut final_url, mut title, mut text, mut truncated, mut source) = match &direct {
+        Ok(f) => {
+            let (t, x) = readable(f);
+            (f.url.clone(), t, x, f.truncated, "direct")
+        }
+        Err(_) => (url.clone(), String::new(), String::new(), false, "direct"),
     };
-    let (title, text) = readable(&f);
+    if text.chars().count() < THIN_PAGE
+        && keys_can_read(keys)
+        && check_url(&url).await.is_ok()
+        && let Some((src, u, t, x)) = keyed_read(http, keys, &url).await
+        && x.chars().count() > text.chars().count()
+    {
+        (final_url, title, text, truncated, source) = (u, t, x, false, src);
+    }
+    if text.is_empty()
+        && let Err(e) = direct
+    {
+        return json!({ "ok": false, "error": format!("{e:#}") });
+    }
     let total = text.chars().count();
     let slice: String = text.chars().skip(offset).take(PAGE_CHARS).collect();
     let next = offset + PAGE_CHARS;
-    json!({
+    let mut out = json!({
         "ok": true,
-        "url": f.url,
+        "url": final_url,
         "title": title,
         "text": slice,
         "chars": total,
         "next_offset": (next < total).then_some(next),
-        "truncated": f.truncated,
-    })
+        "truncated": truncated,
+    });
+    if source != "direct" {
+        out["source"] = json!(source);
+    }
+    out
+}
+
+fn keys_can_read(k: &WebKeys) -> bool {
+    k.firecrawl.is_some() || k.jina.is_some() || k.tinyfish.is_some() || k.you.is_some()
 }
 
 #[cfg(test)]
@@ -754,19 +1169,145 @@ mod tests {
 mod live {
     use super::*;
 
+    #[test]
+    fn ai_tool_results_take_one_shape() {
+        let tav = json!({"answer":"x","results":[{"title":"T","url":"https://a","content":"c"}]});
+        assert_eq!(parse_tavily(&tav).unwrap()["results"][0]["snippet"], "c");
+        let exa = json!({"results":[{"title":"E","url":"https://e","text":"page text"}]});
+        let e = parse_exa(&exa).unwrap();
+        assert_eq!(e["content"]["text"], "page text");
+        let you = json!({"results":{"web":[{"title":"Y","url":"https://y","description":"d","snippets":["s1","s2"]}]}});
+        assert_eq!(parse_you(&you).unwrap()["results"][0]["snippet"], "s1 s2");
+        let tf =
+            json!({"results":[{"title":"F","url":"https://f","snippet":"sn"}],"total_results":1});
+        assert_eq!(parse_tinyfish(&tf).unwrap()["source"], "tinyfish");
+        let fc = json!({"success":true,"data":{"web":[{"title":"A","url":"https://a","description":"d"},{"title":"B","url":"https://b","markdown":"# B"}]}});
+        let f = parse_firecrawl(&fc).unwrap();
+        assert_eq!(
+            f["content"]["url"], "https://b",
+            "the first result with page text"
+        );
+        assert_eq!(f["results"][0]["snippet"], "d");
+        let ji = json!({"code":200,"data":[{"title":"J","url":"https://j","description":"d","content":""}]});
+        let j = parse_jina(&ji).unwrap();
+        assert_eq!(j["results"][0]["snippet"], "d");
+        assert!(j.get("content").is_none(), "empty page text is left out");
+        assert!(parse_tavily(&json!({"results":[]})).is_none());
+        assert!(parse_you(&json!({"error":"x"})).is_none());
+    }
+
+    #[test]
+    fn web_keys_never_print() {
+        let k = WebKeys {
+            exa: Some("exa-secret".into()),
+            jina: Some("jina_secret".into()),
+            ..WebKeys::default()
+        };
+        assert_eq!(format!("{k:?}"), "WebKeys(exa, jina)");
+    }
+
+    #[tokio::test]
+    async fn private_pages_never_reach_a_reader() {
+        // A key is set but the address is private: the reader is never asked.
+        let keys = WebKeys {
+            jina: Some("jina_x".into()),
+            ..WebKeys::default()
+        };
+        let http = reqwest::Client::new();
+        let p = read_page(&http, &keys, "http://127.0.0.1:1/", 0).await;
+        assert_eq!(p["ok"], false);
+    }
+
+    /// `cargo test -p jarvis-core ai_tools_live -- --ignored` with the keys in the
+    /// environment: each service on its own, then the reader fallback.
+    #[tokio::test]
+    #[ignore]
+    async fn ai_tools_live() {
+        let http = reqwest::Client::new();
+        let all = WebKeys::from_vars(&|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
+        let q = "rust tokio join_all example";
+        for name in all.names() {
+            let one = WebKeys {
+                tavily: all.tavily.clone().filter(|_| name == "tavily"),
+                exa: all.exa.clone().filter(|_| name == "exa"),
+                you: all.you.clone().filter(|_| name == "you.com"),
+                tinyfish: all.tinyfish.clone().filter(|_| name == "tinyfish"),
+                firecrawl: all.firecrawl.clone().filter(|_| name == "firecrawl"),
+                jina: all.jina.clone().filter(|_| name == "jina"),
+            };
+            let t = Instant::now();
+            let v = keyed_search(&http, &one, q).await;
+            let n = v
+                .as_ref()
+                .and_then(|v| v["results"].as_array().map(Vec::len));
+            println!(
+                "search {name}: {:?} results in {:?}, page text: {}",
+                n,
+                t.elapsed(),
+                v.as_ref().is_some_and(|v| v.get("content").is_some())
+            );
+            assert!(n.is_some_and(|n| n > 0), "{name} returned nothing");
+        }
+        for (name, r) in [
+            (
+                "firecrawl",
+                read_firecrawl(
+                    &http,
+                    all.firecrawl.as_deref().unwrap_or(""),
+                    "https://example.com",
+                )
+                .await,
+            ),
+            (
+                "jina",
+                read_jina(
+                    &http,
+                    all.jina.as_deref().unwrap_or(""),
+                    "https://example.com",
+                )
+                .await,
+            ),
+            (
+                "tinyfish",
+                read_tinyfish(
+                    &http,
+                    all.tinyfish.as_deref().unwrap_or(""),
+                    "https://example.com",
+                )
+                .await,
+            ),
+            (
+                "you.com",
+                read_you(
+                    &http,
+                    all.you.as_deref().unwrap_or(""),
+                    "https://example.com",
+                )
+                .await,
+            ),
+        ] {
+            println!(
+                "read {name}: {:?}",
+                r.as_ref()
+                    .map(|(_, u, t, x)| (u.clone(), t.clone(), x.len()))
+            );
+        }
+    }
+
     #[tokio::test]
     #[ignore]
     async fn keyless_search_and_read() {
         let http = reqwest::Client::new();
-        let v = search(&http, None, "tokio rust async runtime").await;
+        let v = search(&http, &WebKeys::default(), "tokio rust async runtime").await;
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
         assert_eq!(v["ok"], true);
         assert!(
             v["results"].as_array().is_some_and(|r| !r.is_empty()) || v.get("answer").is_some()
         );
-        let p = read_page("https://www.rust-lang.org/", 0).await;
+        let none = WebKeys::default();
+        let p = read_page(&http, &none, "https://www.rust-lang.org/", 0).await;
         println!("{}", p["title"]);
         assert_eq!(p["ok"], true);
-        assert!(read_page("http://127.0.0.1:1/", 0).await["ok"] == false);
+        assert!(read_page(&http, &none, "http://127.0.0.1:1/", 0).await["ok"] == false);
     }
 }

@@ -1019,15 +1019,13 @@ impl Tools {
                 json!({ "ok": o.ok || o.timed_out, "path": p })
             }
             "web_search" => {
-                crate::web::search(
-                    self.llm.http(),
-                    self.cfg.tavily_key.as_deref(),
-                    s(a, "query").unwrap_or(""),
-                )
-                .await
+                crate::web::search(self.llm.http(), &self.cfg.web, s(a, "query").unwrap_or(""))
+                    .await
             }
             "read_page" => {
                 crate::web::read_page(
+                    self.llm.http(),
+                    &self.cfg.web,
                     s(a, "url").unwrap_or(""),
                     n(a, "offset").unwrap_or(0.0).max(0.0) as usize,
                 )
