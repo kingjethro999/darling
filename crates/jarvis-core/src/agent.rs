@@ -174,6 +174,24 @@ pub fn persona(prefs_path: &std::path::Path) -> String {
     text.chars().take(PERSONA_LIMIT).collect()
 }
 
+/// Saves the user's persona text (trimmed, capped); empty removes the file.
+pub fn save_persona(prefs_path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let path = persona_path(prefs_path);
+    let text: String = text.trim().chars().take(PERSONA_LIMIT).collect();
+    if text.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("md.tmp");
+    std::fs::write(&tmp, format!("{text}\n"))?;
+    std::fs::rename(tmp, path)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn system_prompt(
     name: &str,
@@ -1306,6 +1324,11 @@ mod tests {
         assert_eq!(persona(&prefs), "Be brief and call me chief.");
         std::fs::write(persona_path(&prefs), "x".repeat(PERSONA_LIMIT + 50)).unwrap();
         assert_eq!(persona(&prefs).chars().count(), PERSONA_LIMIT);
+        save_persona(&prefs, "  Speak like a calm pilot.  ").unwrap();
+        assert_eq!(persona(&prefs), "Speak like a calm pilot.");
+        save_persona(&prefs, "   ").unwrap();
+        assert!(!persona_path(&prefs).exists());
+        save_persona(&prefs, "").unwrap(); // removing twice is fine
         let _ = std::fs::remove_dir_all(dir);
     }
 
