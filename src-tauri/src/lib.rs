@@ -122,6 +122,7 @@ impl Host for TauriHost {
             tracing::warn!("can't show {}: {e}", media.path.display());
             return false;
         }
+        *lock(&self.app.state::<AppState>().shown) = Some(media.path.clone());
         show_main(&self.app);
         self.app.emit("media", media).is_ok()
     }
@@ -198,6 +199,8 @@ struct AppState {
     /// Keys the last look through this computer found, until imported or looked for again.
     /// The values stay here; the HUD only ever gets them masked.
     seek: Mutex<Option<Vec<keyseek::Found>>>,
+    /// The file on the HUD's media stage, which `open_shown` may hand to the default app.
+    shown: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl AppState {
@@ -945,6 +948,19 @@ async fn seek_keys(app: AppHandle) -> Result<serde_json::Value, String> {
         .collect();
     *lock(&st.seek) = Some(scan.found);
     Ok(json!({ "files": scan.files, "keys": keys }))
+}
+
+/// Opens the file on the media stage in the user's default app (a format Darling's player
+/// can't play). Only that file: the HUD names no path.
+#[tauri::command]
+async fn open_shown(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let path = lock(&state.shown).clone().ok_or("Nothing is on the stage.")?;
+    let out = jarvis_core::sys::open(&path.to_string_lossy()).await;
+    if out.ok {
+        Ok(())
+    } else {
+        Err(format!("Couldn't open it: {}", out.stderr.trim()))
+    }
 }
 
 /// Saves the found keys the user ticked (by id) to Darling's key file.
@@ -1923,6 +1939,7 @@ pub fn run() {
                 announce: Mutex::new(VecDeque::new()),
                 dictating: Mutex::new(None),
                 seek: Mutex::new(None),
+                shown: Mutex::new(None),
             });
             let st = handle.state::<AppState>();
             st.apply_speech_prefs(&cfg.prefs());
@@ -1989,6 +2006,7 @@ pub fn run() {
             report_problem,
             seek_keys,
             import_keys,
+            open_shown,
             voice_stop
         ])
         .run(tauri::generate_context!())

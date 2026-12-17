@@ -3,6 +3,7 @@ import { Spring } from "./spring";
 import { cancelSpring, place, prefersReducedMotion, springTo } from "./springs";
 import { backend } from "./backend";
 import { connectedCount, keysOpen, openKeys } from "./keys";
+import { closeMedia, mediaOpen } from "./media";
 import { dismissPeek, setPanelMode, type PanelMode } from "./panels";
 import {
   foundList,
@@ -961,6 +962,9 @@ document.addEventListener("keydown", (e) => {
     else void backend.invoke("cancel");
   } else if (e.key === "Escape" && !ui.confirming && dismissPeek()) {
     e.preventDefault();
+  } else if (e.key === "Escape" && !ui.confirming && mediaOpen()) {
+    e.preventDefault();
+    closeMedia();
   } else if (
     e.key === "/" &&
     document.activeElement !== input &&

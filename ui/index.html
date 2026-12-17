@@ -167,6 +167,33 @@
           <canvas id="reactor" aria-hidden="true"></canvas>
           <div class="state-label" id="state-label">Standing by</div>
         </div>
+        <!-- Media stage: a picture Darling made, or a video or song it plays -->
+        <section class="media-stage" id="media" role="region" hidden>
+          <header class="media-head">
+            <div class="media-titles">
+              <h2 class="media-title" id="media-title"></h2>
+              <p class="media-caption" id="media-caption"></p>
+            </div>
+            <button
+              type="button"
+              class="icon-btn media-close"
+              id="media-close"
+              aria-label="Close (Esc)"
+              title="Close (Esc)"
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="m4 4 8 8M12 4l-8 8" />
+              </svg>
+            </button>
+          </header>
+          <div class="media-frame" id="media-frame"></div>
+          <p class="media-note" role="status">
+            <span id="media-note"></span>
+            <button type="button" class="text-btn" id="media-external" hidden>
+              Open in player
+            </button>
+          </p>
+        </section>
         <section class="dialogue" aria-live="polite">
           <p class="heard" id="heard"></p>
           <p class="reply" id="reply"></p>

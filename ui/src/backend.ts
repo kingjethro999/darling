@@ -1,4 +1,4 @@
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
@@ -12,6 +12,12 @@ interface Backend {
 }
 
 const inTauri = "__TAURI_INTERNALS__" in window;
+
+/** A file on disk as a URL the HUD can load: through the asset protocol in the app (the
+ *  shell opens only the file it was asked to show); in the browser preview paths are
+ *  already URLs. */
+export const mediaUrl = (path: string) =>
+  inTauri ? convertFileSrc(path) : path;
 
 const tauri: Backend = {
   invoke: (cmd, args) => tauriInvoke(cmd, args),
@@ -326,6 +332,44 @@ function preview(): Backend {
         at(4800, { kind: "done", text: reply, provider: "groq" });
         return undefined as T;
       }
+      if (
+        cmd === "ask" &&
+        /\b(logo|picture|image|draw)\b/i.test(String(args?.text))
+      ) {
+        // make_image: the picture goes up on the media stage, then Darling asks.
+        const t = ++turn;
+        const at = (ms: number, e: Record<string, unknown>) =>
+          setTimeout(() => emit("agent", { turn: t, ...e }), ms);
+        emit("agent", { kind: "start", turn: t });
+        at(200, {
+          kind: "tool_start",
+          id: "i1",
+          name: "make_image",
+          args: { prompt: String(args?.text) },
+        });
+        setTimeout(
+          () =>
+            emit("media", {
+              kind: "image",
+              path: "/logo.svg",
+              title: "Your picture",
+              caption: String(args?.text),
+            }),
+          1600,
+        );
+        at(1650, {
+          kind: "tool_end",
+          id: "i1",
+          name: "make_image",
+          ok: true,
+          summary: "~/Pictures/Darling/your-picture.jpg",
+        });
+        const reply = "Here it is, on screen. Do you like it?";
+        at(1800, { kind: "token", text: reply });
+        at(1900, { kind: "done", text: reply, provider: "nvidia" });
+        return undefined as T;
+      }
+      if (cmd === "open_shown") return undefined as T;
       if (cmd === "ask") {
         const t = ++turn;
         emit("agent", { kind: "start", turn: t });
