@@ -30,6 +30,7 @@ pub mod schedule;
 pub mod screen;
 pub mod shortcuts;
 pub mod skills;
+pub mod specialists;
 pub mod stt;
 pub mod sudo;
 pub mod sys;
