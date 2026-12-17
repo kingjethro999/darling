@@ -146,7 +146,11 @@ Say it the way you would to a person. Some examples:
   read the screen instead.
 - "Write a shopping list to a file" · "find the PDF about taxes"
 - "Fix the failing test in ~/projects/app": coding jobs go to the deep team, which
-  plans, edits, runs the tests and reviews the result.
+  plans, edits, runs the tests and reviews the result. It follows the project's own
+  `AGENTS.md` or `CLAUDE.md` when there is one.
+- "Undo that" · "put the file back": Darling keeps the earlier version of every file it
+  writes or edits, so it can put back what the last request changed. Undoing can be
+  undone too. Changes made by shell commands can't be taken back this way.
 
 **Reminders, to-dos and routines**
 
@@ -196,12 +200,14 @@ Say it the way you would to a person. Some examples:
 
 **Background work**
 
-- "Research laptops under 800 dollars in the background" — keep talking while it works;
+- "Research laptops under 800 dollars in the background". Keep talking while it works;
   the report arrives when it's done.
 
 **Memory**
 
 - "Remember that my sister's name is Ife" · "what do you know about me?" · "forget that"
+- "What did we decide about the budget?" · "what did we talk about yesterday?": Darling
+  searches your past conversations.
 - Darling also learns from your conversations by itself (turn this off in Settings).
 
 ## Settings
@@ -223,7 +229,7 @@ Open **Settings** with the gear button at the top of the window.
 | Start when I log in                     | Darling starts hidden in the tray when you log in, so "Hey Darling" works right after a reboot                             |
 | AI Providers                            | Add, check or remove keys, and set up a local model                                                                        |
 | Admin access                            | Unlock sudo for this session (Linux) or turn on admin mode (Windows)                                                       |
-| Something not working?                  | Saves a diagnostics report with keys and personal details removed                                                          |
+| Something not working?                  | Report a problem opens a GitHub issue to fill in; Save diagnostics saves a report with keys and personal details removed   |
 
 ## Email and cloud storage
 
@@ -285,9 +291,11 @@ allow desktop apps to use it.
 right. The free voice service allows about 50 replies a day; after that Darling uses a
 backup voice.
 
-**Something else.** In **Settings → Something not working?** save a report, then open
-an issue at github.com/kingjethro999/darling/issues and attach it. The report has your
-keys and personal details removed.
+**Something else.** Open **Settings → Something not working?** and choose **Report a
+problem**. Darling saves a diagnostics report to your Downloads folder and opens a
+GitHub issue for you to describe what happened; drag the report into it. Keys, email
+addresses and your home folder are removed from the report, but read it before you
+attach it.
 
 ## Uninstall
 
