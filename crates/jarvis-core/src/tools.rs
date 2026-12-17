@@ -400,6 +400,11 @@ pub fn quick_schemas() -> Value {
                 json!({"type":"object","properties":{"task":{"type":"string","description":"full task, every detail"},"kind":{"type":"string","enum":["code","general"]}},"required":["task"]}),
             ),
             f(
+                "dispatch",
+                "Run independent parts of a request at the same time, one sub-agent each (max 4); returns all reports. Each part gets a complete brief.",
+                json!({"type":"object","properties":{"tasks":{"type":"array","items":{"type":"object","properties":{"goal":{"type":"string"},"context":{"type":"string","description":"what it needs from this chat"},"kind":{"type":"string","enum":["research","code","files","media","general"]}},"required":["goal"]}}},"required":["tasks"]}),
+            ),
+            f(
                 "skills",
                 "Your learned playbooks: view one before that kind of task.",
                 json!({"type":"object","properties":{"action":{"type":"string","enum":["search","view"]},"name":{"type":"string"},"query":{"type":"string"}},"required":["action"]}),
@@ -694,6 +699,27 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         &["upload", "cloud", "cloudinary", "share", "storage", "link"],
     ),
     (
+        &["dispatch"],
+        &[
+            "compare",
+            "comparison",
+            "versus",
+            " vs ",
+            "research",
+            "look into",
+            "find out",
+            "both",
+            "each of",
+            "all of",
+            "several",
+            "at the same time",
+            "in parallel",
+            "simultaneous",
+            "and also",
+            "meanwhile",
+        ],
+    ),
+    (
         &["make_image"],
         &[
             "image",
@@ -793,6 +819,9 @@ fn mentions(text: &str, words: &[String], trigger: &str) -> bool {
     }
 }
 
+/// Requests longer than this (characters) also get `dispatch`.
+const LONG_REQUEST: usize = 140;
+
 /// Names of the tools to send for this request: the core set, the groups the request
 /// mentions, and every tool already called in the history (so follow-ups keep their tools
 /// and providers never see a call to an undeclared function).
@@ -809,6 +838,10 @@ pub fn route(text: &str, history: &[Value]) -> Vec<String> {
         if triggers.iter().any(|t| mentions(&lower, &words, t)) {
             tools.iter().for_each(|t| add(t));
         }
+    }
+    // A long request usually has parts that can run side by side.
+    if lower.chars().count() > LONG_REQUEST {
+        add("dispatch");
     }
     for m in history {
         for c in m["tool_calls"].as_array().into_iter().flatten() {
@@ -3616,8 +3649,24 @@ mod tests {
             "predict which customers will churn in customers.csv",
             "predict"
         ));
+        assert!(has(
+            "compare the prices of the Pixel 11 and the iPhone 17",
+            "dispatch"
+        ));
+        assert!(has(
+            "research cheap flights to Lagos and also check my calendar",
+            "dispatch"
+        ));
+        let long = "Can you go through my Downloads folder and tell me what's taking the most space, then check whether there's a newer version of Firefox, and see what the weather will be tomorrow?";
+        assert!(has(long, "dispatch"));
         let plain = route("what's the time", &[]);
-        for t in ["make_image", "inspect_media", "translate", "predict"] {
+        for t in [
+            "make_image",
+            "inspect_media",
+            "translate",
+            "predict",
+            "dispatch",
+        ] {
             assert!(!plain.iter().any(|x| x == t), "{t}");
         }
     }

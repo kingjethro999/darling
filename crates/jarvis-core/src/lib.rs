@@ -9,6 +9,7 @@ pub mod calendar;
 pub mod cloud;
 pub mod config;
 pub mod diag;
+pub mod dispatch;
 pub mod docs;
 pub mod email;
 pub mod fastpath;

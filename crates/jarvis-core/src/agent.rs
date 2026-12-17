@@ -236,7 +236,8 @@ For anything time-sensitive (news, weather, prices, versions) use web_search. Me
 Round numbers sensibly. Lead with the answer. No filler (\"Sure!\", \"Great question\", \"I'd be happy to\"), no restating the request, no step-by-step account of what you did unless asked. {emotion}\n\
 7. Paths: the home directory is ~. Prefer dedicated tools over run_shell; the system notes above say which shell and package manager to use. When you need several independent lookups, request them in the same step.\n\
 8. Big jobs — writing or fixing code, working in a project folder, multi-step research, reading many files, anything you can't finish in a few tool calls — \
-go to delegate right away with the complete task and every detail the user gave. Then tell the user the outcome from the team's report in a sentence or two.\n\
+go to delegate right away with the complete task and every detail the user gave. Then tell the user the outcome from the team's report in a sentence or two. \
+When a request has independent parts (compare three products, check two folders, research one thing while fixing another), use dispatch (from more_tools if you don't have it): one call, a part each, each with a full brief since parts can't see this chat. One or two quick lookups you do yourself.\n\
 9. Follow-ups refer to the conversation so far (\"what about the UK?\" continues the last question). \
 When you learn something lasting about the user or their projects, save it with memory as a plain fact (\"Prefers short replies\"), not an instruction to yourself; when memory is full, replace or merge an old entry. \
 If they refer to an earlier session you don't see here, use recall before asking them to repeat themselves.\n\
@@ -499,6 +500,8 @@ struct CallCtx<'a, 'b> {
     schemas: &'a mut Value,
     /// The team already ran this turn.
     delegated: &'a mut bool,
+    /// Dispatches run this turn.
+    dispatched: &'a mut u8,
 }
 
 fn tool_names(schemas: &Value) -> Vec<String> {
@@ -598,7 +601,7 @@ pub fn unknown_tool(name: &str, catalog: &[String]) -> String {
     )
 }
 
-/// Runs one tool call: the loop's own tools (`more_tools`, `delegate`, `agents`) here,
+/// Runs one tool call: the loop's own tools (`more_tools`, `delegate`, `dispatch`, `agents`) here,
 /// everything else through [`Tools`].
 async fn execute(ctx: &mut CallCtx<'_, '_>, name: &str, args: &Value, history: &[Value]) -> Value {
     let quick = ctx.cfg.role == Role::Quick;
@@ -623,6 +626,17 @@ async fn execute(ctx: &mut CallCtx<'_, '_>, name: &str, args: &Value, history: &
     }
     if name == "agents" && quick {
         return crate::agents::Agents::tool(ctx.tools, args);
+    }
+    if name == "dispatch" && quick {
+        if *ctx.dispatched >= 2 {
+            return json!({ "ok": false, "error": "You've dispatched twice this turn. Answer the user from the reports you have." });
+        }
+        *ctx.dispatched += 1;
+        // Boxed: each part runs its own loop through run_loop.
+        return Box::pin(crate::dispatch::run(
+            ctx.llm, ctx.tools, args, ctx.turn, ctx.emit,
+        ))
+        .await;
     }
     if name == "delegate" && quick {
         if *ctx.delegated {
@@ -653,7 +667,10 @@ async fn plain_call(tools: &Tools, learning: bool, name: &str, args: &Value) -> 
 /// window snapshot, so they stay in order.
 fn parallel_safe(name: &str, args: &Value, routed: &[String]) -> bool {
     crate::guard::is_read_only(name, args)
-        && !matches!(name, tools::MORE_TOOLS | "delegate" | "agents" | "ui")
+        && !matches!(
+            name,
+            tools::MORE_TOOLS | "delegate" | "dispatch" | "agents" | "ui"
+        )
         && routed.iter().any(|t| t == name)
 }
 
@@ -675,6 +692,7 @@ pub async fn run_loop(
     let report_at_end = cfg.role != Role::Quick;
     let mut wrap_up = false;
     let mut delegated = false;
+    let mut dispatched = 0u8;
     // The team is sent back once to run what it changed before it reports.
     let mut verify_asked = false;
     // The quick brain's routed tool set grows when it asks for more_tools.
@@ -892,6 +910,7 @@ pub async fn run_loop(
                         emit,
                         schemas: &mut schemas,
                         delegated: &mut delegated,
+                        dispatched: &mut dispatched,
                     };
                     execute(&mut ctx, &call.name, &args, history).await
                 }
