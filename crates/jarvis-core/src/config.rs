@@ -456,6 +456,23 @@ fn local_provider(get: &dyn Fn(&str) -> Option<String>) -> Option<Provider> {
     })
 }
 
+/// Settings from Darling's own files, without the process environment: the user's key file
+/// (`~/.config/darling/.env`) first, then the project's `.env` in development. These are
+/// the keys Darling uses however it is started.
+pub fn file_vars(project_dir: Option<&Path>) -> HashMap<String, String> {
+    let mut vars = HashMap::new();
+    let mut files = vec![crate::keys::user_env_path()];
+    if let Some(p) = project_dir {
+        files.push(p.join(".env"));
+    }
+    for f in files {
+        if let Ok(text) = std::fs::read_to_string(&f) {
+            parse_env_file(&text, &mut vars);
+        }
+    }
+    vars
+}
+
 /// The quick brain's providers in fallback order: Groq (fastest), NVIDIA, OpenRouter, Gemini,
 /// then the paid ones (OpenAI, Claude), the uncensored ones (Venice, NoTrack) as a last
 /// resort, and a local model (first instead when the user prefers it).
@@ -570,14 +587,8 @@ impl Config {
         let config_dir = dirs::config_dir()
             .unwrap_or_else(std::env::temp_dir)
             .join("darling");
-        let mut files = vec![config_dir.join(".env")];
-        if let Some(p) = project_dir {
-            files.push(p.join(".env"));
-        }
-        for f in files {
-            if let Ok(text) = std::fs::read_to_string(&f) {
-                parse_env_file(&text, &mut vars);
-            }
+        for (k, v) in file_vars(project_dir.as_deref()) {
+            vars.entry(k).or_insert(v);
         }
         let get = |k: &str| vars.get(k).filter(|v| !v.is_empty()).cloned();
 

@@ -519,6 +519,173 @@ pub fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(std::env::temp_dir)
 }
 
+/// What a provider said about a found key.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    /// The provider accepted it.
+    Active,
+    /// The provider refused it (expired, revoked, or not its key).
+    Rejected,
+    /// The provider has no free check; it's tested on first use.
+    Unchecked,
+    /// The provider couldn't be reached just now.
+    Unreachable,
+}
+
+/// Checks each found key with its provider where that costs nothing, four at a time.
+/// Keys Darling already uses aren't re-checked.
+pub async fn check(http: &reqwest::Client, found: &[Found]) -> Vec<Status> {
+    let mut out = Vec::with_capacity(found.len());
+    for batch in found.chunks(4) {
+        out.extend(futures_util::future::join_all(batch.iter().map(|f| status(http, f))).await);
+    }
+    out
+}
+
+async fn status(http: &reqwest::Client, f: &Found) -> Status {
+    if f.saved {
+        return Status::Active;
+    }
+    match keys::check(http, f.env, &f.value).await {
+        keys::Check::Works => Status::Active,
+        keys::Check::NoFreeCheck => Status::Unchecked,
+        keys::Check::Refused(_) => Status::Rejected,
+        keys::Check::Unreachable(_) => Status::Unreachable,
+    }
+}
+
+/// One finished scan: the keys, each provider's verdict and the default picks.
+pub async fn seek(
+    http: &reqwest::Client,
+    project_dir: Option<&Path>,
+) -> (Scan, Vec<Status>, Vec<usize>) {
+    let env: HashMap<String, String> = std::env::vars().collect();
+    let saved = crate::config::file_vars(project_dir);
+    let home = home();
+    let scan = tokio::task::spawn_blocking(move || scan(&home, &env, &saved))
+        .await
+        .unwrap_or_default();
+    let status = check(http, &scan.found).await;
+    let rejected: Vec<usize> = status
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| **s == Status::Rejected)
+        .map(|(i, _)| i)
+        .collect();
+    let picks = best(&scan.found, &rejected);
+    (scan, status, picks)
+}
+
+/// Saves the chosen keys (at most one per key name) to Darling's key file. Returns the
+/// names of what was imported.
+pub fn import(found: &[Found], ids: &[usize]) -> anyhow::Result<Vec<&'static str>> {
+    let mut chosen: Vec<&Found> = vec![];
+    for id in ids {
+        let Some(f) = found.iter().find(|f| f.id == *id) else {
+            anyhow::bail!("That key is no longer available. Look again.");
+        };
+        if chosen.iter().any(|c| c.env == f.env) {
+            anyhow::bail!("Pick one {} key.", f.name);
+        }
+        chosen.push(f);
+    }
+    let entries: Vec<(&str, Option<&str>)> = chosen
+        .iter()
+        .map(|f| (f.env, Some(f.value.as_str())))
+        .collect();
+    keys::save_many(&entries)?;
+    Ok(chosen.iter().map(|f| f.name).collect())
+}
+
+/// `darling --import-keys [--yes] [--report FILE]`, for the install scripts: looks for keys,
+/// prints what it found (masked), and imports the default picks after asking (or at once
+/// with `--yes`). With `--report` the text goes to that file instead of the terminal (a
+/// Windows app has no console). Returns the exit code.
+pub async fn import_cli(args: &[String]) -> i32 {
+    use std::io::Write;
+    let yes = args.iter().any(|a| a == "--yes");
+    let report = args
+        .iter()
+        .position(|a| a == "--report")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from);
+    let mut out: Box<dyn Write> = match &report {
+        Some(p) => match std::fs::File::create(p) {
+            Ok(f) => Box::new(f),
+            Err(_) => return 2,
+        },
+        None => Box::new(std::io::stdout()),
+    };
+    let http = reqwest::Client::new();
+    let (scan, status, picks) = seek(&http, None).await;
+    let _ = writeln!(
+        out,
+        "Looked through {} settings files for AI keys.",
+        scan.files
+    );
+    if scan.found.is_empty() {
+        let _ = writeln!(
+            out,
+            "No keys found. Add them in Darling under Settings > AI Providers."
+        );
+        return 0;
+    }
+    for (f, st) in scan.found.iter().zip(&status) {
+        let mark = if picks.contains(&f.id) { "+" } else { " " };
+        let state = match (f.saved, st) {
+            (true, _) => "already in Darling",
+            (_, Status::Active) => "works",
+            (_, Status::Rejected) => "refused by the provider",
+            (_, Status::Unchecked) => "can't be checked for free",
+            (_, Status::Unreachable) => "provider unreachable",
+        };
+        let _ = writeln!(
+            out,
+            " {mark} {:<17} {} ({} chars)  {:<26} {}",
+            f.name, f.hint, f.len, state, f.source
+        );
+    }
+    if picks.is_empty() {
+        let _ = writeln!(out, "Nothing new to import.");
+        return 0;
+    }
+    let names: Vec<&str> = picks
+        .iter()
+        .filter_map(|id| scan.found.iter().find(|f| f.id == *id))
+        .map(|f| f.name)
+        .collect();
+    if !yes {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() {
+            let _ = writeln!(out, "Run again with --yes to import: {}.", names.join(", "));
+            return 0;
+        }
+        print!("Import the keys marked + ({})? [Y/n] ", names.join(", "));
+        let _ = std::io::stdout().flush();
+        let mut answer = String::new();
+        let _ = std::io::stdin().read_line(&mut answer);
+        if answer.trim().to_ascii_lowercase().starts_with('n') {
+            let _ = writeln!(out, "Nothing imported.");
+            return 0;
+        }
+    }
+    match import(&scan.found, &picks) {
+        Ok(done) => {
+            let _ = writeln!(
+                out,
+                "Imported {}. Darling uses them the next time it starts.",
+                done.join(", ")
+            );
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(out, "Couldn't save the keys: {e}");
+            1
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -696,6 +863,31 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn import_takes_one_key_per_name() {
+        let f = |id, env: &'static str, value: &str| Found {
+            id,
+            env,
+            name: "X",
+            var: String::new(),
+            source: String::new(),
+            also: 0,
+            hint: String::new(),
+            len: value.len(),
+            saved: false,
+            modified: None,
+            value: Zeroizing::new(value.into()),
+        };
+        let found = [f(0, "GROQ_API_KEY", "a"), f(1, "GROQ_API_KEY", "b")];
+        assert!(
+            import(&found, &[0, 1])
+                .unwrap_err()
+                .to_string()
+                .contains("Pick one")
+        );
+        assert!(import(&found, &[7]).is_err());
     }
 
     #[test]
