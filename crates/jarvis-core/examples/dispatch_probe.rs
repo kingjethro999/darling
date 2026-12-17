@@ -41,7 +41,11 @@ async fn main() {
     let out = jarvis_core::dispatch::run(&llm, &tools, &args, 1, &|e| match e {
         Event::ToolStart { name, args, .. } => {
             let a = args.to_string();
-            println!("  [{}ms] → {name} {}", t.elapsed().as_millis(), &a[..a.len().min(120)])
+            println!(
+                "  [{}ms] → {name} {}",
+                t.elapsed().as_millis(),
+                &a[..a.len().min(120)]
+            )
         }
         Event::ToolEnd { name, ok, .. } => {
             println!("  [{}ms] ← {name} ok={ok}", t.elapsed().as_millis())
