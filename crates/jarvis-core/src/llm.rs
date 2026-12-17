@@ -243,6 +243,11 @@ impl Llm {
         }
     }
 
+    /// Every brain the configuration has: the quick providers and the team.
+    pub fn from_config(cfg: &crate::config::Config) -> Self {
+        Llm::new(cfg.providers.clone()).with_team(cfg.team.clone())
+    }
+
     /// Adds the deep team's provider chains (see [`Team`]).
     pub fn with_team(mut self, team: Team) -> Self {
         self.team = team;
@@ -281,7 +286,7 @@ impl Llm {
     }
 
     fn available(&self) -> Vec<&Provider> {
-        self.available_in(&self.providers)
+        self.available_in(self.chain(Role::Quick))
     }
 
     pub fn set_online(&self, online: bool) {
@@ -323,7 +328,7 @@ impl Llm {
 
     /// Opens a TLS connection to the first provider so the first real request is fast.
     pub async fn warm_up(&self) {
-        if let Some(p) = self.providers.first() {
+        if let Some(p) = self.chain(Role::Quick).first() {
             let _ = self
                 .http
                 .get(format!("{}/models", p.base))
@@ -461,6 +466,10 @@ impl Llm {
         if p.model.contains("gpt-oss") {
             body["reasoning_effort"] = json!("low");
         }
+        if let Some(t) = crate::nvidia::tune(&p.model, p.deep) {
+            crate::nvidia::merge(&mut body, &t);
+        }
+        crate::nvidia::merge(&mut body, &p.extra);
         if !p.fallbacks.is_empty() {
             let mut models = vec![p.model.clone()];
             models.extend(p.fallbacks.iter().cloned());
@@ -526,7 +535,7 @@ impl Llm {
     pub async fn vision(&self, question: &str, data_url: &str) -> Result<String> {
         let mut errors = vec![];
         for p in self.available().into_iter().filter(|p| p.vision.is_some()) {
-            let body = json!({
+            let mut body = json!({
                 "model": p.vision,
                 "temperature": 0.2,
                 "messages": [{
@@ -537,6 +546,14 @@ impl Llm {
                     ]
                 }]
             });
+            if let Some(t) = p
+                .vision
+                .as_deref()
+                .and_then(|m| crate::nvidia::tune(m, false))
+            {
+                crate::nvidia::merge(&mut body, &t);
+            }
+            crate::nvidia::merge(&mut body, &p.extra);
             let res = self
                 .http
                 .post(format!("{}/chat/completions", p.base))

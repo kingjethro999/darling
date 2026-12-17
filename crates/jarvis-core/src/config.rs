@@ -23,6 +23,11 @@ pub struct Provider {
     pub fallbacks: Vec<String>,
     /// Runs on this computer or LAN (Ollama, LM Studio, llama.cpp…): works offline.
     pub local: bool,
+    /// Ask the model to reason before answering (team roles); quick replies switch it off.
+    pub deep: bool,
+    /// Provider-specific request fields merged into every request (Venice's and NoTrack's
+    /// switches that keep their own system prompts out).
+    pub extra: serde_json::Value,
 }
 
 /// Local model servers Darling can find on this computer: (name, OpenAI-compatible base,
@@ -94,12 +99,28 @@ impl Team {
     }
 
     fn build(
+        nvidia: Option<&str>,
         openrouter: Option<&str>,
         get: &dyn Fn(&str) -> Option<String>,
         rest: &[Provider],
     ) -> Team {
-        let make = |name: &'static str, env: &str, default: &str| -> Vec<Provider> {
+        let make = |role: Role, name: &'static str, env: &str, default: &str| -> Vec<Provider> {
             let mut chain = vec![];
+            // NVIDIA first: large free models with 256k-1M contexts that stay up when
+            // OpenRouter's free tier is busy.
+            if let Some(key) = nvidia {
+                for (model, deep) in crate::nvidia::team(role) {
+                    chain.push(Provider {
+                        name: "nvidia",
+                        base: crate::nvidia::CHAT_BASE.into(),
+                        key: key.into(),
+                        model: model.to_string(),
+                        budget: TEAM_BUDGET,
+                        deep: *deep,
+                        ..Provider::default()
+                    });
+                }
+            }
             if let Some(key) = openrouter {
                 let model = get(env).unwrap_or_else(|| default.into());
                 let fallbacks = TEAM_FALLBACKS
@@ -113,22 +134,41 @@ impl Team {
                     base: "https://openrouter.ai/api/v1".into(),
                     key: key.into(),
                     model,
-                    vision: None,
                     budget: TEAM_BUDGET,
                     fallbacks,
-                    local: false,
+                    deep: true,
+                    ..Provider::default()
                 });
             }
-            // Bigger budgets first: Gemini and NVIDIA hold long tasks better than Groq.
-            let mut others: Vec<Provider> = rest.to_vec();
+            // Bigger budgets first: they hold long tasks better than Groq.
+            let mut others: Vec<Provider> = rest
+                .iter()
+                .filter(|p| !chain.iter().any(|c| c.base == p.base && c.model == p.model))
+                .cloned()
+                .collect();
             others.sort_by_key(|p| std::cmp::Reverse(p.budget));
             chain.extend(others);
             chain
         };
         Team {
-            planner: make("team-planner", "DARLING_PLANNER_MODEL", PLANNER_MODEL),
-            worker: make("team-worker", "DARLING_WORKER_MODEL", WORKER_MODEL),
-            coder: make("team-coder", "DARLING_CODER_MODEL", CODER_MODEL),
+            planner: make(
+                Role::Planner,
+                "team-planner",
+                "DARLING_PLANNER_MODEL",
+                PLANNER_MODEL,
+            ),
+            worker: make(
+                Role::Worker,
+                "team-worker",
+                "DARLING_WORKER_MODEL",
+                WORKER_MODEL,
+            ),
+            coder: make(
+                Role::Coder,
+                "team-coder",
+                "DARLING_CODER_MODEL",
+                CODER_MODEL,
+            ),
         }
     }
 }
@@ -341,9 +381,115 @@ fn local_provider(get: &dyn Fn(&str) -> Option<String>) -> Option<Provider> {
             .and_then(|c| c.parse::<usize>().ok())
             .map(|c| c.clamp(2_000, 1_000_000) * 4 / 5)
             .unwrap_or(LOCAL_BUDGET),
-        fallbacks: vec![],
         local: true,
+        ..Provider::default()
     })
+}
+
+/// The quick brain's providers in fallback order: Groq (fastest), NVIDIA, OpenRouter, Gemini,
+/// then the paid ones (OpenAI, Claude), and a local model (first instead when the user
+/// prefers it).
+fn providers(get: &dyn Fn(&str) -> Option<String>) -> Vec<Provider> {
+    let mut out = vec![];
+    if let Some(key) = get("GROQ_API_KEY") {
+        let main = get("GROQ_MODEL").unwrap_or_else(|| "openai/gpt-oss-120b".into());
+        // A second Groq model has its own rate-limit bucket and is very fast.
+        let fast = get("GROQ_FALLBACK_MODEL").unwrap_or_else(|| "openai/gpt-oss-20b".into());
+        let groq = |name: &'static str, model: String, vision: Option<String>| Provider {
+            name,
+            base: "https://api.groq.com/openai/v1".into(),
+            key: key.clone(),
+            model,
+            vision,
+            budget: 5_500,
+            ..Provider::default()
+        };
+        let second = (fast != main).then(|| groq("groq-fast", fast, None));
+        out.push(groq("groq", main, get("GROQ_VISION_MODEL")));
+        out.extend(second);
+    }
+    if let Some(key) = get("NVIDIA_API_KEY") {
+        let base = get("NVIDIA_BASE_URL").unwrap_or_else(|| crate::nvidia::CHAT_BASE.into());
+        let main = get("NVIDIA_MODEL").unwrap_or_else(|| crate::nvidia::LIGHTNING.into());
+        out.push(Provider {
+            name: "nvidia",
+            base: base.clone(),
+            key: key.clone(),
+            vision: Some(
+                get("NVIDIA_VISION_MODEL").unwrap_or_else(|| crate::nvidia::SUPER_VL.into()),
+            ),
+            model: main.clone(),
+            budget: 60_000,
+            ..Provider::default()
+        });
+        if main != crate::nvidia::BOLT {
+            out.push(Provider {
+                name: "nvidia-fast",
+                base,
+                key,
+                model: crate::nvidia::BOLT.into(),
+                // A 66k window.
+                budget: 40_000,
+                ..Provider::default()
+            });
+        }
+    }
+    if let Some(key) = get("OPENROUTER_API_KEY") {
+        out.push(Provider {
+            name: "openrouter",
+            base: "https://openrouter.ai/api/v1".into(),
+            key,
+            model: get("OPENROUTER_MODEL").unwrap_or_else(|| "openai/gpt-oss-120b".into()),
+            vision: get("OPENROUTER_VISION_MODEL"),
+            budget: 30_000,
+            ..Provider::default()
+        });
+    }
+    if let Some(key) = get("GEMINI_API_KEY") {
+        let model = get("GEMINI_MODEL").unwrap_or_else(|| "gemini-2.5-flash".into());
+        out.push(Provider {
+            name: "gemini",
+            base: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
+            key,
+            vision: Some(model.clone()),
+            model,
+            budget: 60_000,
+            ..Provider::default()
+        });
+    }
+    if let Some(key) = get("OPENAI_API_KEY") {
+        let model = get("OPENAI_MODEL").unwrap_or_else(|| "gpt-5.6-terra".into());
+        out.push(Provider {
+            name: "openai",
+            base: get("OPENAI_BASE_URL").unwrap_or_else(|| "https://api.openai.com/v1".into()),
+            key,
+            vision: Some(model.clone()),
+            model,
+            budget: 60_000,
+            ..Provider::default()
+        });
+    }
+    if let Some(key) = get("ANTHROPIC_API_KEY") {
+        // Claude's OpenAI-compatible endpoint.
+        let model = get("ANTHROPIC_MODEL").unwrap_or_else(|| "claude-haiku-5-5".into());
+        out.push(Provider {
+            name: "claude",
+            base: "https://api.anthropic.com/v1".into(),
+            key,
+            vision: Some(model.clone()),
+            model,
+            budget: 60_000,
+            ..Provider::default()
+        });
+    }
+    if let Some(local) = local_provider(get) {
+        if get("DARLING_PREFER_LOCAL").is_some_and(|v| v == "1" || v == "true") {
+            out.insert(0, local);
+        } else {
+            out.push(local);
+        }
+    }
+    out
 }
 
 impl Config {
@@ -364,112 +510,14 @@ impl Config {
         }
         let get = |k: &str| vars.get(k).filter(|v| !v.is_empty()).cloned();
 
-        let mut providers = vec![];
-        if let Some(key) = get("GROQ_API_KEY") {
-            providers.push(Provider {
-                name: "groq",
-                base: "https://api.groq.com/openai/v1".into(),
-                key: key.clone(),
-                model: get("GROQ_MODEL").unwrap_or_else(|| "openai/gpt-oss-120b".into()),
-                vision: get("GROQ_VISION_MODEL"),
-                budget: 5_500,
-                fallbacks: vec![],
-                local: false,
-            });
-            // A second Groq model has its own rate-limit bucket and is very fast.
-            let fast = get("GROQ_FALLBACK_MODEL").unwrap_or_else(|| "openai/gpt-oss-20b".into());
-            if providers.last().is_some_and(|p| p.model != fast) {
-                providers.push(Provider {
-                    name: "groq-fast",
-                    base: "https://api.groq.com/openai/v1".into(),
-                    key,
-                    model: fast,
-                    vision: None,
-                    budget: 5_500,
-                    fallbacks: vec![],
-                    local: false,
-                });
-            }
-        }
-        if let Some(key) = get("GEMINI_API_KEY") {
-            let model = get("GEMINI_MODEL").unwrap_or_else(|| "gemini-2.5-flash".into());
-            providers.push(Provider {
-                name: "gemini",
-                base: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
-                key,
-                vision: Some(model.clone()),
-                model,
-                budget: 60_000,
-                fallbacks: vec![],
-                local: false,
-            });
-        }
-        if let Some(key) = get("NVIDIA_API_KEY") {
-            let model = get("NVIDIA_MODEL")
-                .unwrap_or_else(|| "nvidia/nemotron-3.5-super-vl-120b-a12b".into());
-            providers.push(Provider {
-                name: "nvidia",
-                base: get("NVIDIA_BASE_URL")
-                    .unwrap_or_else(|| "https://integrate.api.nvidia.com/v1".into()),
-                key,
-                vision: get("NVIDIA_VISION_MODEL").or_else(|| Some(model.clone())),
-                model,
-                budget: 30_000,
-                fallbacks: vec![],
-                local: false,
-            });
-        }
-        if let Some(key) = get("OPENAI_API_KEY") {
-            let model = get("OPENAI_MODEL").unwrap_or_else(|| "gpt-5.6-terra".into());
-            providers.push(Provider {
-                name: "openai",
-                base: get("OPENAI_BASE_URL").unwrap_or_else(|| "https://api.openai.com/v1".into()),
-                key,
-                vision: Some(model.clone()),
-                model,
-                budget: 60_000,
-                fallbacks: vec![],
-                local: false,
-            });
-        }
-        if let Some(key) = get("ANTHROPIC_API_KEY") {
-            // Claude's OpenAI-compatible endpoint.
-            let model = get("ANTHROPIC_MODEL").unwrap_or_else(|| "claude-haiku-5-5".into());
-            providers.push(Provider {
-                name: "claude",
-                base: "https://api.anthropic.com/v1".into(),
-                key,
-                vision: Some(model.clone()),
-                model,
-                budget: 60_000,
-                fallbacks: vec![],
-                local: false,
-            });
-        }
-        if let Some(key) = get("OPENROUTER_API_KEY") {
-            providers.push(Provider {
-                name: "openrouter",
-                base: "https://openrouter.ai/api/v1".into(),
-                key,
-                model: get("OPENROUTER_MODEL").unwrap_or_else(|| "openai/gpt-oss-120b".into()),
-                vision: get("OPENROUTER_VISION_MODEL"),
-                budget: 30_000,
-                fallbacks: vec![],
-                local: false,
-            });
-        }
-
-        if let Some(local) = local_provider(&get) {
-            // Last by default (offline fallback); first when the user prefers local.
-            if get("DARLING_PREFER_LOCAL").is_some_and(|v| v == "1" || v == "true") {
-                providers.insert(0, local);
-            } else {
-                providers.push(local);
-            }
-        }
-
+        let providers = providers(&get);
         let openrouter_key = get("OPENROUTER_API_KEY");
-        let team = Team::build(openrouter_key.as_deref(), &get, &providers);
+        let team = Team::build(
+            get("NVIDIA_API_KEY").as_deref(),
+            openrouter_key.as_deref(),
+            &get,
+            &providers,
+        );
         let tts_mode = match get("DARLING_TTS").as_deref() {
             Some("off") => TtsMode::Off,
             Some("system") => TtsMode::System,
@@ -578,14 +626,6 @@ mod tests {
 
     #[test]
     fn local_model_is_a_provider_last_unless_preferred() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| v.to_string())
-            }
-        };
         let p = local_provider(&env(&[
             ("LOCAL_LLM_BASE_URL", "http://127.0.0.1:11434/v1/"),
             ("LOCAL_LLM_MODEL", "qwen3:8b"),
@@ -594,6 +634,66 @@ mod tests {
         .unwrap();
         assert!(p.local && p.base == "http://127.0.0.1:11434/v1" && p.budget == 12_800);
         assert!(local_provider(&env(&[("LOCAL_LLM_MODEL", "x")])).is_none());
+    }
+
+    fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |k: &str| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    #[test]
+    fn providers_follow_the_recommended_order() {
+        let get = env(&[
+            ("GEMINI_API_KEY", "g"),
+            ("OPENROUTER_API_KEY", "o"),
+            ("NVIDIA_API_KEY", "n"),
+            ("GROQ_API_KEY", "q"),
+            ("ANTHROPIC_API_KEY", "a"),
+        ]);
+        let names: Vec<_> = providers(&get).iter().map(|p| p.name).collect();
+        assert_eq!(
+            names,
+            [
+                "groq",
+                "groq-fast",
+                "nvidia",
+                "nvidia-fast",
+                "openrouter",
+                "gemini",
+                "claude"
+            ]
+        );
+        let nv = providers(&get)
+            .into_iter()
+            .find(|p| p.name == "nvidia")
+            .unwrap();
+        assert_eq!(nv.model, crate::nvidia::LIGHTNING);
+        assert_eq!(nv.vision.as_deref(), Some(crate::nvidia::SUPER_VL));
+    }
+
+    #[test]
+    fn team_leads_with_nvidia_then_openrouter() {
+        let get = env(&[("NVIDIA_API_KEY", "n"), ("OPENROUTER_API_KEY", "o")]);
+        let quick = providers(&get);
+        let team = Team::build(Some("n"), Some("o"), &get, &quick);
+        let models: Vec<_> = team.coder.iter().map(|p| p.model.as_str()).collect();
+        assert_eq!(
+            &models[..4],
+            [
+                crate::nvidia::LAGUNA,
+                crate::nvidia::KIMI,
+                crate::nvidia::MINIMAX,
+                CODER_MODEL
+            ]
+        );
+        assert!(team.coder[0].deep && team.coder[3].deep);
+        // The quick providers follow, without repeating a model already in the chain.
+        assert!(team.coder.iter().any(|p| p.name == "nvidia-fast"));
+        assert_eq!(team.planner[0].model, crate::nvidia::KIMI);
     }
 
     #[test]

@@ -1769,7 +1769,7 @@ pub fn run() {
             let _rt = tauri::async_runtime::handle().inner().enter();
             let handle = app.handle().clone();
             let cfg = Arc::new(Config::load(project_dir()));
-            let llm = Arc::new(Llm::new(cfg.providers.clone()).with_team(cfg.team.clone()));
+            let llm = Arc::new(Llm::from_config(&cfg));
             let sudo = Arc::new(Sudo::new()?);
             let confirms = Arc::new(Confirmations::default());
             let host = Arc::new(TauriHost {

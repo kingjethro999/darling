@@ -33,7 +33,7 @@ async fn main() {
             .map(|p| format!("{}:{}", p.name, p.model))
             .collect::<Vec<_>>()
     );
-    let llm = Arc::new(Llm::new(cfg.providers.clone()).with_team(cfg.team.clone()));
+    let llm = Arc::new(Llm::from_config(&cfg));
     let tools = Arc::new(Tools::new(
         cfg.clone(),
         llm.clone(),

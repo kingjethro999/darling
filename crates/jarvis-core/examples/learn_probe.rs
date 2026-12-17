@@ -22,7 +22,7 @@ impl Host for Quiet {
 #[tokio::main]
 async fn main() {
     let cfg = Arc::new(Config::load(Some(std::env::current_dir().unwrap())));
-    let llm = Arc::new(Llm::new(cfg.providers.clone()).with_team(cfg.team.clone()));
+    let llm = Arc::new(Llm::from_config(&cfg));
     let tools = Arc::new(Tools::new(
         cfg.clone(),
         llm.clone(),
