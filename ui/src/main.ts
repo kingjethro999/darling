@@ -1968,32 +1968,36 @@ $("#btn-close").addEventListener("click", () => void backend.window("close"));
 
 // ------------------------------------------------------------------ boot
 
+/** The screens a launch opens, in order: the welcome on first run (which can find and
+ *  import keys, then restarts), the AI Providers sheet while Darling has no brain, and
+ *  the admin unlock on later launches (the sudo password is never stored). */
+async function firstScreens(p: Prefs) {
+  if (!p.onboarded) await openOnboarding("welcome");
+  if (ui.noBrain) {
+    finishReply(
+      "I need an AI provider to think: a free key, or a model on this computer. Open Settings › AI Providers.",
+      true,
+    );
+    await openKeys("setup");
+  }
+  if (p.onboarded && !p.admin && !onWindows) void openOnboarding("unlock");
+  const next = localStorage.getItem(NEXT_INPUT);
+  if (next !== null) {
+    localStorage.removeItem(NEXT_INPUT);
+    input.value = next;
+  }
+}
+
 (async () => {
   try {
     const p = await backend.invoke<Prefs>("get_prefs");
     applyPrefs(p);
-    // First run: the welcome, which can find and import keys already on this computer
-    // (and then restarts).
-    if (!p.onboarded) await openOnboarding("welcome");
-    // No brain connected yet: show where to get free keys.
-    if (ui.noBrain) {
-      finishReply(
-        "I need an AI provider to think: a free key, or a model on this computer. Open Settings › AI Providers.",
-        true,
-      );
-      await openKeys("setup");
-    }
-    // Every later launch: ask for the sudo password (it is never stored).
-    if (p.onboarded && !p.admin && !onWindows) void openOnboarding("unlock");
-    const next = localStorage.getItem(NEXT_INPUT);
-    if (next !== null) {
-      localStorage.removeItem(NEXT_INPUT);
-      input.value = next;
-    }
+    // Not awaited: telemetry and the reactor run while the user is in these screens.
+    firstScreens(p).catch((e) => toast(String(e), true));
   } catch (e) {
     toast(`Backend unavailable: ${e}`, true);
   }
   refreshState();
   void pollStats();
-  if (onboard.hidden) input.focus();
+  if (onboard.hidden && !keysOpen()) input.focus();
 })();
