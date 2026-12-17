@@ -294,6 +294,18 @@ impl WakeSensitivity {
     }
 }
 
+/// How the HUD's side panels (telemetry, activity) behave. Either way Darling folds them
+/// away to show a picture or a video.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Panels {
+    /// Open or closed until the user changes it.
+    #[default]
+    Collapsible,
+    /// Out of sight until the pointer reaches the window's edge (progressive disclosure).
+    Hover,
+}
+
 /// Preferences the user sets in the app. Never contains secrets.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -322,6 +334,7 @@ pub struct Prefs {
     /// Think only with the uncensored providers (Venice, NoTrack). Off until chosen, and
     /// without effect unless one of them has a key. Darling's own safety checks still apply.
     pub uncensored: bool,
+    pub panels: Panels,
 }
 
 impl Default for Prefs {
@@ -341,6 +354,7 @@ impl Default for Prefs {
             language: String::new(),
             start_at_login: false,
             uncensored: false,
+            panels: Panels::Collapsible,
         }
     }
 }
@@ -711,6 +725,9 @@ mod tests {
         assert!(back.wake_word);
         std::fs::write(&path, "{\"name\":\"X\"}").unwrap(); // missing fields fall back to defaults
         assert_eq!(Prefs::load(&path).voice, Voice::Female);
+        assert_eq!(Prefs::load(&path).panels, Panels::Collapsible);
+        std::fs::write(&path, "{\"panels\":\"hover\"}").unwrap();
+        assert_eq!(Prefs::load(&path).panels, Panels::Hover);
         let _ = std::fs::remove_dir_all(dir);
     }
 

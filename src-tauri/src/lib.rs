@@ -695,6 +695,7 @@ struct PrefsView {
     uncensored: bool,
     /// Venice or NoTrack has a key, so Uncensored mode can work.
     can_uncensor: bool,
+    panels: jarvis_core::config::Panels,
 }
 
 fn view(st: &AppState, p: &Prefs) -> PrefsView {
@@ -731,6 +732,7 @@ fn view(st: &AppState, p: &Prefs) -> PrefsView {
         persona: jarvis_core::agent::persona(&st.cfg.prefs_path),
         uncensored: p.uncensored,
         can_uncensor: st.llm.can_uncensor(),
+        panels: p.panels,
     }
 }
 
@@ -751,6 +753,7 @@ struct PrefsPatch {
     start_at_login: Option<bool>,
     persona: Option<String>,
     uncensored: Option<bool>,
+    panels: Option<jarvis_core::config::Panels>,
 }
 
 // ------------------------------------------------------------------ commands
@@ -842,6 +845,9 @@ fn save_prefs(app: AppHandle, patch: PrefsPatch) -> Result<PrefsView, String> {
             }
             if let Some(u) = patch.uncensored {
                 p.uncensored = u;
+            }
+            if let Some(x) = patch.panels {
+                p.panels = x;
             }
             if let Some(m) = patch.mic {
                 p.mic = m.trim().chars().take(200).collect();
