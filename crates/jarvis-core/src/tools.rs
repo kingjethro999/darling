@@ -53,6 +53,10 @@ pub struct Tools {
     pub shortcuts: Arc<crate::shortcuts::Shortcuts>,
     /// The running focus session, checked by the shell every 20 seconds.
     pub focus: std::sync::Mutex<Option<crate::focus::Focus>>,
+    /// Copies of files from before Darling changed them, for `undo`.
+    pub checkpoints: crate::undo::Checkpoints,
+    /// When the current request started (ms); groups its file changes for `undo`.
+    change_turn: std::sync::atomic::AtomicU64,
     /// The last window read by the `ui` tool; ids in the model's hands point into it.
     ui_snap: std::sync::Mutex<Option<crate::ui::Snapshot>>,
     /// Where the pointer was after Darling's last app action, and when: if it has moved
@@ -142,6 +146,10 @@ fn clip(text: &str, max: usize) -> String {
     }
     let head: String = text.chars().take(max).collect();
     format!("{head}\n…[truncated]")
+}
+
+fn now_ms() -> u64 {
+    chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 
 pub fn schemas() -> Value {
@@ -342,6 +350,11 @@ pub fn schemas() -> Value {
             "recall",
             "Past conversations: what was said or decided. No query lists the latest. day: today, yesterday, a weekday or YYYY-MM-DD; days: how many from there.",
             json!({"type":"object","properties":{"query":{"type":"string"},"day":{"type":"string"},"days":{"type":"integer"}}})
+        ),
+        f(
+            "undo",
+            "Undo Darling's own file changes (write_file, edit_file): undo puts back everything the last request changed, or only path; list shows recent changes. Shell commands can't be undone.",
+            json!({"type":"object","properties":{"action":{"type":"string","enum":["undo","list"]},"path":{"type":"string"}}})
         ),
         f(
             "memory",
@@ -598,6 +611,19 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         &["email", "e-mail", "mail", "gmail", "inbox", "send"],
     ),
     (
+        &["undo", "list_dir", "read_file"],
+        &[
+            "undo",
+            "revert",
+            "roll back",
+            "rollback",
+            "put it back",
+            "put back",
+            "change it back",
+            "restore",
+        ],
+    ),
+    (
         &["cloud"],
         &["upload", "cloud", "cloudinary", "share", "storage", "link"],
     ),
@@ -838,6 +864,7 @@ pub fn narration(name: &str, a: &Value) -> Option<String> {
         "skills" if s(a, "action") == Some("save") => "Saving what I learned as a skill".into(),
         "mcp" if s(a, "action") == Some("call") => format!("Asking {}", short("server")),
         "memory" if s(a, "action") == Some("add") => "Noting that down".into(),
+        "undo" if s(a, "action") != Some("list") => "Putting the files back".into(),
         _ => return None,
     })
 }
@@ -850,6 +877,7 @@ impl Tools {
         let shortcuts = Arc::new(crate::shortcuts::Shortcuts::load(
             cfg.prefs_path.with_file_name("shortcuts.json"),
         ));
+        let checkpoints = crate::undo::Checkpoints::new(&cfg.data_dir);
         Tools {
             cfg,
             llm,
@@ -862,6 +890,8 @@ impl Tools {
             agents: Arc::new(crate::agents::Agents::default()),
             shortcuts,
             focus: std::sync::Mutex::new(None),
+            checkpoints,
+            change_turn: std::sync::atomic::AtomicU64::new(now_ms()),
             ui_snap: std::sync::Mutex::new(None),
             ui_pointer: std::sync::Mutex::new(None),
             front_hint: std::sync::Mutex::new(None),
@@ -1083,6 +1113,7 @@ impl Tools {
                     .await
             }
             "memory" => self.memory_tool(a),
+            "undo" => self.undo_tool(a).await,
             "skills" => self.skills_tool(a).await,
             "recall" => {
                 let today = chrono::Local::now().date_naive();
@@ -1252,6 +1283,12 @@ impl Tools {
     /// A new request from the user: wherever they left the mouse is fine.
     pub fn ui_new_turn(&self) {
         *self.ui_pointer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.change_turn
+            .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn change_turn(&self) -> u64 {
+        self.change_turn.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Remembers where the pointer is after an action of Darling's.
@@ -2026,6 +2063,7 @@ impl Tools {
         } else {
             text.replacen(old, new, 1)
         };
+        let checkpoint = self.checkpoints.begin(&p, self.change_turn(), "edit_file");
         let tmp = p.with_extension("darling-edit.tmp");
         if let Err(e) = std::fs::write(&tmp, &updated).and_then(|_| {
             if let Ok(md) = std::fs::metadata(&p) {
@@ -2034,11 +2072,18 @@ impl Tools {
             std::fs::rename(&tmp, &p)
         }) {
             let _ = std::fs::remove_file(&tmp);
+            if let Some(c) = checkpoint {
+                self.checkpoints.discard(c);
+            }
             return err(e.to_string());
+        }
+        let undo = checkpoint.is_some();
+        if let Some(c) = checkpoint {
+            self.checkpoints.commit(c, &p);
         }
         let after = std::fs::read_to_string(&p).unwrap_or_default();
         let line = text[..text.find(old).unwrap_or(0)].lines().count().max(1);
-        json!({ "ok": after == updated, "verified": true, "path": ps, "replacements": if all { count } else { 1 }, "line": line })
+        json!({ "ok": after == updated, "verified": true, "path": ps, "replacements": if all { count } else { 1 }, "line": line, "undo": undo })
     }
 
     async fn search_files(&self, pattern: &str, path: &str, glob: Option<&str>) -> Value {
@@ -2204,6 +2249,49 @@ impl Tools {
 
     /// The background learner's dispatcher: memory and Darling's own skills, written without
     /// asking (nothing here can leave the machine or touch anything else), and audited.
+    /// Puts back files Darling changed: everything the last request changed, or one path.
+    async fn undo_tool(&self, a: &Value) -> Value {
+        if s(a, "action") == Some("list") {
+            return json!({ "ok": true, "changes": self.checkpoints.list(12) });
+        }
+        let path = s(a, "path").map(expand_path);
+        let plan = self.checkpoints.plan(path.as_deref());
+        if plan.is_empty() {
+            return err(match path {
+                Some(p) => format!("Darling has no saved change to {} to undo.", p.display()),
+                None => "Darling has no file changes to undo.".into(),
+            });
+        }
+        let detail: Vec<String> = plan
+            .iter()
+            .map(|e| {
+                let p = e["path"].as_str().unwrap_or("");
+                let what = if e["existed"] == json!(true) {
+                    format!("Put back the earlier version of {p}")
+                } else {
+                    format!("Delete {p} (Darling created it)")
+                };
+                if crate::undo::Checkpoints::changed_since(e) {
+                    format!("{what}. It changed again after Darling's edit; that version is kept, so this can be undone too.")
+                } else {
+                    what
+                }
+            })
+            .collect();
+        let n = plan.len();
+        let title = if n == 1 {
+            "Undo Darling's last file change?".to_string()
+        } else {
+            format!("Undo Darling's last {n} file changes?")
+        };
+        if !self.approve(false, title, detail.join("\n")).await {
+            return denied();
+        }
+        let done = self.checkpoints.undo(&plan, self.change_turn());
+        let ok = done.iter().all(|r| r["ok"] == json!(true));
+        json!({ "ok": ok, "verified": true, "undone": done })
+    }
+
     /// One change (action, text, old_text) or several at once (operations).
     fn memory_tool(&self, a: &Value) -> Value {
         let Some(t) = s(a, "target").and_then(Target::parse) else {
@@ -2650,6 +2738,7 @@ impl Tools {
         {
             return err(e.to_string());
         }
+        let checkpoint = self.checkpoints.begin(&p, self.change_turn(), "write_file");
         let res = if append {
             use std::io::Write;
             std::fs::OpenOptions::new()
@@ -2661,11 +2750,18 @@ impl Tools {
             std::fs::write(&p, content)
         };
         if let Err(e) = res {
+            if let Some(c) = checkpoint {
+                self.checkpoints.discard(c);
+            }
             return err(e.to_string());
+        }
+        let undo = checkpoint.is_some();
+        if let Some(c) = checkpoint {
+            self.checkpoints.commit(c, &p);
         }
         let after = std::fs::read_to_string(&p).unwrap_or_default();
         let ok = after == format!("{before}{content}");
-        json!({ "ok": ok, "verified": true, "path": p, "bytes": after.len() })
+        json!({ "ok": ok, "verified": true, "path": p, "bytes": after.len(), "undo": undo })
     }
 
     async fn run_shell(
@@ -3043,6 +3139,13 @@ mod tests {
             crate::llm::estimate_tokens(quick_schemas().to_string().len())
         );
         assert!(crate::llm::estimate_tokens(chars) < 2_200, "{chars} chars");
+    }
+
+    #[test]
+    fn undo_requests_get_the_undo_tool() {
+        assert!(route("undo that", &[]).contains(&"undo".to_string()));
+        assert!(route("put it back the way it was", &[]).contains(&"undo".to_string()));
+        assert!(!route("what's the time", &[]).contains(&"undo".to_string()));
     }
 
     #[test]

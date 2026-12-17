@@ -36,6 +36,7 @@ pub mod think;
 pub mod tools;
 pub mod tts;
 pub mod ui;
+pub mod undo;
 pub mod update;
 pub mod voice;
 pub mod wakeword;
