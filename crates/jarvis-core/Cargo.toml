@@ -31,7 +31,7 @@ sha1 = "0.11"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["signal", "fs"] }
+nix = { version = "0.32", features = ["signal", "fs"] }
 
 # ONNX Runtime publishes its iOS builds with Core ML only; without this feature the iOS
 # build finds no binaries to link.
