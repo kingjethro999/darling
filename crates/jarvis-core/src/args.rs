@@ -57,7 +57,31 @@ pub fn parse(raw: &str) -> Result<Value, ArgsError> {
     if t.starts_with('{') && is_unclosed(&fixed) {
         return Err(ArgsError::Truncated);
     }
+    // One closing bracket too many at the end ({"a":1}}): drop the extras.
+    let mut trimmed = fixed.trim_end().to_string();
+    while depth(&trimmed) < 0 && (trimmed.ends_with('}') || trimmed.ends_with(']')) {
+        trimmed.pop();
+        trimmed = trimmed.trim_end().to_string();
+        if let Ok(v @ Value::Object(_)) = serde_json::from_str::<Value>(&trimmed) {
+            return Ok(v);
+        }
+    }
     Err(ArgsError::Invalid)
+}
+
+/// Opened minus closed brackets outside strings.
+fn depth(t: &str) -> i64 {
+    let mut d = 0i64;
+    walk(t, |c, in_str| {
+        if !in_str {
+            match c {
+                '{' | '[' => d += 1,
+                '}' | ']' => d -= 1,
+                _ => {}
+            }
+        }
+    });
+    d
 }
 
 /// The text inside a ```json … ``` fence, or the text itself.
@@ -126,17 +150,7 @@ fn strip_trailing_commas(t: &str) -> String {
 
 /// True when strings or brackets are still open at the end of the text.
 fn is_unclosed(t: &str) -> bool {
-    let mut depth = 0i64;
-    walk(t, |c, in_str| {
-        if !in_str {
-            match c {
-                '{' | '[' => depth += 1,
-                '}' | ']' => depth -= 1,
-                _ => {}
-            }
-        }
-    });
-    depth > 0 || ends_inside_string(t)
+    depth(t) > 0 || ends_inside_string(t)
 }
 
 fn ends_inside_string(t: &str) -> bool {
@@ -202,6 +216,17 @@ mod tests {
                 .message("write_file")
                 .contains("cut off")
         );
+    }
+
+    #[test]
+    fn an_extra_closing_bracket_is_dropped() {
+        assert_eq!(parse(r#"{"volume":40}}"#).unwrap(), json!({"volume":40}));
+        assert_eq!(
+            parse(r#"{"steps":[{"open":"a"}]}]} "#).unwrap(),
+            json!({"steps":[{"open":"a"}]})
+        );
+        // A closing brace inside a string is content.
+        assert_eq!(parse(r#"{"text":"}}"}"#).unwrap()["text"], "}}");
     }
 
     #[test]
