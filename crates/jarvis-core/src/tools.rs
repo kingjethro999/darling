@@ -2919,6 +2919,21 @@ impl Tools {
         json!({ "ok": ok, "verified": true, "path": p, "bytes": after.len(), "undo": undo })
     }
 
+    /// Autopilot's second look at a command it would run unasked: true when NVIDIA's
+    /// decision model thinks it's likely unsafe. No key, no internet or no answer within a few
+    /// seconds gives false, leaving the usual rules (it can add a question, never remove one).
+    async fn second_look(&self, command: &str, cwd: Option<&str>, reason: Option<&str>) -> bool {
+        let Some(key) = self.cfg.nvidia_key.as_deref() else {
+            return false;
+        };
+        if !self.llm.is_online() {
+            return false;
+        }
+        let p = crate::specialists::safe_to_run_unasked(self.llm.http(), key, command, cwd, reason)
+            .await;
+        crate::specialists::second_look_asks(p)
+    }
+
     /// The user's NVIDIA key, or the error that tells the model how to get one.
     fn nvidia_key(&self) -> Result<&str, Value> {
         self.cfg.nvidia_key.as_deref().ok_or_else(|| {
@@ -3201,10 +3216,14 @@ impl Tools {
             if let Some(r) = reason {
                 detail.push_str(&format!("\n\n{r}"));
             }
-            if !self
-                .approve(safety::is_irreversible_shell(command), title, detail)
-                .await
-            {
+            let irreversible = safety::is_irreversible_shell(command);
+            // Autopilot would run this unasked: a second opinion can only add the question.
+            let flagged =
+                !irreversible && self.autopilot() && self.second_look(command, cwd, reason).await;
+            if flagged {
+                detail.push_str("\n\nA safety check thinks this may be hard to undo, so Darling is asking first.");
+            }
+            if !self.approve(irreversible || flagged, title, detail).await {
                 return denied();
             }
         }
@@ -3580,11 +3599,23 @@ mod tests {
         let has = |text: &str, tool: &str| route(text, &[]).iter().any(|t| t == tool);
         assert!(has("make me a logo for my restaurant Ember", "make_image"));
         assert!(has("draw a cat wearing a crown", "make_image"));
-        assert!(has("what happens in the latest Black Clover episode", "inspect_media"));
-        assert!(has("listen to this recording and tell me who speaks", "inspect_media"));
-        assert!(has("look at my resonator spectroscopy plot", "inspect_media"));
+        assert!(has(
+            "what happens in the latest Black Clover episode",
+            "inspect_media"
+        ));
+        assert!(has(
+            "listen to this recording and tell me who speaks",
+            "inspect_media"
+        ));
+        assert!(has(
+            "look at my resonator spectroscopy plot",
+            "inspect_media"
+        ));
         assert!(has("translate this letter into Japanese", "translate"));
-        assert!(has("predict which customers will churn in customers.csv", "predict"));
+        assert!(has(
+            "predict which customers will churn in customers.csv",
+            "predict"
+        ));
         let plain = route("what's the time", &[]);
         for t in ["make_image", "inspect_media", "translate", "predict"] {
             assert!(!plain.iter().any(|x| x == t), "{t}");
