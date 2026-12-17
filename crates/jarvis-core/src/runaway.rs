@@ -169,22 +169,15 @@ fn expand(b: &[u8], start: usize, period: usize) -> (usize, usize) {
 
 /// First position of `needle` in `hay` (the needle is a fixed 60-byte anchor).
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    let first = needle[0];
     let mut i = 0;
     while i + needle.len() <= hay.len() {
-        match hay[i..hay.len() - needle.len() + 1]
+        let at = i + hay[i..=hay.len() - needle.len()]
             .iter()
-            .position(|&b| b == first)
-        {
-            None => return None,
-            Some(p) => {
-                let at = i + p;
-                if &hay[at..at + needle.len()] == needle {
-                    return Some(at);
-                }
-                i = at + 1;
-            }
+            .position(|&b| b == needle[0])?;
+        if &hay[at..at + needle.len()] == needle {
+            return Some(at);
         }
+        i = at + 1;
     }
     None
 }
