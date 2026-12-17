@@ -205,7 +205,19 @@ pub async fn microphones() -> Vec<MicDevice> {
             })
             .collect()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        tokio::task::spawn_blocking(crate::mac::microphones)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|n| MicDevice {
+                id: n.clone(),
+                name: n,
+            })
+            .collect()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let o = crate::sys::run("pw-dump", &[], Duration::from_secs(5)).await;
         parse_pw_dump(&o.stdout)
@@ -230,8 +242,8 @@ pub fn pick_mic<'a>(devices: &'a [MicDevice], wanted: &str) -> Option<&'a MicDev
         })
 }
 
-/// Live 16 kHz mono microphone stream (PipeWire on Linux, FFmpeg DirectShow on Windows),
-/// read in 20 ms frames.
+/// Live 16 kHz mono microphone stream (PipeWire on Linux, FFmpeg DirectShow on Windows,
+/// FFmpeg AVFoundation on macOS), read in 20 ms frames.
 pub struct Mic {
     child: Child,
     out: tokio::process::ChildStdout,
@@ -285,8 +297,46 @@ impl Mic {
         })
     }
 
+    /// Opens `device` (a name from [`microphones`]) or the system default, through
+    /// FFmpeg's AVFoundation input.
+    #[cfg(target_os = "macos")]
+    pub fn open(device: Option<&str>) -> Result<Mic> {
+        let input = crate::mac::mic_input(device);
+        let rate = RATE.to_string();
+        let mut child = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "avfoundation",
+                "-i",
+                &input,
+                "-ac",
+                "1",
+                "-ar",
+                &rate,
+                "-f",
+                "s16le",
+                "-",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .context("cannot start FFmpeg for the microphone (brew install ffmpeg)")?;
+        let out = child.stdout.take().context("no audio stream")?;
+        Ok(Mic {
+            child,
+            out,
+            pending: Vec::with_capacity(FRAME * 4),
+            buf: vec![0u8; FRAME * 2],
+        })
+    }
+
     /// Opens `device` (a PipeWire node name from [`microphones`]) or the default source.
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     pub fn open(device: Option<&str>) -> Result<Mic> {
         let rate = RATE.to_string();
         let mut args = vec![
@@ -920,7 +970,17 @@ impl Speaker {
                         .stderr(Stdio::null())
                         .kill_on_drop(true)
                         .spawn(),
-                    #[cfg(not(windows))]
+                    #[cfg(target_os = "macos")]
+                    None => Command::new("say")
+                        .args(crate::mac::say_args(
+                            &item.text,
+                            item.system_voice == "male1",
+                        ))
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .kill_on_drop(true)
+                        .spawn(),
+                    #[cfg(not(any(windows, target_os = "macos")))]
                     None => Command::new("spd-say")
                         .args(["-w", "-r", "5", "-t", item.system_voice, &item.text])
                         .stdout(Stdio::null())

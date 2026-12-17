@@ -1,6 +1,7 @@
 //! Start Darling when the user logs in, so "Hey Darling" works after a reboot without
 //! opening the app first (EricTechPro/jarvis's autostart; isair/jarvis starts with the
-//! system too). Linux: an XDG autostart entry; Windows: the per-user Run key. Darling then
+//! system too). Linux: an XDG autostart entry; Windows: the per-user Run key; macOS: a
+//! LaunchAgent in ~/Library/LaunchAgents. Darling then
 //! starts hidden in the tray (`--background`). Every change is read back.
 
 use std::path::{Path, PathBuf};
@@ -52,7 +53,13 @@ pub fn is_on(exe: &Path) -> bool {
                 o.status.success() && String::from_utf8_lossy(&o.stdout).contains(&run_command(exe))
             })
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac::launch_agent_path()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .is_some_and(|s| s == crate::mac::launch_agent(exe))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         desktop_file()
             .and_then(|f| std::fs::read_to_string(f).ok())
@@ -80,7 +87,19 @@ pub fn set(enabled: bool, exe: &Path) -> Result<(), String> {
             return Err(e.to_string());
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let file = crate::mac::launch_agent_path().ok_or("No home folder")?;
+        if enabled {
+            if let Some(dir) = file.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&file, crate::mac::launch_agent(exe)).map_err(|e| e.to_string())?;
+        } else if file.exists() {
+            std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let file = desktop_file().ok_or("No config folder")?;
         if enabled {

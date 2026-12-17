@@ -1232,6 +1232,14 @@ impl Tools {
                 s(a, "action").unwrap_or("read"),
                 a.get("text").and_then(Value::as_str),
             ),
+            "notify" if cfg!(target_os = "macos") => {
+                let o = crate::mac::notify(
+                    s(a, "title").unwrap_or("Darling"),
+                    s(a, "body").unwrap_or(""),
+                )
+                .await;
+                json!({ "ok": o.ok, "error": (!o.ok).then_some(o.stderr) })
+            }
             "notify" if cfg!(windows) => {
                 let o = crate::win::notify(
                     s(a, "title").unwrap_or("Darling"),
@@ -1649,6 +1657,8 @@ impl Tools {
                             };
                             let o = if cfg!(windows) {
                                 crate::win::send_keys(&keys).await
+                            } else if cfg!(target_os = "macos") {
+                                crate::mac::send_combo("Return").await
                             } else {
                                 run("xdotool", &["key", "--clearmodifiers", "Return"], SHORT).await
                             };
@@ -1833,6 +1843,8 @@ impl Tools {
 
         let o = if cfg!(windows) {
             sys::open(&app.file.to_string_lossy()).await
+        } else if cfg!(target_os = "macos") {
+            crate::mac::open_app(&app.file).await
         } else {
             run(
                 "gio",
@@ -2063,6 +2075,8 @@ impl Tools {
         };
         let o = if cfg!(windows) {
             crate::win::send_keys(&crate::win::sendkeys_text(text)).await
+        } else if cfg!(target_os = "macos") {
+            crate::mac::send_text(text).await
         } else {
             run(
                 "xdotool",
@@ -2095,6 +2109,8 @@ impl Tools {
         };
         let o = if cfg!(windows) {
             crate::win::send_keys(&crate::win::sendkeys_combo(keys)).await
+        } else if cfg!(target_os = "macos") {
+            crate::mac::send_combo(keys).await
         } else {
             let mut args = vec!["key", "--clearmodifiers"];
             args.extend(keys.split_whitespace());
@@ -3426,6 +3442,9 @@ impl Tools {
         if cfg!(windows) {
             return crate::win::processes(sort == "mem", limit).await;
         }
+        if cfg!(target_os = "macos") {
+            return crate::mac::processes(sort == "mem", limit).await;
+        }
         let key = if sort == "mem" {
             "--sort=-%mem"
         } else {
@@ -3473,6 +3492,10 @@ impl Tools {
             "svchost",
             "dwm",
             "explorer",
+            "launchd",
+            "kernel_task",
+            "WindowServer",
+            "loginwindow",
         ];
         let windows = cfg!(windows);
         let name = match (name, pid) {
@@ -3483,9 +3506,11 @@ impl Tools {
                 let name = if windows {
                     crate::win::process_name(p).await
                 } else {
-                    run("ps", &["-o", "comm=", "-p", &p.to_string()], SHORT)
+                    // macOS prints the program's whole path.
+                    let comm = run("ps", &["-o", "comm=", "-p", &p.to_string()], SHORT)
                         .await
-                        .stdout
+                        .stdout;
+                    comm.rsplit('/').next().unwrap_or("").trim().to_string()
                 };
                 if name.is_empty() {
                     return err(format!("No process with PID {p}."));
@@ -3541,6 +3566,9 @@ impl Tools {
     }
 
     async fn network(&self, action: &str) -> Value {
+        if cfg!(target_os = "macos") {
+            return self.network_mac(action).await;
+        }
         if cfg!(windows) {
             return match action {
                 "status" => {
@@ -3631,6 +3659,65 @@ impl Tools {
         }
     }
 
+    /// macOS radios: Wi-Fi through networksetup; Bluetooth through blueutil when installed.
+    async fn network_mac(&self, action: &str) -> Value {
+        let ports = run("networksetup", &["-listallhardwareports"], SHORT).await;
+        let wifi = crate::mac::wifi_device(&ports.stdout).unwrap_or_else(|| "en0".into());
+        match action {
+            "status" => {
+                let power_args = ["-getairportpower", wifi.as_str()];
+                let net_args = ["-getairportnetwork", wifi.as_str()];
+                let (power, info) = tokio::join!(
+                    run("networksetup", &power_args, SHORT),
+                    run("networksetup", &net_args, SHORT),
+                );
+                json!({ "ok": power.ok, "wifi": power.stdout.trim(), "network": info.stdout.trim() })
+            }
+            "wifi_on" | "wifi_off" => {
+                let on = action == "wifi_on";
+                if !on && !self.approve(false, "Turn Wi-Fi off?", "Darling needs the internet to think and will be offline until Wi-Fi is back.").await {
+                    return denied();
+                }
+                run(
+                    "networksetup",
+                    &["-setairportpower", &wifi, if on { "on" } else { "off" }],
+                    SHORT,
+                )
+                .await;
+                let st = run("networksetup", &["-getairportpower", &wifi], SHORT)
+                    .await
+                    .stdout;
+                json!({ "ok": st.trim().ends_with(if on { "On" } else { "Off" }), "verified": true, "wifi": st.trim() })
+            }
+            "bluetooth_on" | "bluetooth_off" => {
+                let on = action == "bluetooth_on";
+                if !on
+                    && !self
+                        .approve(
+                            false,
+                            "Turn Bluetooth off?",
+                            "Connected headphones, keyboards or mice will disconnect.",
+                        )
+                        .await
+                {
+                    return denied();
+                }
+                let o = run("blueutil", &["--power", if on { "1" } else { "0" }], SHORT).await;
+                if !o.ok {
+                    return err(
+                        "Switching Bluetooth on a Mac needs blueutil (brew install blueutil), or use Control Centre.",
+                    );
+                }
+                let st = run("blueutil", &["--power"], SHORT).await.stdout;
+                json!({ "ok": st.trim() == if on { "1" } else { "0" }, "verified": true })
+            }
+            "wifi_list" => err(
+                "macOS doesn't list nearby networks to other apps; open the Wi-Fi menu in Control Centre.",
+            ),
+            _ => err("Unknown network action."),
+        }
+    }
+
     async fn power(&self, action: &str) -> Value {
         let win_script = crate::win::power_script(action);
         let (prog, args): (&str, &[&str]) = match action {
@@ -3661,8 +3748,10 @@ impl Tools {
                 return denied();
             }
         }
-        let o = match win_script {
-            Some(script) if cfg!(windows) => crate::win::ps(script, SHORT).await,
+        let mac = crate::mac::power_command(action);
+        let o = match (win_script, mac) {
+            (Some(script), _) if cfg!(windows) => crate::win::ps(script, SHORT).await,
+            (_, Some((prog, args))) if cfg!(target_os = "macos") => run(prog, &args, SHORT).await,
             _ => run(prog, args, SHORT).await,
         };
         json!({ "ok": o.ok, "action": action, "error": (!o.ok).then_some(o.stderr) })

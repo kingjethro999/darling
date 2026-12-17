@@ -21,6 +21,7 @@ pub mod keys;
 pub mod keyseek;
 pub mod learn;
 pub mod llm;
+pub mod mac;
 pub mod mcp;
 pub mod media;
 pub mod memory;

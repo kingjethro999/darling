@@ -120,6 +120,12 @@ pub async fn report(cfg: &Config, online: bool, wake_ready: bool) -> String {
                 .stdout
                 .trim()
         ));
+    } else if cfg!(target_os = "macos") {
+        out.push_str(&format!(
+            "OS: macOS {} ({})\n",
+            cmd("sw_vers", &["-productVersion"]).await.trim(),
+            cmd("uname", &["-m"]).await.trim()
+        ));
     } else {
         out.push_str(&format!("OS: {}\n", cmd("uname", &["-srmo"]).await));
         let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
@@ -219,7 +225,16 @@ pub async fn report(cfg: &Config, online: bool, wake_ready: bool) -> String {
                 .join("; ")
         }
     ));
-    if !cfg!(windows) {
+    if cfg!(target_os = "macos") {
+        for (name, prog, args) in [
+            ("ffmpeg", "ffmpeg", &["-version"][..]),
+            ("brightness", "brightness", &["-l"][..]),
+            ("blueutil", "blueutil", &["--version"][..]),
+        ] {
+            let v = cmd(prog, args).await;
+            out.push_str(&format!("{name}: {}\n", v.lines().next().unwrap_or("")));
+        }
+    } else if !cfg!(windows) {
         for (name, prog, args) in [
             ("pw-record", "pw-record", &["--version"][..]),
             ("xdotool", "xdotool", &["version"][..]),

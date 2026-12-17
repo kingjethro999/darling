@@ -1,4 +1,5 @@
-//! Installed-application index: `.desktop` files on Linux, Start-menu shortcuts on Windows.
+//! Installed-application index: `.desktop` files on Linux, Start-menu shortcuts on Windows,
+//! `.app` bundles in the Applications folders on macOS.
 
 use std::{
     path::{Path, PathBuf},
@@ -33,6 +34,23 @@ pub fn app_from_shortcut(path: &Path) -> Option<App> {
         generic: String::new(),
         keywords: String::new(),
         wm_class: name.split_whitespace().next().unwrap_or("").to_string(),
+        name,
+    })
+}
+
+/// One `.app` bundle as an app (macOS). Its window "class" is the app's process name,
+/// which is the bundle's name.
+pub fn app_from_bundle(path: &Path) -> Option<App> {
+    if path.extension().is_none_or(|e| e != "app") {
+        return None;
+    }
+    let name = path.file_stem()?.to_string_lossy().into_owned();
+    Some(App {
+        id: path.file_name()?.to_string_lossy().into_owned(),
+        file: path.to_path_buf(),
+        generic: String::new(),
+        keywords: String::new(),
+        wm_class: name.clone(),
         name,
     })
 }
@@ -122,6 +140,22 @@ pub fn list_apps() -> Vec<App> {
         for app in links.iter().filter_map(|l| app_from_shortcut(l)) {
             if seen.insert(app.name.to_lowercase()) {
                 apps.push(app);
+            }
+        }
+        *cache = Some((Instant::now(), apps.clone()));
+        return apps;
+    }
+    if cfg!(target_os = "macos") {
+        for dir in crate::mac::app_dirs() {
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut bundles: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+            bundles.sort();
+            for app in bundles.iter().filter_map(|b| app_from_bundle(b)) {
+                if seen.insert(app.name.to_lowercase()) {
+                    apps.push(app);
+                }
             }
         }
         *cache = Some((Instant::now(), apps.clone()));
@@ -232,5 +266,13 @@ mod tests {
         assert_eq!(score(&a, "firefox"), 100);
         assert_eq!(score(&a, "browser"), 70);
         assert_eq!(score(&a, "zzz"), 0);
+    }
+
+    #[test]
+    fn app_bundles_become_apps() {
+        let a = app_from_bundle(Path::new("/Applications/Visual Studio Code.app")).unwrap();
+        assert_eq!(a.name, "Visual Studio Code");
+        assert_eq!(a.wm_class, "Visual Studio Code");
+        assert!(app_from_bundle(Path::new("/Applications/readme.txt")).is_none());
     }
 }

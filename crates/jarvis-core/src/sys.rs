@@ -2,7 +2,7 @@
 //! Linux uses wmctrl/xdotool, PipeWire, GNOME D-Bus and /proc; Windows goes through
 //! [`crate::win`] (PowerShell). Each public function picks its back end at compile time.
 #![cfg_attr(
-    windows,
+    any(windows, target_os = "macos"),
     allow(unreachable_code, unused_variables, dead_code, unused_imports)
 )]
 
@@ -127,6 +127,8 @@ pub fn parse_wmctrl(out: &str) -> Vec<Window> {
 pub async fn windows() -> Vec<Window> {
     #[cfg(windows)]
     return crate::win::windows().await;
+    #[cfg(target_os = "macos")]
+    return crate::mac::windows().await;
     let o = run("wmctrl", &["-lx"], SHORT).await;
     if o.ok {
         parse_wmctrl(&o.stdout)
@@ -153,6 +155,8 @@ pub fn match_windows(wins: &[Window], q: &str) -> Vec<Window> {
 pub async fn window_rect(w: &Window) -> Option<[i64; 4]> {
     #[cfg(windows)]
     return crate::win::window_rect(w.xid()).await;
+    #[cfg(target_os = "macos")]
+    return crate::mac::window_rect(w).await;
     let o = run(
         "xdotool",
         &["getwindowgeometry", "--shell", &w.xid().to_string()],
@@ -190,6 +194,8 @@ pub async fn sensitive_rects() -> Vec<[i64; 4]> {
 pub async fn active_window() -> (u64, String) {
     #[cfg(windows)]
     return crate::win::active_window().await;
+    #[cfg(target_os = "macos")]
+    return crate::mac::active_window().await;
     let id = run("xdotool", &["getactivewindow"], SHORT).await;
     let name = run("xdotool", &["getactivewindow", "getwindowname"], SHORT).await;
     (id.stdout.parse().unwrap_or(0), name.stdout)
@@ -216,6 +222,8 @@ pub async fn focus(q: &str) -> Result<Window, String> {
 pub async fn window_cmd(w: &Window, action: &str) -> Out {
     #[cfg(windows)]
     return crate::win::window_cmd(w, action).await;
+    #[cfg(target_os = "macos")]
+    return crate::mac::window_cmd(w, action).await;
     match action {
         "close" => run("wmctrl", &["-i", "-c", &w.id], SHORT).await,
         "minimize" => run("xdotool", &["windowminimize", &w.xid().to_string()], SHORT).await,
@@ -257,6 +265,8 @@ pub async fn window_cmd(w: &Window, action: &str) -> Out {
 pub async fn open(target: &str) -> Out {
     #[cfg(windows)]
     return crate::win::open(target).await;
+    #[cfg(target_os = "macos")]
+    return crate::mac::open(target).await;
     run("xdg-open", &[target], Duration::from_secs(5)).await
 }
 
@@ -279,6 +289,8 @@ pub fn parse_wpctl_volume(s: &str) -> Option<Volume> {
 pub async fn volume() -> Option<Volume> {
     #[cfg(windows)]
     return crate::win::volume().await;
+    #[cfg(target_os = "macos")]
+    return crate::mac::volume().await;
     parse_wpctl_volume(
         &run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"], SHORT)
             .await
@@ -294,6 +306,12 @@ pub async fn set_volume(percent: u32) -> Result<Volume, String> {
         Some(v) if v.percent.abs_diff(p) <= 1 => Ok(v),
         Some(v) => Err(format!("Volume reads {}% after setting {p}%.", v.percent)),
         None => Err("Could not reach the Windows audio device.".into()),
+    };
+    #[cfg(target_os = "macos")]
+    return match crate::mac::set_volume(p).await {
+        Some(v) if v.percent.abs_diff(p) <= 1 => Ok(v),
+        Some(v) => Err(format!("Volume reads {}% after setting {p}%.", v.percent)),
+        None => Err("Could not read the volume back (osascript).".into()),
     };
     let arg = format!("{p}%");
     run(
@@ -321,6 +339,12 @@ pub async fn set_mute(mute: bool) -> Result<Volume, String> {
         Some(v) if v.muted == mute => Ok(v),
         Some(_) => Err("Mute state did not change.".into()),
         None => Err("Could not reach the Windows audio device.".into()),
+    };
+    #[cfg(target_os = "macos")]
+    return match crate::mac::set_mute(mute).await {
+        Some(v) if v.muted == mute => Ok(v),
+        Some(_) => Err("Mute state did not change.".into()),
+        None => Err("Could not read the volume back (osascript).".into()),
     };
     run(
         "wpctl",
@@ -372,6 +396,8 @@ fn sysfs_brightness() -> Option<u32> {
 pub async fn brightness() -> Option<u32> {
     #[cfg(windows)]
     return crate::win::brightness().await;
+    #[cfg(target_os = "macos")]
+    return crate::mac::brightness().await;
     let mut args = vec!["call"];
     args.extend(PWR);
     args.extend([
@@ -402,6 +428,22 @@ pub async fn set_brightness(percent: u32) -> Result<u32, String> {
             return Err("This screen's brightness can't be set from Windows (external monitors usually can't).".into());
         }
         sleep(Duration::from_millis(300)).await;
+        let now = brightness()
+            .await
+            .ok_or("Could not read brightness back.")?;
+        return if now.abs_diff(p) <= 2 {
+            Ok(now)
+        } else {
+            Err(format!("Brightness reads {now}% after setting {p}%."))
+        };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let o = crate::mac::set_brightness(p).await;
+        if !o.ok {
+            return Err("Setting brightness on a Mac needs the brightness tool (brew install brightness), or use the keyboard's brightness keys.".into());
+        }
+        sleep(Duration::from_millis(200)).await;
         let now = brightness()
             .await
             .ok_or("Could not read brightness back.")?;
@@ -477,6 +519,8 @@ fn quoted_after(s: &str, key: &str) -> String {
 }
 
 pub async fn players() -> Vec<Player> {
+    #[cfg(target_os = "macos")]
+    return crate::mac::players().await;
     // Windows routes media keys to whichever app holds the media session.
     #[cfg(windows)]
     return vec![Player {
@@ -532,6 +576,8 @@ pub async fn players() -> Vec<Player> {
 }
 
 pub async fn player_call(bus: &str, method: &str) -> Out {
+    #[cfg(target_os = "macos")]
+    return crate::mac::player_call(bus, method).await;
     #[cfg(windows)]
     return match crate::win::media_key(method) {
         Some(vk) => crate::win::press_vk(vk).await,
@@ -655,6 +701,8 @@ pub fn battery() -> Option<Battery> {
 pub async fn stats() -> Stats {
     #[cfg(windows)]
     return crate::win::stats().await;
+    #[cfg(target_os = "macos")]
+    return crate::mac::stats().await;
     let mut s = Stats::default();
     {
         let mut prev = PREV.lock().unwrap_or_else(|e| e.into_inner());
@@ -718,13 +766,13 @@ pub async fn stats() -> Stats {
 }
 
 #[cfg(not(unix))]
-fn disk_usage(_p: &str) -> Option<(f32, f32)> {
+pub(crate) fn disk_usage(_p: &str) -> Option<(f32, f32)> {
     None
 }
 
 /// (percent used, GB available to the user) for the filesystem holding `p`.
 #[cfg(unix)]
-fn disk_usage(p: &str) -> Option<(f32, f32)> {
+pub(crate) fn disk_usage(p: &str) -> Option<(f32, f32)> {
     let st = nix::sys::statvfs::statvfs(p).ok()?;
     let frag = st.fragment_size() as f64;
     let (blocks, avail) = (st.blocks() as f64, st.blocks_available() as f64);

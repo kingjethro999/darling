@@ -181,6 +181,8 @@ pub async fn pdf_text(path: &Path, max_pages: u32) -> Result<String> {
         Err(_) => bail!("reading the PDF took too long"),
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => bail!(if cfg!(windows) {
             "Reading PDFs needs Poppler: winget install oschwartz10612.Poppler, then restart Darling."
+        } else if cfg!(target_os = "macos") {
+            "Reading PDFs needs pdftotext: brew install poppler"
         } else {
             "Reading PDFs needs pdftotext: sudo apt install poppler-utils"
         }),

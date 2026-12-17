@@ -95,6 +95,8 @@ pub struct Agent {
 pub fn os_brief() -> &'static str {
     if cfg!(windows) {
         "Windows; run_shell runs PowerShell (use PowerShell syntax and cmdlets, winget for installs; paths like ~\\Desktop work). Prefix an admin command with sudo and Windows asks the user through its permission prompt"
+    } else if cfg!(target_os = "macos") {
+        "macOS; run_shell runs bash (brew install for packages, open -a to start apps, sudo for admin; BSD tools, so no GNU-only flags)"
     } else {
         "Ubuntu, GNOME, X11; run_shell runs bash (apt-get install -y for packages, sudo for admin)"
     }
@@ -103,6 +105,14 @@ pub fn os_brief() -> &'static str {
 pub fn hostname() -> String {
     #[cfg(windows)]
     return crate::win::hostname();
+    #[cfg(target_os = "macos")]
+    return std::process::Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "this computer".into());
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map(|h| h.trim().to_string())
         .unwrap_or_else(|_| "this computer".into())

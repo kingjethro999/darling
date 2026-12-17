@@ -243,10 +243,10 @@ pub fn grid_to_screen(x: f64, y: f64, width: u32, height: u32) -> (i64, i64) {
 
 // ------------------------------------------------------------------ platform helpers
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 const ATSPI_HELPER: &str = include_str!("ui_atspi.py");
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn helper_path() -> std::path::PathBuf {
     let dir = dirs::runtime_dir()
         .unwrap_or_else(std::env::temp_dir)
@@ -259,7 +259,7 @@ fn helper_path() -> std::path::PathBuf {
     path
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 async fn helper(cmd: &str, args: &Value) -> Value {
     let path = helper_path();
     let o = crate::sys::run(
@@ -274,6 +274,13 @@ async fn helper(cmd: &str, args: &Value) -> Value {
     serde_json::from_str(o.stdout.lines().last().unwrap_or("")).unwrap_or_else(|_| {
         json!({ "ok": false, "error": format!("Accessibility helper failed: {}", o.stderr.lines().rev().find(|l| !l.contains("WARNING")).unwrap_or("python3 with PyGObject (python3-gi, gir1.2-atspi-2.0) is needed")) })
     })
+}
+
+/// macOS: reading and working the controls inside apps needs the Accessibility API, which
+/// Darling doesn't drive yet; keys and clicks on the screen still work.
+#[cfg(target_os = "macos")]
+async fn helper(_cmd: &str, _args: &Value) -> Value {
+    json!({ "ok": false, "error": "Reading and clicking the controls inside apps isn't available on macOS yet. Use press_keys for the app's shortcuts, or look_at_screen and then click_at." })
 }
 
 #[cfg(windows)]
@@ -342,7 +349,16 @@ pub async fn pointer() -> Option<(i64, i64)> {
         let mut it = o.stdout.split_whitespace().filter_map(|n| n.parse().ok());
         return Some((it.next()?, it.next()?));
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let o = crate::mac::jxa(
+            "ObjC.import('CoreGraphics'); const p = $.CGEventGetLocation($.CGEventCreate(null)); Math.round(p.x) + ' ' + Math.round(p.y);",
+        )
+        .await;
+        let mut it = o.stdout.split_whitespace().filter_map(|n| n.parse().ok());
+        return Some((it.next()?, it.next()?));
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let o = crate::sys::run(
             "xdotool",
@@ -385,7 +401,17 @@ pub async fn screen_size() -> Option<(u32, u32)> {
         let mut it = o.stdout.split_whitespace().filter_map(|n| n.parse().ok());
         return Some((it.next()?, it.next()?));
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        // Points, the same space Core Graphics clicks in.
+        let o = crate::mac::jxa(
+            "ObjC.import('AppKit'); const f = $.NSScreen.mainScreen.frame; Math.round(f.size.width) + ' ' + Math.round(f.size.height);",
+        )
+        .await;
+        let mut it = o.stdout.split_whitespace().filter_map(|n| n.parse().ok());
+        return Some((it.next()?, it.next()?));
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let o = crate::sys::run("xdotool", &["getdisplaygeometry"], crate::sys::SHORT).await;
         let mut it = o.stdout.split_whitespace().filter_map(|n| n.parse().ok());
@@ -400,7 +426,12 @@ pub async fn click_point(x: i64, y: i64) -> Value {
         let o = crate::win::click_at(x, y).await;
         return json!({ "ok": o.ok, "at": [x, y], "error": (!o.ok).then_some(o.stderr) });
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let o = crate::mac::click_at(x, y).await;
+        return json!({ "ok": o.ok, "at": [x, y], "error": (!o.ok).then_some(o.stderr) });
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let o = crate::sys::run(
             "xdotool",
@@ -427,7 +458,13 @@ pub async fn scroll_at(x: i64, y: i64, down: bool, steps: u32) -> Value {
         let o = crate::win::scroll_at(x, y, if down { -120 } else { 120 } * steps as i32).await;
         return json!({ "ok": o.ok });
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let lines = if down { -(steps as i32) } else { steps as i32 };
+        let o = crate::mac::scroll_at(x, y, lines * 3).await;
+        return json!({ "ok": o.ok });
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let o = crate::sys::run(
             "xdotool",
@@ -457,7 +494,11 @@ async fn type_here(text: &str) -> bool {
             .await
             .ok
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac::send_text(text).await.ok
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         crate::sys::run(
             "xdotool",

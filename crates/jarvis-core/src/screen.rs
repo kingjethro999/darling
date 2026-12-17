@@ -1,5 +1,5 @@
-//! Screen capture — native X11 on Linux, PowerShell/GDI on Windows — saved as PNG, plus a
-//! downscaled JPEG for vision models.
+//! Screen capture (native X11 on Linux, PowerShell/GDI on Windows, screencapture on macOS),
+//! saved as PNG, plus a downscaled JPEG for vision models.
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -28,7 +28,16 @@ fn grab() -> Result<ImageBuffer<Rgb<u8>, Vec<u8>>> {
     Ok(img)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn grab() -> Result<ImageBuffer<Rgb<u8>, Vec<u8>>> {
+    let tmp = std::env::temp_dir().join(format!("darling-grab-{}.png", std::process::id()));
+    crate::mac::capture_png(&tmp).context("screen capture failed")?;
+    let img = image::open(&tmp).context("reading the capture")?.to_rgb8();
+    let _ = std::fs::remove_file(&tmp);
+    Ok(img)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn grab() -> Result<ImageBuffer<Rgb<u8>, Vec<u8>>> {
     bail!("screen capture isn't supported on this platform yet")
 }
