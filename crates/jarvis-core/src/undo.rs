@@ -29,11 +29,13 @@ pub struct Pending {
     entry: Value,
 }
 
+/// A fingerprint that stays the same across Darling versions (std's hasher may not).
 fn hash(bytes: &[u8]) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut h);
-    format!("{:016x}", h.finish())
+    use sha1::Digest;
+    sha1::Sha1::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -95,7 +97,7 @@ impl Checkpoints {
                 "id": id,
                 "turn": turn,
                 "at": chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
-                "path": path,
+                "path": path.to_string_lossy(),
                 "existed": existed,
                 "by": by,
             }),
@@ -207,13 +209,15 @@ impl Checkpoints {
                     if let Some(p) = pending {
                         self.commit(p, &path);
                     }
-                    done.push(json!({ "path": path, "ok": true, "result": what }));
+                    done.push(
+                        json!({ "path": path.to_string_lossy(), "ok": true, "result": what }),
+                    );
                 }
                 Err(err) => {
                     if let Some(p) = pending {
                         self.discard(p);
                     }
-                    done.push(json!({ "path": path, "ok": false, "error": err.to_string() }))
+                    done.push(json!({ "path": path.to_string_lossy(), "ok": false, "error": err.to_string() }))
                 }
             }
         }
