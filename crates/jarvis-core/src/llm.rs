@@ -30,13 +30,18 @@ pub struct Llm {
     http: reqwest::Client,
     providers: Vec<Provider>,
     team: Team,
-    cooldown: Mutex<HashMap<&'static str, Instant>>,
+    /// Per provider and model: a busy or failing model doesn't bench its siblings.
+    cooldown: Mutex<HashMap<String, Instant>>,
     /// False when the shell's connectivity check finds no internet: cloud providers are
     /// skipped (no 8-second connect timeouts each) and a local model answers.
     online: std::sync::atomic::AtomicBool,
 }
 
 const IDLE: Duration = Duration::from_secs(40);
+
+fn cool_key(p: &Provider) -> String {
+    format!("{}/{}", p.name, p.model)
+}
 const GEMINI_SKIP_SIGNATURE: &str = "skip_thought_signature_validator";
 
 /// Rough token estimate for JSON-heavy chat payloads (deliberately conservative).
@@ -303,7 +308,7 @@ impl Llm {
         let cd = self.cooldown.lock().unwrap_or_else(|e| e.into_inner());
         let ready: Vec<&'a Provider> = chain
             .iter()
-            .filter(|p| cd.get(p.name).is_none_or(|t| Instant::now() >= *t))
+            .filter(|p| cd.get(&cool_key(p)).is_none_or(|t| Instant::now() >= *t))
             .copied()
             .collect();
         if ready.is_empty() { chain } else { ready }
@@ -313,7 +318,7 @@ impl Llm {
         self.cooldown
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(p.name, Instant::now() + Duration::from_secs(secs));
+            .insert(cool_key(p), Instant::now() + Duration::from_secs(secs));
     }
 
     /// Opens a TLS connection to the first provider so the first real request is fast.
@@ -596,14 +601,22 @@ mod tests {
     fn provider(name: &'static str, budget: usize) -> Provider {
         Provider {
             name,
-            base: String::new(),
-            key: String::new(),
             model: "m".into(),
-            vision: None,
             budget,
-            fallbacks: vec![],
-            local: false,
+            ..Provider::default()
         }
+    }
+
+    #[test]
+    fn a_cooling_model_does_not_bench_its_siblings() {
+        let mut a = provider("nvidia", 60_000);
+        a.model = "slow".into();
+        let mut b = provider("nvidia", 60_000);
+        b.model = "fast".into();
+        let llm = Llm::new(vec![a.clone(), b]);
+        llm.cool(&a, 60);
+        let ready: Vec<_> = llm.available().iter().map(|p| p.model.clone()).collect();
+        assert_eq!(ready, ["fast"]);
     }
 
     fn convo(turns: usize, tool_len: usize) -> Vec<Value> {
