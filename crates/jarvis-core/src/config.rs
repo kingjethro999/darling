@@ -173,6 +173,69 @@ impl Team {
     }
 }
 
+/// The brains used while Uncensored mode is on, and nothing else: Venice, then NoTrack.
+/// `deep` leads with a 1M-token uncensored model for the team's long tasks.
+#[derive(Clone, Debug, Default)]
+pub struct Uncensored {
+    pub quick: Vec<Provider>,
+    pub deep: Vec<Provider>,
+}
+
+/// Venice's fast uncensored model (128k tokens, tools, pictures) and its 1M-token one.
+pub const VENICE_MODEL: &str = "venice-uncensored-1-2";
+pub const VENICE_DEEP_MODEL: &str = "glm-5-3-flash-uncensored";
+
+impl Uncensored {
+    fn build(get: &dyn Fn(&str) -> Option<String>) -> Uncensored {
+        let venice = |model: String, budget: usize| Provider {
+            name: "venice",
+            base: get("VENICE_BASE_URL").unwrap_or_else(|| "https://api.venice.ai/api/v1".into()),
+            key: get("VENICE_API_KEY").unwrap_or_default(),
+            vision: Some(model.clone()),
+            model,
+            budget,
+            // Venice adds its own system prompt unless told not to; Darling has its own.
+            extra: serde_json::json!({
+                "venice_parameters": { "include_venice_system_prompt": false }
+            }),
+            ..Provider::default()
+        };
+        let mut quick = vec![];
+        let mut deep = vec![];
+        if get("VENICE_API_KEY").is_some() {
+            let fast = venice(
+                get("VENICE_MODEL").unwrap_or_else(|| VENICE_MODEL.into()),
+                60_000,
+            );
+            let long = Provider {
+                deep: true,
+                ..venice(
+                    get("VENICE_DEEP_MODEL").unwrap_or_else(|| VENICE_DEEP_MODEL.into()),
+                    TEAM_BUDGET,
+                )
+            };
+            quick.push(fast.clone());
+            deep.extend([long, fast]);
+        }
+        if let Some(key) = get("NOTRACK_API_KEY") {
+            let notrack = Provider {
+                name: "notrack",
+                base: "https://api.notrack.ai/v1".into(),
+                key,
+                model: "notrack-uncensored".into(),
+                // A 100k window shared by prompt and answer.
+                budget: 70_000,
+                // The bare model: Darling's own system prompt decides the persona.
+                extra: serde_json::json!({ "notrack": { "persona": "bare" } }),
+                ..Provider::default()
+            };
+            quick.push(notrack.clone());
+            deep.push(notrack);
+        }
+        Uncensored { quick, deep }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TtsMode {
@@ -256,6 +319,9 @@ pub struct Prefs {
     pub language: String,
     /// Start Darling (hidden, in the tray) when the user logs in. Off until they choose it.
     pub start_at_login: bool,
+    /// Think only with the uncensored providers (Venice, NoTrack). Off until chosen, and
+    /// without effect unless one of them has a key. Darling's own safety checks still apply.
+    pub uncensored: bool,
 }
 
 impl Default for Prefs {
@@ -274,6 +340,7 @@ impl Default for Prefs {
             mic: String::new(),
             language: String::new(),
             start_at_login: false,
+            uncensored: false,
         }
     }
 }
@@ -309,6 +376,8 @@ impl Prefs {
 pub struct Config {
     pub providers: Vec<Provider>,
     pub team: Team,
+    /// The only brains used while Uncensored mode is on.
+    pub uncensored: Uncensored,
     pub groq_key: Option<String>,
     pub transcription_model: String,
     /// Speech-to-text services in the order to try (Groq, OpenAI, a local Whisper server).
@@ -387,8 +456,8 @@ fn local_provider(get: &dyn Fn(&str) -> Option<String>) -> Option<Provider> {
 }
 
 /// The quick brain's providers in fallback order: Groq (fastest), NVIDIA, OpenRouter, Gemini,
-/// then the paid ones (OpenAI, Claude), and a local model (first instead when the user
-/// prefers it).
+/// then the paid ones (OpenAI, Claude), the uncensored ones (Venice, NoTrack) as a last
+/// resort, and a local model (first instead when the user prefers it).
 fn providers(get: &dyn Fn(&str) -> Option<String>) -> Vec<Provider> {
     let mut out = vec![];
     if let Some(key) = get("GROQ_API_KEY") {
@@ -482,6 +551,7 @@ fn providers(get: &dyn Fn(&str) -> Option<String>) -> Vec<Provider> {
             ..Provider::default()
         });
     }
+    out.extend(Uncensored::build(get).quick);
     if let Some(local) = local_provider(get) {
         if get("DARLING_PREFER_LOCAL").is_some_and(|v| v == "1" || v == "true") {
             out.insert(0, local);
@@ -518,6 +588,7 @@ impl Config {
             &get,
             &providers,
         );
+        let uncensored = Uncensored::build(&get);
         let tts_mode = match get("DARLING_TTS").as_deref() {
             Some("off") => TtsMode::Off,
             Some("system") => TtsMode::System,
@@ -536,6 +607,7 @@ impl Config {
         Config {
             providers,
             team,
+            uncensored,
             groq_key: get("GROQ_API_KEY"),
             stt: crate::stt::endpoints(&get),
             transcription_model: get("GROQ_TRANSCRIPTION_MODEL")
@@ -648,11 +720,13 @@ mod tests {
     #[test]
     fn providers_follow_the_recommended_order() {
         let get = env(&[
+            ("VENICE_API_KEY", "v"),
             ("GEMINI_API_KEY", "g"),
             ("OPENROUTER_API_KEY", "o"),
             ("NVIDIA_API_KEY", "n"),
             ("GROQ_API_KEY", "q"),
             ("ANTHROPIC_API_KEY", "a"),
+            ("NOTRACK_API_KEY", "t"),
         ]);
         let names: Vec<_> = providers(&get).iter().map(|p| p.name).collect();
         assert_eq!(
@@ -664,7 +738,9 @@ mod tests {
                 "nvidia-fast",
                 "openrouter",
                 "gemini",
-                "claude"
+                "claude",
+                "venice",
+                "notrack"
             ]
         );
         let nv = providers(&get)
@@ -694,6 +770,20 @@ mod tests {
         // The quick providers follow, without repeating a model already in the chain.
         assert!(team.coder.iter().any(|p| p.name == "nvidia-fast"));
         assert_eq!(team.planner[0].model, crate::nvidia::KIMI);
+    }
+
+    #[test]
+    fn uncensored_chains_are_venice_then_notrack() {
+        let u = Uncensored::build(&env(&[("VENICE_API_KEY", "v"), ("NOTRACK_API_KEY", "t")]));
+        let quick: Vec<_> = u.quick.iter().map(|p| p.model.as_str()).collect();
+        assert_eq!(quick, [VENICE_MODEL, "notrack-uncensored"]);
+        assert_eq!(u.deep[0].model, VENICE_DEEP_MODEL);
+        assert_eq!(
+            u.quick[0].extra["venice_parameters"]["include_venice_system_prompt"],
+            false
+        );
+        assert_eq!(u.quick[1].extra["notrack"]["persona"], "bare");
+        assert!(Uncensored::build(&env(&[])).quick.is_empty());
     }
 
     #[test]

@@ -688,6 +688,10 @@ struct PrefsView {
     start_at_login: bool,
     /// The user's own words on how Darling should be (SOUL.md).
     persona: String,
+    /// Uncensored mode is chosen, and in effect when `can_uncensor`.
+    uncensored: bool,
+    /// Venice or NoTrack has a key, so Uncensored mode can work.
+    can_uncensor: bool,
 }
 
 fn view(st: &AppState, p: &Prefs) -> PrefsView {
@@ -722,6 +726,8 @@ fn view(st: &AppState, p: &Prefs) -> PrefsView {
         language: p.language.clone(),
         start_at_login: p.start_at_login,
         persona: jarvis_core::agent::persona(&st.cfg.prefs_path),
+        uncensored: p.uncensored,
+        can_uncensor: st.llm.can_uncensor(),
     }
 }
 
@@ -741,6 +747,7 @@ struct PrefsPatch {
     language: Option<String>,
     start_at_login: Option<bool>,
     persona: Option<String>,
+    uncensored: Option<bool>,
 }
 
 // ------------------------------------------------------------------ commands
@@ -830,6 +837,9 @@ fn save_prefs(app: AppHandle, patch: PrefsPatch) -> Result<PrefsView, String> {
             if let Some(x) = patch.proactive {
                 p.proactive = x;
             }
+            if let Some(u) = patch.uncensored {
+                p.uncensored = u;
+            }
             if let Some(m) = patch.mic {
                 p.mic = m.trim().chars().take(200).collect();
             }
@@ -844,6 +854,9 @@ fn save_prefs(app: AppHandle, patch: PrefsPatch) -> Result<PrefsView, String> {
             }
         })
         .map_err(|e| format!("Could not save preferences: {e}"))?;
+    if let Some(u) = patch.uncensored {
+        st.llm.set_uncensored(u);
+    }
     if let Some(text) = &patch.persona {
         jarvis_core::agent::save_persona(&st.cfg.prefs_path, text)
             .map_err(|e| format!("Couldn't save how I should be: {e}"))?;

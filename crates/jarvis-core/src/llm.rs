@@ -1,6 +1,6 @@
 //! OpenAI-compatible streaming client with automatic provider fallback.
 
-use crate::config::{Provider, Role, Team};
+use crate::config::{Provider, Role, Team, Uncensored};
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -30,6 +30,9 @@ pub struct Llm {
     http: reqwest::Client,
     providers: Vec<Provider>,
     team: Team,
+    uncensored: Uncensored,
+    /// Uncensored mode: every role thinks with `uncensored` and nothing else.
+    uncensored_on: std::sync::atomic::AtomicBool,
     /// Per provider and model: a busy or failing model doesn't bench its siblings.
     cooldown: Mutex<HashMap<String, Instant>>,
     /// False when the shell's connectivity check finds no internet: cloud providers are
@@ -238,20 +241,51 @@ impl Llm {
             http,
             providers,
             team: Team::default(),
+            uncensored: Uncensored::default(),
+            uncensored_on: std::sync::atomic::AtomicBool::new(false),
             cooldown: Mutex::new(HashMap::new()),
             online: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
-    /// Every brain the configuration has: the quick providers and the team.
+    /// Every brain the configuration has: quick providers, the team and the uncensored
+    /// ones, in the mode the user last chose.
     pub fn from_config(cfg: &crate::config::Config) -> Self {
-        Llm::new(cfg.providers.clone()).with_team(cfg.team.clone())
+        let llm = Llm::new(cfg.providers.clone())
+            .with_team(cfg.team.clone())
+            .with_uncensored(cfg.uncensored.clone());
+        llm.set_uncensored(cfg.prefs().uncensored);
+        llm
     }
 
     /// Adds the deep team's provider chains (see [`Team`]).
     pub fn with_team(mut self, team: Team) -> Self {
         self.team = team;
         self
+    }
+
+    /// Adds the uncensored brains (see [`Uncensored`]); they run only in Uncensored mode.
+    pub fn with_uncensored(mut self, uncensored: Uncensored) -> Self {
+        self.uncensored = uncensored;
+        self
+    }
+
+    /// Turns Uncensored mode on or off. It takes effect only when an uncensored provider
+    /// (Venice or NoTrack) is configured; returns whether it is now in effect.
+    pub fn set_uncensored(&self, on: bool) -> bool {
+        let effective = on && self.can_uncensor();
+        self.uncensored_on
+            .store(effective, std::sync::atomic::Ordering::Relaxed);
+        effective
+    }
+
+    pub fn can_uncensor(&self) -> bool {
+        !self.uncensored.quick.is_empty()
+    }
+
+    pub fn is_uncensored(&self) -> bool {
+        self.uncensored_on
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// True when a large-context team model (or any long-budget provider) is configured.
@@ -268,6 +302,12 @@ impl Llm {
     }
 
     fn chain(&self, role: Role) -> &[Provider] {
+        if self.is_uncensored() {
+            return match role {
+                Role::Quick => &self.uncensored.quick,
+                _ => &self.uncensored.deep,
+            };
+        }
         match role {
             Role::Quick => &self.providers,
             r => {
@@ -622,6 +662,30 @@ mod tests {
             budget,
             ..Provider::default()
         }
+    }
+
+    #[test]
+    fn uncensored_mode_uses_only_uncensored_brains() {
+        let plain = Llm::new(vec![provider("groq", 5_500)]);
+        assert!(!plain.set_uncensored(true), "nothing to switch to");
+        assert_eq!(plain.chain(Role::Quick)[0].name, "groq");
+
+        let llm = Llm::new(vec![provider("groq", 5_500)])
+            .with_team(Team {
+                planner: vec![provider("nvidia", 120_000)],
+                ..Team::default()
+            })
+            .with_uncensored(Uncensored {
+                quick: vec![provider("venice", 60_000)],
+                deep: vec![provider("venice-deep", 120_000)],
+            });
+        assert!(llm.set_uncensored(true));
+        assert_eq!(llm.chain(Role::Quick)[0].name, "venice");
+        assert_eq!(llm.chain(Role::Planner)[0].name, "venice-deep");
+        assert!(llm.available().iter().all(|p| p.name == "venice"));
+        llm.set_uncensored(false);
+        assert_eq!(llm.chain(Role::Quick)[0].name, "groq");
+        assert_eq!(llm.chain(Role::Planner)[0].name, "nvidia");
     }
 
     #[test]
