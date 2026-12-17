@@ -1080,15 +1080,16 @@ function applyPrefs(p: Prefs) {
   voiceBtn.title = p.spoken ? "Spoken replies: on" : "Spoken replies: off";
   adminBtn.dataset.admin = p.admin ? "on" : "off";
   adminBtn.title = p.admin
-    ? "Admin access unlocked — click to lock"
-    : "Admin access locked — click to unlock";
+    ? "Admin access is unlocked. Click to lock."
+    : "Admin access is locked. Click to unlock.";
   wakeChip.hidden = !p.wake_ready || !p.wake_word;
   ui.noBrain = p.providers.length === 0;
   ui.online = p.online;
   ui.localModel = p.local_model;
   micBtn.disabled = !p.voice_input;
   if (!p.voice_input)
-    micBtn.title = "Voice input needs a Groq key — Settings › AI Providers";
+    micBtn.title =
+      "Voice input needs a Groq key. Add one in Settings › AI Providers.";
   // settings popover mirrors
   const nameEl = $<HTMLInputElement>("#set-name");
   if (document.activeElement !== nameEl) nameEl.value = p.name;
@@ -1507,7 +1508,9 @@ $("#btn-clear").addEventListener("click", async () => {
   feed.replaceChildren();
   setHeard("");
   replyEl.textContent = "";
-  toast("New session started. Memory of this conversation cleared.");
+  toast(
+    "New session. This conversation is cleared; what I remember about you stays.",
+  );
 });
 
 // ------------------------------------------------------------------ confirmations
