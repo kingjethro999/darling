@@ -104,7 +104,7 @@ fn ordinal(n: usize) -> String {
 
 const CHANGE_COURSE: &str = "Change your approach (different arguments, another tool), or tell the user plainly what is blocking you.";
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ToolGuard {
     /// Identical failing calls, counted until something changes on the machine.
     exact_failures: HashMap<Sig, usize>,

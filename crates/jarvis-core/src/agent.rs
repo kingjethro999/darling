@@ -486,11 +486,24 @@ async fn execute(ctx: &mut CallCtx<'_, '_>, name: &str, args: &Value, history: &
         ))
         .await;
     }
-    if ctx.cfg.learning {
-        ctx.tools.learn_call(name, args).await
+    plain_call(ctx.tools, ctx.cfg.learning, name, args).await
+}
+
+async fn plain_call(tools: &Tools, learning: bool, name: &str, args: &Value) -> Value {
+    if learning {
+        tools.learn_call(name, args).await
     } else {
-        ctx.tools.call(name, args).await
+        tools.call(name, args).await
     }
+}
+
+/// A call that may run alongside others from the same reply: it only reads, it is one of
+/// the tools on offer, and it isn't one of the loop's own tools. `ui` reads share the
+/// window snapshot, so they stay in order.
+fn parallel_safe(name: &str, args: &Value, routed: &[String]) -> bool {
+    crate::guard::is_read_only(name, args)
+        && !matches!(name, tools::MORE_TOOLS | "delegate" | "agents" | "ui")
+        && routed.iter().any(|t| t == name)
 }
 
 /// Streams the model, runs its tool calls (in order), feeds results back, until it answers
@@ -594,7 +607,52 @@ pub async fn run_loop(
             .collect();
         history.push(json!({ "role": "assistant", "content": reply.content, "tool_calls": calls }));
 
-        for (call, args) in reply.tool_calls.iter().zip(parsed) {
+        // Independent lookups in one reply (several searches, files, the weather and the
+        // calendar) run at the same time; their results are then handled in order below.
+        let mut prefetched: Vec<Option<Value>> = vec![None; reply.tool_calls.len()];
+        let mut shown = vec![false; reply.tool_calls.len()];
+        {
+            let routed = tool_names(&schemas);
+            let mut probe = guard.clone();
+            let ready: Vec<(usize, &Value)> = reply
+                .tool_calls
+                .iter()
+                .zip(&parsed)
+                .enumerate()
+                .filter_map(|(i, (c, a))| {
+                    let a = a.as_ref().ok()?;
+                    (parallel_safe(&c.name, a, &routed) && probe.before(&c.name, a).is_none())
+                        .then_some((i, a))
+                })
+                .collect();
+            if ready.len() >= 2 {
+                for (n, &(i, a)) in ready.iter().enumerate() {
+                    let c = &reply.tool_calls[i];
+                    emit(Event::ToolStart {
+                        turn,
+                        id: c.id.clone(),
+                        name: c.name.clone(),
+                        args: a.clone(),
+                    });
+                    if n == 0
+                        && let Some(words) = tools::narration(&c.name, a)
+                    {
+                        emit(Event::Narrate { turn, text: words });
+                    }
+                    shown[i] = true;
+                }
+                let results =
+                    futures_util::future::join_all(ready.iter().map(|&(i, a)| {
+                        plain_call(tools, cfg.learning, &reply.tool_calls[i].name, a)
+                    }))
+                    .await;
+                for ((i, _), r) in ready.iter().zip(results) {
+                    prefetched[*i] = Some(r);
+                }
+            }
+        }
+
+        for (i, (call, args)) in reply.tool_calls.iter().zip(parsed).enumerate() {
             let args = match args {
                 Ok(v) => v,
                 Err(e) => {
@@ -611,17 +669,21 @@ pub async fn run_loop(
                 guard.before(&call.name, &args)
             };
             let refused = refusal.is_some();
-            emit(Event::ToolStart {
-                turn,
-                id: call.id.clone(),
-                name: call.name.clone(),
-                args: args.clone(),
-            });
-            if !refused && let Some(words) = tools::narration(&call.name, &args) {
-                emit(Event::Narrate { turn, text: words });
+            if !shown[i] {
+                emit(Event::ToolStart {
+                    turn,
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    args: args.clone(),
+                });
+                if !refused && let Some(words) = tools::narration(&call.name, &args) {
+                    emit(Event::Narrate { turn, text: words });
+                }
             }
+            let ready = prefetched[i].take();
             let mut result = match refusal {
                 Some(reason) => json!({ "ok": false, "error": reason }),
+                None if ready.is_some() => ready.unwrap_or_default(),
                 None => {
                     let mut ctx = CallCtx {
                         llm,
@@ -1145,6 +1207,20 @@ mod tests {
         let msg = unknown_tool("list_directory", &cat);
         assert!(msg.contains("no tool called list_directory") && msg.contains("list_dir"));
         assert!(unknown_tool(" ", &cat).contains("empty"));
+    }
+
+    #[test]
+    fn only_routed_lookups_run_side_by_side() {
+        let routed: Vec<String> = ["web_search", "weather", "remind", "ui", "delegate"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(parallel_safe("web_search", &json!({"query":"x"}), &routed));
+        assert!(parallel_safe("weather", &json!({}), &routed));
+        assert!(parallel_safe("remind", &json!({"action":"list"}), &routed));
+        assert!(!parallel_safe("remind", &json!({"action":"add"}), &routed));
+        assert!(!parallel_safe("ui", &json!({"action":"read"}), &routed));
+        assert!(!parallel_safe("read_file", &json!({"path":"~/a"}), &routed));
     }
 
     #[test]
