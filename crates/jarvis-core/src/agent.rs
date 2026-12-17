@@ -830,7 +830,32 @@ pub async fn run_loop(
             let args = match args {
                 Ok(v) => v,
                 Err(e) => {
-                    let result = json!({ "ok": false, "error": e.message(&call.name) });
+                    // Shown, logged and counted like any failed call, so a model that keeps
+                    // resending the same cut-off call is steered by the guard.
+                    let mut result = json!({ "ok": false, "error": e.message(&call.name) });
+                    emit(Event::ToolStart {
+                        turn,
+                        id: call.id.clone(),
+                        name: call.name.clone(),
+                        args: json!({}),
+                    });
+                    let summary = summarize(&result);
+                    emit(Event::ToolEnd {
+                        turn,
+                        id: call.id.clone(),
+                        name: call.name.clone(),
+                        ok: false,
+                        summary: summary.clone(),
+                    });
+                    actions.push(Action {
+                        name: call.name.clone(),
+                        args: json!({}),
+                        ok: false,
+                        summary,
+                    });
+                    if let Some(note) = guard.after(&call.name, &json!({}), &result) {
+                        result["loop_guard"] = json!(note);
+                    }
                     history.push(json!({ "role": "tool", "tool_call_id": call.id, "content": result.to_string() }));
                     continue;
                 }
