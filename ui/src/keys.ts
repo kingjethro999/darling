@@ -55,6 +55,8 @@ interface LocalServer {
 const pending = new Map<string, "saved" | "removed">();
 let resolveClose: (() => void) | null = null;
 let lastFocus: HTMLElement | null = null;
+/** First run (`setup`) or Settings (`manage`). */
+let sheetMode: "setup" | "manage" = "manage";
 
 export const keysOpen = () => !scrim.hidden;
 
@@ -86,6 +88,7 @@ export async function openKeys(mode: "setup" | "manage"): Promise<void> {
       ? "Darling thinks with your own keys or a model on this computer. Groq alone gets me talking — each extra provider makes me sharper and harder to rate-limit."
       : "Add, replace or remove the AI providers Darling uses, in the cloud or on this computer.";
   laterBtn.textContent = mode === "setup" ? "Later" : "Done";
+  sheetMode = mode;
   render();
   lastFocus = document.activeElement as HTMLElement | null;
   scrim.hidden = false;
@@ -512,6 +515,15 @@ scrim.addEventListener("keydown", (e) => {
     closeKeys();
   }
 });
+/** A key is being entered: a form with a field showing. Coming back from the browser with
+ *  a new key, a click beside the sheet mustn't lose it. */
+const midEntry = () =>
+  Boolean(
+    list.querySelector(
+      ".key-form:not([hidden]) :is(input, select):not([hidden])",
+    ),
+  );
+// On first run and mid-entry only Later, Done or Esc close the sheet.
 scrim.addEventListener("pointerdown", (e) => {
-  if (e.target === scrim) closeKeys();
+  if (e.target === scrim && sheetMode === "manage" && !midEntry()) closeKeys();
 });
