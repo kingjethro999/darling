@@ -337,6 +337,60 @@ fn clip_bytes(s: String, max: usize) -> String {
     format!("{}…[truncated]", &s[..s.floor_char_boundary(max)])
 }
 
+/// What one tool call needs from the running loop.
+struct CallCtx<'a, 'b> {
+    llm: &'a Llm,
+    tools: &'a Arc<Tools>,
+    cfg: &'a LoopCfg<'b>,
+    turn: u64,
+    emit: Emit<'a>,
+    /// The routed tool set (the quick brain's grows with `more_tools`).
+    schemas: &'a mut Value,
+    /// The team already ran this turn.
+    delegated: &'a mut bool,
+}
+
+/// Runs one tool call: the loop's own tools (`more_tools`, `delegate`, `agents`) here,
+/// everything else through [`Tools`].
+async fn execute(ctx: &mut CallCtx<'_, '_>, name: &str, args: &Value, history: &[Value]) -> Value {
+    let quick = ctx.cfg.role == Role::Quick;
+    if name == tools::MORE_TOOLS {
+        let have: Vec<String> = ctx
+            .schemas
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
+            .collect();
+        let added = tools::more_tools(args["need"].as_str().unwrap_or(""), &have);
+        let mut names = have;
+        names.extend(added.iter().cloned());
+        *ctx.schemas = tools::pick(&names);
+        return json!({ "ok": true, "added": added, "note": "These tools are available from your next step; call the one you need." });
+    }
+    if name == "agents" && quick {
+        return crate::agents::Agents::tool(ctx.tools, args);
+    }
+    if name == "delegate" && quick {
+        if *ctx.delegated {
+            return json!({ "ok": false, "error": "Your team already worked on this request this turn. Answer the user from its report now; don't delegate again." });
+        }
+        *ctx.delegated = true;
+        let task = args["task"].as_str().unwrap_or_default().to_string();
+        let code = args["kind"] == json!("code");
+        // Boxed: the team runs its own loops through run_loop.
+        return Box::pin(crate::team::run(
+            ctx.llm, ctx.tools, &task, code, history, ctx.turn, ctx.emit,
+        ))
+        .await;
+    }
+    if ctx.cfg.learning {
+        ctx.tools.learn_call(name, args).await
+    } else {
+        ctx.tools.call(name, args).await
+    }
+}
+
 /// Streams the model, runs its tool calls (in order), feeds results back, until it answers
 /// in plain text or `max_steps` runs out. History grows in place; on an error it is left as
 /// it was at the call so the caller can roll back.
@@ -357,6 +411,7 @@ pub async fn run_loop(
     let mut delegated = false;
     // The quick brain's routed tool set grows when it asks for more_tools.
     let mut schemas = cfg.schemas.clone();
+    let mut guard = crate::guard::ToolGuard::default();
     for step in 0..=cfg.max_steps {
         if step == cfg.max_steps {
             if !report_at_end || wrap_up {
@@ -441,45 +496,45 @@ pub async fn run_loop(
                     continue;
                 }
             };
+            // The loop guard may refuse a call that repeats a failure, a finished action or
+            // a cycle; the refusal is the call's result.
+            let refusal = if call.name == tools::MORE_TOOLS {
+                None
+            } else {
+                guard.before(&call.name, &args)
+            };
+            let refused = refusal.is_some();
             emit(Event::ToolStart {
                 turn,
                 id: call.id.clone(),
                 name: call.name.clone(),
                 args: args.clone(),
             });
-            if let Some(words) = tools::narration(&call.name, &args) {
+            if !refused && let Some(words) = tools::narration(&call.name, &args) {
                 emit(Event::Narrate { turn, text: words });
             }
-            let result = if call.name == tools::MORE_TOOLS {
-                let have: Vec<String> = schemas
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
-                    .collect();
-                let added = tools::more_tools(args["need"].as_str().unwrap_or(""), &have);
-                let mut names = have;
-                names.extend(added.iter().cloned());
-                schemas = tools::pick(&names);
-                json!({ "ok": true, "added": added, "note": "These tools are available from your next step; call the one you need." })
-            } else if call.name == "agents" && cfg.role == Role::Quick {
-                crate::agents::Agents::tool(tools, &args)
-            } else if call.name == "delegate" && cfg.role == Role::Quick && delegated {
-                json!({ "ok": false, "error": "Your team already worked on this request this turn. Answer the user from its report now; don't delegate again." })
-            } else if call.name == "delegate" && cfg.role == Role::Quick {
-                delegated = true;
-                let task = args["task"].as_str().unwrap_or_default().to_string();
-                let code = args["kind"] == json!("code");
-                // Boxed: the team runs its own loops through this function.
-                Box::pin(crate::team::run(
-                    llm, tools, &task, code, history, turn, emit,
-                ))
-                .await
-            } else if cfg.learning {
-                tools.learn_call(&call.name, &args).await
-            } else {
-                tools.call(&call.name, &args).await
+            let mut result = match refusal {
+                Some(reason) => json!({ "ok": false, "error": reason }),
+                None => {
+                    let mut ctx = CallCtx {
+                        llm,
+                        tools,
+                        cfg,
+                        turn,
+                        emit,
+                        schemas: &mut schemas,
+                        delegated: &mut delegated,
+                    };
+                    execute(&mut ctx, &call.name, &args, history).await
+                }
             };
+            if !refused
+                && call.name != tools::MORE_TOOLS
+                && let Some(note) = guard.after(&call.name, &args, &result)
+                && let Some(o) = result.as_object_mut()
+            {
+                o.insert("loop_guard".into(), json!(note));
+            }
             let ok = result["ok"] == json!(true);
             let took_over = result["user_took_over"] == json!(true);
             let summary = summarize(&result);

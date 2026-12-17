@@ -13,6 +13,7 @@ pub mod docs;
 pub mod email;
 pub mod fastpath;
 pub mod focus;
+pub mod guard;
 pub mod guide;
 pub mod keys;
 pub mod learn;
