@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn steps_become_tool_calls() {
-        let call = |st: Step| st.tool_call("W").map(|(t, a)| (t, a));
+        let call = |st: Step| st.tool_call("W");
         assert_eq!(call(Step::Open("Firefox".into())).unwrap().0, "open_app");
         assert_eq!(
             call(Step::Open("github.com".into())).unwrap().1["url"],
