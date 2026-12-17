@@ -22,6 +22,7 @@ pub mod keyseek;
 pub mod learn;
 pub mod llm;
 pub mod mcp;
+pub mod media;
 pub mod memory;
 pub mod notes;
 pub mod nvidia;

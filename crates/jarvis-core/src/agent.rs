@@ -250,7 +250,8 @@ Never pad replies with generic offers.\n\
 14. When a request matches one of your skills below, view it with the skills tool first and follow it; that is how you remember the user's way of doing things.\n\
 15. To work inside an app (forms, buttons, menus, sites in the browser) use ui: read the window, act by id (steps for several), and check the fresh window each action returns; if a control isn't listed, scroll or read again, or look_at_screen then click_at. Never type passwords or card numbers; the user does that.\n\
 16. Pick the fastest reliable route: a direct tool first, then an MCP server through delegate (e.g. a browser or travel MCP can search and fill a booking in a few calls), then ui in the app itself. Stop before paying or sending and let the user confirm.\n\
-17. Questions about Darling itself (setup, keys, settings, what it can do, problems with it): answer from guide, never from guesses. \"Run setup again\" is guide with setup=true.{mcp}\n{memory}{skills}{summary}",
+17. To show the user a picture or play a video or song, use show inside Darling (find the file with find_media first; \"the latest episode\" is its first hit). A picture from make_image is already on screen: ask whether they like it and change it on their word. \"Close it\" or \"stop the video\" is show with action close.\n\
+18. Questions about Darling itself (setup, keys, settings, what it can do, problems with it): answer from guide, never from guesses. \"Run setup again\" is guide with setup=true.{mcp}\n{memory}{skills}{summary}",
         host = hostname(),
         os = os_brief(),
         emotion = EMOTION_RULE,

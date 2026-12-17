@@ -37,6 +37,13 @@ pub trait Host: Send + Sync {
     fn notice(&self, _text: String) {}
     /// Show the first-run setup again (name, voice, providers, how to use Darling).
     fn open_setup(&self) {}
+    /// Put a picture, video or song on Darling's media stage (the side panels make room).
+    /// False when there is no screen to show it on.
+    fn show_media(&self, _media: &crate::media::Shown) -> bool {
+        false
+    }
+    /// Take whatever is on the media stage away.
+    fn close_media(&self) {}
 }
 
 pub struct Tools {
@@ -365,8 +372,18 @@ pub fn schemas() -> Value {
             json!({"type":"object","properties":{"action":{"type":"string","enum":["add","replace","remove"]},"target":{"type":"string","enum":["user","memory"]},"text":{"type":"string"},"old_text":{"type":"string","description":"text in entry to change"},"operations":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string"},"text":{"type":"string"},"old_text":{"type":"string"}}}}},"required":["target"]})
         ),
         f(
+            "show",
+            "Show a picture or play a video or song inside Darling (the side panels make room). Find files with find_media first. action close takes it away.",
+            json!({"type":"object","properties":{"path":{"type":"string"},"title":{"type":"string"},"caption":{"type":"string"},"start":{"type":"number","description":"seconds in"},"action":{"type":"string","enum":["show","close"]}}})
+        ),
+        f(
+            "find_media",
+            "Find the user's videos, music or pictures by name in their folders and drives. TV episodes come newest first, so the first hit is the latest episode.",
+            json!({"type":"object","properties":{"query":{"type":"string","description":"words of the name, e.g. black clover"},"kind":{"type":"string","enum":["video","audio","image"]}},"required":["query"]})
+        ),
+        f(
             "make_image",
-            "Create a picture from a description (logo, poster, illustration, wallpaper) and show it to the user, then ask if they like it. Describe subject, style, colours and any text exactly. Saved in Pictures/Darling.",
+            "Create a picture from a description (logo, poster, illustration, wallpaper); it opens inside Darling, so then ask if they like it. Describe subject, style, colours and any text exactly. Saved in Pictures/Darling.",
             json!({"type":"object","properties":{"prompt":{"type":"string"},"aspect":{"type":"string","description":"width:height, e.g. 1:1, 16:9, 9:16"}},"required":["prompt"]})
         ),
         f(
@@ -461,6 +478,7 @@ const DESKTOP_ONLY: &[&str] = &[
     "undo",
     "inspect_media",
     "predict",
+    "find_media",
 ];
 
 pub fn desktop_only(name: &str) -> bool {
@@ -720,6 +738,22 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         ],
     ),
     (
+        &["show", "find_media"],
+        &[
+            "play",
+            "show me",
+            "open the picture",
+            "open the photo",
+            "photo",
+            "picture",
+            "image",
+            "music",
+            "close the video",
+            "close the picture",
+            "stop the video",
+        ],
+    ),
+    (
         &["make_image"],
         &[
             "image",
@@ -741,7 +775,7 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         ],
     ),
     (
-        &["inspect_media", "find_files"],
+        &["inspect_media", "find_media", "show"],
         &[
             "video",
             "episode",
@@ -1010,6 +1044,7 @@ pub fn narration(name: &str, a: &Value) -> Option<String> {
         },
         "web_search" => format!("Checking the web for {}", short("query")),
         "make_image" => "Making the picture".into(),
+        "find_media" => format!("Looking for {}", short("query")),
         "inspect_media" => {
             match crate::specialists::media_kind(std::path::Path::new(s(a, "path").unwrap_or(""))) {
                 Some(crate::specialists::MediaKind::Audio) => {
@@ -1299,6 +1334,8 @@ impl Tools {
             "memory" => self.memory_tool(a),
             "undo" => self.undo_tool(a).await,
             "make_image" => self.make_image(a).await,
+            "show" => self.show(a),
+            "find_media" => self.find_media(a).await,
             "inspect_media" => self.inspect_media(a).await,
             "translate" => self.translate(a).await,
             "predict" => self.predict(a).await,
@@ -3026,7 +3063,78 @@ impl Tools {
         let Some((w, h)) = size else {
             return err(format!("The picture at {} doesn't open.", path.display()));
         };
-        json!({ "ok": true, "verified": true, "path": path, "width": w, "height": h, "made_by": by })
+        let shown = self.host.show_media(&crate::media::Shown {
+            kind: "image",
+            title: crate::specialists::slug(prompt).replace('-', " "),
+            caption: Some(prompt.to_string()),
+            path: path.clone(),
+            start: 0.0,
+        });
+        json!({ "ok": true, "verified": true, "path": path, "width": w, "height": h, "made_by": by, "on_screen": shown })
+    }
+
+    /// Puts a picture, video or song on Darling's media stage, or takes it away.
+    fn show(&self, a: &Value) -> Value {
+        if s(a, "action") == Some("close") {
+            self.host.close_media();
+            return json!({ "ok": true });
+        }
+        let Some(path) = s(a, "path").map(expand_path) else {
+            return err("path is required (find it with find_media)");
+        };
+        if !path.is_file() {
+            return err(format!("{} isn't a file.", path.display()));
+        }
+        let Some(kind) = crate::specialists::media_kind(&path) else {
+            return err("That isn't a picture, video or sound file; open it with open_path.");
+        };
+        let shown = crate::media::Shown {
+            kind: crate::media::kind_name(kind),
+            title: s(a, "title")
+                .map(str::to_string)
+                .unwrap_or_else(|| crate::media::title_of(&path)),
+            caption: s(a, "caption").map(str::to_string),
+            start: n(a, "start").unwrap_or(0.0).max(0.0),
+            path,
+        };
+        if !self.host.show_media(&shown) {
+            return err("Darling's screen isn't available; open it with open_path instead.");
+        }
+        json!({ "ok": true, "on_screen": true, "kind": shown.kind, "title": shown.title })
+    }
+
+    /// Finds the user's media by name, newest episode first.
+    async fn find_media(&self, a: &Value) -> Value {
+        let Some(query) = s(a, "query").map(str::to_string) else {
+            return err("query is required");
+        };
+        let kind = match s(a, "kind") {
+            Some("video") => Some(crate::specialists::MediaKind::Video),
+            Some("audio") => Some(crate::specialists::MediaKind::Audio),
+            Some("image") => Some(crate::specialists::MediaKind::Image),
+            _ => None,
+        };
+        let q = query.clone();
+        let hits = tokio::task::spawn_blocking(move || {
+            crate::media::search(&crate::media::roots(), &q, kind)
+        })
+        .await
+        .unwrap_or_default();
+        if hits.is_empty() {
+            return json!({ "ok": true, "found": 0, "note": format!("No media named like \"{query}\" in the usual folders or drives. Ask where it is, or search with find_files.") });
+        }
+        let list: Vec<Value> = hits
+            .iter()
+            .take(12)
+            .map(|h| {
+                let mut v = json!({ "path": h.path, "name": h.name, "kind": h.kind, "size_mb": h.size_mb, "changed": crate::media::age(h.modified) });
+                if let Some(l) = crate::media::episode_label(h) {
+                    v["episode"] = json!(l);
+                }
+                v
+            })
+            .collect();
+        json!({ "ok": true, "found": hits.len(), "files": list })
     }
 
     /// Watches a video, listens to a sound file, or reads a picture (quantum plots with
@@ -3649,6 +3757,14 @@ mod tests {
             "predict which customers will churn in customers.csv",
             "predict"
         ));
+        for t in ["find_media", "show"] {
+            assert!(
+                has("can you play the latest Black Clover episode", t),
+                "{t}"
+            );
+        }
+        assert!(has("close the video", "show"));
+        assert!(has("show me the photo from my trip", "find_media"));
         assert!(has(
             "compare the prices of the Pixel 11 and the iPhone 17",
             "dispatch"
