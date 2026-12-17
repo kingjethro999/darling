@@ -410,11 +410,20 @@ pub async fn run_loop(
         if cfg.stream && !reply.content.trim().is_empty() {
             emit(Event::Retract { turn });
         }
+        // Arguments are parsed (and repaired) once; the history keeps only valid JSON, so a
+        // malformed call can't make a provider reject every later request.
+        let parsed: Vec<Result<Value, crate::args::ArgsError>> = reply
+            .tool_calls
+            .iter()
+            .map(|c| crate::args::parse(&c.arguments))
+            .collect();
         let calls: Vec<Value> = reply
             .tool_calls
             .iter()
-            .map(|c| {
-                let mut call = json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": c.arguments } });
+            .zip(&parsed)
+            .map(|(c, args)| {
+                let arguments = args.as_ref().map_or_else(|_| "{}".to_string(), Value::to_string);
+                let mut call = json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": arguments } });
                 if let Some(x) = &c.extra {
                     call["extra_content"] = x.clone();
                 }
@@ -423,11 +432,11 @@ pub async fn run_loop(
             .collect();
         history.push(json!({ "role": "assistant", "content": reply.content, "tool_calls": calls }));
 
-        for call in &reply.tool_calls {
-            let args: Value = match serde_json::from_str(&call.arguments) {
-                Ok(v @ Value::Object(_)) => v,
-                _ => {
-                    let result = json!({ "ok": false, "error": "Arguments were not a valid JSON object. Call the tool again with correct JSON." });
+        for (call, args) in reply.tool_calls.iter().zip(parsed) {
+            let args = match args {
+                Ok(v) => v,
+                Err(e) => {
+                    let result = json!({ "ok": false, "error": e.message(&call.name) });
                     history.push(json!({ "role": "tool", "tool_call_id": call.id, "content": result.to_string() }));
                     continue;
                 }

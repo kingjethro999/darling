@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod agents;
 pub mod apps;
+pub mod args;
 pub mod autostart;
 pub mod calendar;
 pub mod cloud;
