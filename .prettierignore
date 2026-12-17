@@ -1,0 +1,3 @@
+# Prettier skips everything in .gitignore too (target/, node_modules/, dist/, src-tauri/gen/).
+# npm writes the lockfile; formatting it by hand would only fight npm.
+package-lock.json

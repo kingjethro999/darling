@@ -1,6 +1,6 @@
 {
   "name": "jarvis",
-  "version": "0.30.4",
+  "version": "0.30.5",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,13 +9,16 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "tauri": "tauri",
-    "test": "cargo test --workspace && tsc --noEmit -p ui"
+    "test": "cargo test --workspace && tsc --noEmit -p ui",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.0",
+    "prettier": "3.10.3",
     "typescript": "6.0.3",
     "vite": "8.4.1"
   }
