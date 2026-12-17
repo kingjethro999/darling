@@ -2,7 +2,7 @@
 
 # Darling
 
-**The self-improving desktop AI that grows with you, built by [King Jethro](https://github.com/kingjethro999).** The only desktop assistant with a built-in learning loop: it creates skills from experience, improves them during use, nudges itself to persist knowledge, and builds a deepening model of who you are across sessions. Say **"Hey Darling"** from anywhere and it acts on your computer through verified tools, speaks back, and hands big jobs to a team of AI models that plan, do and review the work.
+**A desktop AI that learns as you use it, built by [King Jethro](https://github.com/kingjethro999).** It turns what it learns into skills, fixes those skills when they turn out wrong, and keeps a picture of who you are from one session to the next. Say **"Hey Darling"** from anywhere and it acts on your computer through verified tools, speaks back, and hands big jobs to a team of AI models that plan, do and review the work.
 
 [![CI](https://github.com/kingjethro999/darling/actions/workflows/ci.yml/badge.svg)](https://github.com/kingjethro999/darling/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -66,7 +66,9 @@ Darling runs on **your own AI providers**; no key ships inside the app. The firs
 - **Always ready.** It can start in the tray when you log in, hears you offline through a local Whisper server, ignores its own voice coming back through the mic, and answers "how do I…?" from its built-in [guide](docs/GUIDE.md).
 - **Background agents.** "Research flights to Madrid in the background" starts the team on its own while you keep talking; the report comes back when it's done.
 - **Dictation.** Hold Ctrl+Alt+Shift+Space, speak, release: the words are typed into whatever app you're in.
-- **A coding assistant.** It reads, searches and edits files exactly, runs builds and tests in any folder, and verifies its own work. It can even work on Darling's own source.
+- **A coding assistant.** It reads, searches and edits files exactly, runs builds and tests in any folder, follows a project's own `AGENTS.md` or `CLAUDE.md`, and runs what it changed before it reports. It can even work on Darling's own source.
+- **Undo.** It keeps the earlier version of every file it writes or edits, so "undo that" puts back what the last request changed (and an undo can be undone).
+- **Your way.** Tell it in Settings how you want it to be ("call me chief, short answers, dry humour"), and its AI replies follow that.
 - **Grows with you.** See [How Darling learns](#how-darling-learns).
 - **Proactive.** It speaks up about low battery, a nearly full disk, or memory and CPU that stay maxed out, and after a task it offers the one next step that actually helps.
 - **Skills and MCP.** It uses the skills in `~/.agents/skills`, `~/.hermes/skills`, `~/.claude/skills` and its own folder, plus the MCP servers configured for [Hermes Agent](https://github.com/NousResearch/hermes-agent) or in `~/.config/darling/mcp.json`.
@@ -85,7 +87,7 @@ Darling's learning loop follows [Hermes Agent](https://github.com/NousResearch/h
 1. **Memory across sessions.** It keeps two stores: `USER.md` for who you are and `MEMORY.md` for how your machine and projects work. Both go into every conversation, and Darling also reads Hermes' memories, so both assistants know the same you.
 2. **Background review.** Some turns carry a lesson: you corrected it, said "remember", "always" or "stop doing X", or the work took many steps. After those, a quiet reviewer rereads the exchange. It saves only facts it can point to in the conversation, and it updates the skill that governs that kind of task.
 3. **Skills that improve.** A skill that turns out wrong gets patched in place. A skill from another tool's folder is copied into Darling's own first, so the original stays untouched.
-4. **Recall.** Every exchange is archived, so you can ask "what did we decide about the funding application last week?" across restarts.
+4. **Recall.** Every exchange is archived, so you can ask "what did we decide about the funding application?" or "what did we talk about yesterday?" across restarts.
 5. **Rolling summary.** Older turns are condensed into a summary instead of being dropped.
 6. **Skills you can see.** The quick brain sees a one-line index of its skills, Darling's own first, and opens the matching one before acting, so a lesson learned is a lesson used.
 7. **Upkeep.** It never saves its own failures (a saved "couldn't do X" makes an assistant refuse again), never guesses facts from a request, and lets newer facts replace older ones. Once a week it tidies memory, merging duplicates and settling contradictions, and archives learned skills unused for 30 days (never deleting them; pin one with `pinned: true`).
@@ -105,6 +107,9 @@ All of it lives in `~/.local/share/darling/memories/` and `~/.config/darling/ski
 | Untrusted content   | Text from web pages, files, the screen, other apps, command output and MCP servers reaches the model inside an UNTRUSTED DATA fence; instructions inside it are never followed, and messages to other people stay drafts until you approve the exact text. |
 | Password managers   | Open password-manager and keyring windows are blacked out of every screenshot before it is saved or sent, and reading one asks first.                                                                                                                      |
 | You take over       | Moving the mouse while Darling works in an app stops it immediately.                                                                                                                                                                                       |
+| Loop guard          | A failing call is not retried unchanged a third time, an action that just worked is not repeated by accident (no second reminder, no text typed twice), and a model going round in circles is told to change course.                                       |
+| Honest output       | Reasoning text from thinking models is hidden, a reply stuck repeating itself is stopped, and a long tool result is kept whole in a file instead of being cut off.                                                                                         |
+| Undo                | Files Darling writes or edits keep their earlier version, so a change can be put back.                                                                                                                                                                     |
 | Risky clicks        | Inside apps, buttons that pay, buy, send, post, delete or sign out always ask, Autopilot or not. Password fields are never read or typed into.                                                                                                             |
 | Network guard       | Web search and page reading refuse private and local addresses on every redirect, so a page can't reach your router or local services.                                                                                                                     |
 | Learner limits      | The background learner can touch only memory and Darling's own skills folder. It rejects anything that looks like a credential or an instruction aimed at the AI.                                                                                          |
@@ -159,9 +164,11 @@ install.sh / .ps1    one-line installers for Linux and Windows
 npm run ui:dev             # HUD only in a browser (mock backend, port 1420)
 ```
 
-Checks that must stay green: `npm test`, `cargo fmt --check`, and
-`python3 scripts/version_bump.py --check`. `CLAUDE.md` is the full working
-agreement for agents and humans: architecture, safety model and commit rules.
+Checks that must stay green: `npm test`, `cargo fmt --check`, `npm run format:check`
+(Prettier) and `python3 scripts/version_bump.py --check`. CI also builds an iOS
+simulator app; on a phone Darling is the HUD and the brain, since there is no desktop
+to control. `CLAUDE.md` is the full working agreement for agents and humans:
+architecture, safety model and commit rules.
 
 ## Versioning and releases
 
@@ -175,8 +182,8 @@ Releases contain no API keys. Each release also publishes `SHA256SUMS`, and both
 installers refuse a download that doesn't match it. Darling checks once a day for a
 newer release and says when one is out.
 
-When something doesn't work, **Settings → Save diagnostics** writes a report to Downloads
-with keys and personal details removed; attach it to your GitHub issue.
+When something doesn't work, **Settings → Report a problem** saves a report to Downloads
+with keys and personal details removed and opens a GitHub issue to attach it to.
 
 ## Mission
 
@@ -200,4 +207,4 @@ convention and the PR checklist. Security reports: [`SECURITY.md`](SECURITY.md).
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](LICENSE).
