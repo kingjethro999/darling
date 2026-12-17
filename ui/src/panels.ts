@@ -75,9 +75,13 @@ function make(side: Side, name: string): Panel {
     leaveTimer: 0,
   };
   // The load-in animation would hold transform and opacity; the springs take over after.
-  el.addEventListener("animationend", () => el.classList.add("settled"), {
-    once: true,
-  });
+  // Only the panel's own animation counts (feed rows inside it animate too).
+  const settle = (e: AnimationEvent) => {
+    if (e.target !== el) return;
+    el.classList.add("settled");
+    el.removeEventListener("animationend", settle);
+  };
+  el.addEventListener("animationend", settle);
   return p;
 }
 
