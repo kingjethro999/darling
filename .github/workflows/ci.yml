@@ -73,7 +73,7 @@ jobs:
         run: npx tauri ios init --ci
       - name: Build for the iOS simulator
         run: npx tauri ios build --debug --target aarch64-sim --ci
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: darling-ios-simulator
           path: src-tauri/gen/apple/build/

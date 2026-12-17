@@ -48,7 +48,7 @@ jobs:
         shell: bash
       - name: Build ${{ matrix.bundle }}
         run: npm run tauri -- build --bundles ${{ matrix.bundle }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: darling-${{ matrix.bundle }}
           path: ${{ matrix.artifact }}
