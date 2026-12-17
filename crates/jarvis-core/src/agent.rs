@@ -374,6 +374,37 @@ pub fn call_signature(name: &str, args: &Value) -> String {
 const REPEAT_LIMIT: usize = 3;
 const REPEAT_WINDOW: usize = 8;
 
+/// Prose and data files with nothing to run: editing only these never asks for a check.
+const PROSE: &[&str] = &[
+    "md", "markdown", "mdx", "rst", "txt", "text", "adoc", "org", "log", "csv", "tsv",
+];
+
+/// Files changed by successful edits that no successful command has run against since
+/// (Hermes' verify-on-stop): the worker is about to report on code it never exercised.
+pub fn unverified_edits(actions: &[Action]) -> Vec<String> {
+    let mut changed: Vec<String> = vec![];
+    for a in actions.iter().filter(|a| a.ok) {
+        match a.name.as_str() {
+            "edit_file" | "write_file" => {
+                let Some(path) = a.args["path"].as_str() else {
+                    continue;
+                };
+                let ext = std::path::Path::new(path)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_lowercase)
+                    .unwrap_or_default();
+                if !PROSE.contains(&ext.as_str()) && !changed.iter().any(|p| p == path) {
+                    changed.push(path.to_string());
+                }
+            }
+            "run_shell" => changed.clear(),
+            _ => {}
+        }
+    }
+    changed
+}
+
 const WRAP_UP: &str = "[Darling] Stop using tools now. Write your final report from what you have already found: what you did, what you verified, and anything left undone.";
 
 fn clip_bytes(s: String, max: usize) -> String {
@@ -570,6 +601,8 @@ pub async fn run_loop(
     let report_at_end = cfg.role != Role::Quick;
     let mut wrap_up = false;
     let mut delegated = false;
+    // The team is sent back once to run what it changed before it reports.
+    let mut verify_asked = false;
     // The quick brain's routed tool set grows when it asks for more_tools.
     let mut schemas = cfg.schemas.clone();
     let mut guard = crate::guard::ToolGuard::default();
@@ -609,6 +642,24 @@ pub async fn run_loop(
             c.name = normalize_tool_name(&c.name, &known);
         }
 
+        if reply.tool_calls.is_empty()
+            && report_at_end
+            && !cfg.learning
+            && !wrap_up
+            && !verify_asked
+        {
+            let changed = unverified_edits(&actions);
+            if !changed.is_empty() {
+                verify_asked = true;
+                let shown: Vec<&str> = changed.iter().take(8).map(String::as_str).collect();
+                history.push(json!({ "role": "assistant", "content": reply.content.trim() }));
+                history.push(json!({ "role": "user", "content": format!(
+                    "[Darling] You changed {} and ran nothing after the last change. Before you report, run the build, the tests or the program (run_shell with cwd) and check the output. If it can't be run here, say why in your report.",
+                    shown.join(", ")
+                ) }));
+                continue;
+            }
+        }
         if reply.tool_calls.is_empty() || wrap_up {
             let mut text = reply.content.trim().to_string();
             if text.is_empty() && wrap_up {
@@ -1275,6 +1326,34 @@ mod tests {
         assert!(!parallel_safe("remind", &json!({"action":"add"}), &routed));
         assert!(!parallel_safe("ui", &json!({"action":"read"}), &routed));
         assert!(!parallel_safe("read_file", &json!({"path":"~/a"}), &routed));
+    }
+
+    #[test]
+    fn edits_without_a_later_run_need_checking() {
+        let act = |name: &str, args: Value, ok: bool| Action {
+            name: name.into(),
+            args,
+            ok,
+            summary: String::new(),
+        };
+        let edit = |p: &str| act("edit_file", json!({ "path": p }), true);
+        let run = act("run_shell", json!({ "command": "cargo test" }), true);
+        assert!(unverified_edits(&[]).is_empty());
+        assert_eq!(
+            unverified_edits(&[edit("~/p/src/main.rs"), edit("~/p/src/main.rs")]),
+            vec!["~/p/src/main.rs"]
+        );
+        assert!(unverified_edits(&[edit("~/p/src/main.rs"), run.clone()]).is_empty());
+        // A change after the last run still needs one.
+        assert_eq!(
+            unverified_edits(&[edit("~/p/a.rs"), run.clone(), edit("~/p/b.rs")]),
+            vec!["~/p/b.rs"]
+        );
+        // Prose has nothing to run; failed edits changed nothing.
+        assert!(unverified_edits(&[edit("~/p/README.md")]).is_empty());
+        assert!(
+            unverified_edits(&[act("write_file", json!({ "path": "~/p/x.py" }), false)]).is_empty()
+        );
     }
 
     #[test]
