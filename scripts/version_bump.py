@@ -45,7 +45,9 @@ def _json_version(text: str) -> str | None:
 
 def _set_json_version(path: Path, version: str) -> None:
     text = path.read_text()
-    new, n = re.subn(r'("version"\s*:\s*")[^"]+(")', rf"\g<1>{version}\g<2>", text, count=1)
+    new, n = re.subn(
+        r'("version"\s*:\s*")[^"]+(")', rf"\g<1>{version}\g<2>", text, count=1
+    )
     if n:
         path.write_text(new)
 
@@ -160,7 +162,9 @@ def repo_root() -> Path:
     try:
         out = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, check=True,
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout.strip()
     except Exception:
         out = ""

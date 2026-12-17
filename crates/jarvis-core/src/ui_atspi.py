@@ -24,16 +24,53 @@ except Exception as e:  # pragma: no cover - depends on the machine
 
 S = Atspi.StateType
 ROLE_KEEP = {
-    "push button", "toggle button", "check box", "radio button", "menu item",
-    "check menu item", "radio menu item", "menu", "combo box", "entry", "text",
-    "password text", "link", "page tab", "list item", "tree item", "slider",
-    "spin button", "search box", "editbar", "button", "switch", "toggle", "icon",
-    "table cell", "option", "tab",
+    "push button",
+    "toggle button",
+    "check box",
+    "radio button",
+    "menu item",
+    "check menu item",
+    "radio menu item",
+    "menu",
+    "combo box",
+    "entry",
+    "text",
+    "password text",
+    "link",
+    "page tab",
+    "list item",
+    "tree item",
+    "slider",
+    "spin button",
+    "search box",
+    "editbar",
+    "button",
+    "switch",
+    "toggle",
+    "icon",
+    "table cell",
+    "option",
+    "tab",
 }
 TEXT_ROLES = {
-    "label", "heading", "paragraph", "static", "text", "caption", "status bar",
-    "notification", "alert", "tooltip", "document web", "document text", "section",
-    "article", "block quote", "list item", "cell", "table cell",
+    "label",
+    "heading",
+    "paragraph",
+    "static",
+    "text",
+    "caption",
+    "status bar",
+    "notification",
+    "alert",
+    "tooltip",
+    "document web",
+    "document text",
+    "section",
+    "article",
+    "block quote",
+    "list item",
+    "cell",
+    "table cell",
 }
 MAX_ELEMENTS = 300
 MAX_TEXT = 2500
@@ -48,7 +85,14 @@ def safe(f, default=None):
 
 
 # Shell chrome, window frames and Darling itself are never the app the user means.
-SKIP_APPS = {"gnome-shell", "mutter-x11-frames", "gjs", "jarvis", "darling", "xdg-desktop-portal-gtk"}
+SKIP_APPS = {
+    "gnome-shell",
+    "mutter-x11-frames",
+    "gjs",
+    "jarvis",
+    "darling",
+    "xdg-desktop-portal-gtk",
+}
 
 
 def windows():
@@ -73,7 +117,11 @@ def find_window(query):
             continue
         ss = safe(w.get_state_set)
         if q:
-            if name and (q in name.lower() or name.lower() in q) or q in app_name.lower():
+            if (
+                name
+                and (q in name.lower() or name.lower() in q)
+                or q in app_name.lower()
+            ):
                 hits.append((0 if ss and ss.contains(S.ACTIVE) else 1, app, j, w))
         elif ss and ss.contains(S.ACTIVE):
             return app, j, w
@@ -112,8 +160,11 @@ def text_tail(a, chars=800):
 def state_names(ss):
     out = []
     for name, st in (
-        ("focused", S.FOCUSED), ("checked", S.CHECKED), ("selected", S.SELECTED),
-        ("expanded", S.EXPANDED), ("editable", S.EDITABLE),
+        ("focused", S.FOCUSED),
+        ("checked", S.CHECKED),
+        ("selected", S.SELECTED),
+        ("expanded", S.EXPANDED),
+        ("editable", S.EDITABLE),
     ):
         if ss.contains(st):
             out.append(name)
@@ -124,12 +175,24 @@ def state_names(ss):
 
 def describe(a, role, name, ss, key):
     acts = [x for x in actions(a) if x]
-    el = {"key": key, "role": role, "name": name[:120], "states": state_names(ss),
-          "rect": extents(a), "actions": acts[:4]}
+    el = {
+        "key": key,
+        "role": role,
+        "name": name[:120],
+        "states": state_names(ss),
+        "rect": extents(a),
+        "actions": acts[:4],
+    }
     if role == "password text":
         el["value"] = "(hidden)"
         el["secret"] = True
-    elif ss.contains(S.EDITABLE) or role in ("entry", "text", "search box", "combo box", "spin button"):
+    elif ss.contains(S.EDITABLE) or role in (
+        "entry",
+        "text",
+        "search box",
+        "combo box",
+        "spin button",
+    ):
         el["value"] = text_of(a)[:200]
     elif role == "terminal":
         el["value"] = text_tail(a).rstrip()
@@ -145,7 +208,12 @@ def walk(window, deadline):
     tlen = [0]
 
     def visit(node, path, depth):
-        if depth > 40 or len(elements) >= MAX_ELEMENTS or seen[0] > MAX_NODES or time.time() > deadline:
+        if (
+            depth > 40
+            or len(elements) >= MAX_ELEMENTS
+            or seen[0] > MAX_NODES
+            or time.time() > deadline
+        ):
             return
         n = safe(node.get_child_count, 0) or 0
         for i in range(min(n, 800)):
@@ -159,13 +227,26 @@ def walk(window, deadline):
             role = safe(c.get_role_name, "") or ""
             name = (safe(c.get_name, "") or "").strip()
             p = path + [i]
-            interactive = role in ROLE_KEEP or ss.contains(S.EDITABLE) or (
-                ss.contains(S.FOCUSABLE) and actions(c) and role not in ("frame", "panel", "filler", "scroll pane", "document web")
+            interactive = (
+                role in ROLE_KEEP
+                or ss.contains(S.EDITABLE)
+                or (
+                    ss.contains(S.FOCUSABLE)
+                    and actions(c)
+                    and role
+                    not in ("frame", "panel", "filler", "scroll pane", "document web")
+                )
             )
-            if interactive and (name or role in ("entry", "text", "password text", "search box", "combo box") or ss.contains(S.EDITABLE)):
+            if interactive and (
+                name
+                or role in ("entry", "text", "password text", "search box", "combo box")
+                or ss.contains(S.EDITABLE)
+            ):
                 elements.append(describe(c, role, name, ss, p))
             elif role in TEXT_ROLES and tlen[0] < MAX_TEXT:
-                t = name or (text_of(c) if role not in ("document web", "section") else "")
+                t = name or (
+                    text_of(c) if role not in ("document web", "section") else ""
+                )
                 t = " ".join(t.split())
                 if t and (not texts or texts[-1] != t):
                     texts.append(t[:300])
@@ -193,7 +274,10 @@ def read(args):
     found = find_window(args.get("window"))
     if not found:
         q = args.get("window")
-        return {"ok": False, "error": f"No window matches \"{q}\"." if q else "No active window found."}
+        return {
+            "ok": False,
+            "error": f'No window matches "{q}".' if q else "No active window found.",
+        }
     app, j, w = found
     deadline = time.time() + float(args.get("budget", 5))
     elements, texts, seen = walk(w, deadline)
@@ -215,12 +299,22 @@ def act(args):
     key = args.get("key") or {}
     node = resolve(key)
     if node is None:
-        return {"ok": False, "error": "That control is gone; the window changed. Read it again."}
+        return {
+            "ok": False,
+            "error": "That control is gone; the window changed. Read it again.",
+        }
     want = args.get("expect") or {}
     role = safe(node.get_role_name, "") or ""
     name = (safe(node.get_name, "") or "").strip()
-    if want.get("role") and want["role"] != role or (want.get("name") and want["name"][:120] != name[:120]):
-        return {"ok": False, "error": "The window changed since it was read. Read it again."}
+    if (
+        want.get("role")
+        and want["role"] != role
+        or (want.get("name") and want["name"][:120] != name[:120])
+    ):
+        return {
+            "ok": False,
+            "error": "The window changed since it was read. Read it again.",
+        }
     op = args.get("op")
     out = {"ok": True, "role": role, "name": name}
     if op == "click":
@@ -238,7 +332,10 @@ def act(args):
         out["ok"] = bool(safe(node.grab_focus, False))
     elif op == "set_text":
         if role == "password text":
-            return {"ok": False, "error": "Darling never types into password fields; ask the user to type it."}
+            return {
+                "ok": False,
+                "error": "Darling never types into password fields; ask the user to type it.",
+            }
         text = args.get("text", "")
         if safe(lambda: node.set_text_contents(text), None) is None:
             out["ok"] = False
