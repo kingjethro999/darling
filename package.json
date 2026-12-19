@@ -20,6 +20,6 @@
     "@tauri-apps/cli": "2.13.0",
     "prettier": "3.10.3",
     "typescript": "6.0.3",
-    "vite": "8.4.1"
+    "vite": "8.4.4"
   }
 }
