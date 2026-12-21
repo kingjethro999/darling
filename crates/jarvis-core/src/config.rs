@@ -754,6 +754,15 @@ fn providers(get: &dyn Fn(&str) -> Option<String>) -> Vec<Provider> {
     out
 }
 
+fn resolve_tts_mode(get: &dyn Fn(&str) -> Option<String>) -> TtsMode {
+    match get("DARLING_TTS").as_deref() {
+        Some("off") => TtsMode::Off,
+        Some("system") => TtsMode::System,
+        Some("cloud") => TtsMode::Cloud,
+        _ => TtsMode::Cloud,
+    }
+}
+
 impl Config {
     /// Process env wins, then `~/.config/darling/.env`, then `<project>/.env`.
     pub fn load(project_dir: Option<PathBuf>) -> Self {
@@ -775,13 +784,7 @@ impl Config {
             &providers,
         );
         let uncensored = Uncensored::build(&get);
-        let tts_mode = match get("DARLING_TTS").as_deref() {
-            Some("off") => TtsMode::Off,
-            Some("system") => TtsMode::System,
-            Some("cloud") => TtsMode::Cloud,
-            _ if openrouter_key.is_some() => TtsMode::Cloud,
-            _ => TtsMode::System,
-        };
+        let tts_mode = resolve_tts_mode(&get);
 
         let data_dir = dirs::data_local_dir()
             .unwrap_or_else(std::env::temp_dir)
@@ -1031,6 +1034,19 @@ mod tests {
             Uncensored::build(&env(&[("DARLING_DISABLE_FREE_UNCENSORED", "1")]))
                 .quick
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn tts_mode_defaults_to_cloud_chain_without_openrouter() {
+        assert_eq!(resolve_tts_mode(&env(&[])), TtsMode::Cloud);
+        assert_eq!(
+            resolve_tts_mode(&env(&[("DARLING_TTS", "system")])),
+            TtsMode::System
+        );
+        assert_eq!(
+            resolve_tts_mode(&env(&[("DARLING_TTS", "off")])),
+            TtsMode::Off
         );
     }
 
