@@ -23,14 +23,29 @@ const FRAME: usize = 320; // 20 ms
 
 // ---------------------------------------------------------------- capture
 
-/// Adaptive voice-activity detector working on 20 ms frames.
+/// Converts a linear `i16` RMS value to dBFS, clamped at `-96.0`.
+pub fn rms_to_dbfs(rms: f32) -> f32 {
+    if rms <= 0.5 {
+        -96.0
+    } else {
+        (20.0 * (rms / 32_768.0).log10()).max(-96.0)
+    }
+}
+
+/// DC-removed RMS level of a frame expressed in dBFS.
+pub fn frame_dbfs(samples: &[i16]) -> f32 {
+    rms_to_dbfs(frame_rms(samples))
+}
+
+/// Adaptive voice-activity detector working on 20 ms frames in DC-removed dBFS.
 ///
-/// Speech must clear a high bar to start but only a lower one to continue (hysteresis), so soft
-/// syllables and trailing words don't count as silence. The background floor learns only from
-/// genuinely quiet frames, so speaking softly never raises it. End-of-speech waits 1.5 s of
-/// silence, and 2.2 s while the utterance is still short — people pause to think mid-request.
+/// Speech must clear a high relative bar to start (`+12 dB` over the floor, above `-62 dBFS`)
+/// but only a lower one to continue (`+6 dB` over the floor, above `-66 dBFS`), so quiet
+/// built-in laptop mics work and soft trailing syllables don't count as silence. The noise
+/// floor drops quickly on quieter frames and rises slowly (`0.06 dB/frame` ≈ 3 dB/s) so
+/// speaking softly never lifts it.
 pub struct Vad {
-    floor: f32,
+    floor_db: f32,
     frames: usize,
     speech_run: usize,
     silence_run: usize,
@@ -49,7 +64,7 @@ pub enum VadState {
 impl Default for Vad {
     fn default() -> Self {
         Vad {
-            floor: 0.0,
+            floor_db: -90.0,
             frames: 0,
             speech_run: 0,
             silence_run: 0,
@@ -68,12 +83,18 @@ impl Vad {
     const END_FRAMES_SHORT: usize = 110; // 2.2 s while fewer than ~1.2 s have been spoken
     const SHORT_UTTERANCE: usize = 60;
     const NO_SPEECH_FRAMES: usize = 400; // 8 s
+    const FLOOR_MIN_DB: f32 = -90.0;
+    const START_MARGIN_DB: f32 = 12.0;
+    const CONTINUE_MARGIN_DB: f32 = 6.0;
+    const START_ABS_DB: f32 = -62.0;
+    const CONTINUE_ABS_DB: f32 = -66.0;
+    const FLOOR_RISE_PER_FRAME_DB: f32 = 0.06;
 
-    /// A detector that already knows the background level (e.g. measured by the wake-word
-    /// listener), so it can start mid-speech without calibrating on the user's voice.
-    pub fn with_floor(floor: f32) -> Self {
+    /// A detector that already knows the background level (linear RMS, e.g. measured by the
+    /// wake-word listener), so it can start mid-speech without calibrating on the user's voice.
+    pub fn with_floor(floor_rms: f32) -> Self {
         Vad {
-            floor,
+            floor_db: rms_to_dbfs(floor_rms).max(Self::FLOOR_MIN_DB),
             frames: Self::CALIBRATE,
             ..Vad::default()
         }
@@ -87,20 +108,21 @@ impl Vad {
         }
     }
 
-    /// Returns (level 0..1 for the HUD, state).
+    /// Returns (level 0..1 for the HUD, state). Accepts linear `i16` RMS.
     pub fn push(&mut self, rms: f32) -> (f32, VadState) {
         self.frames += 1;
+        let db = rms_to_dbfs(rms).max(Self::FLOOR_MIN_DB);
         if self.frames <= Self::CALIBRATE {
-            self.floor = if self.frames == 1 {
-                rms
+            self.floor_db = if self.frames == 1 {
+                db
             } else {
-                self.floor * 0.7 + rms * 0.3
-            };
+                self.floor_db * 0.7 + db * 0.3
+            }
+            .max(Self::FLOOR_MIN_DB);
             return (0.0, VadState::Continue);
         }
-        let floor = self.floor.max(80.0);
-        let starts = rms > floor * 1.9 && rms > floor + 350.0;
-        let continues = rms > floor * 1.35 && rms > floor + 180.0;
+        let starts = db > self.floor_db + Self::START_MARGIN_DB && db > Self::START_ABS_DB;
+        let continues = db > self.floor_db + Self::CONTINUE_MARGIN_DB && db > Self::CONTINUE_ABS_DB;
         let speaking = if self.in_speech { continues } else { starts };
         if speaking {
             self.speech_run += 1;
@@ -118,12 +140,17 @@ impl Vad {
             if self.silence_run > 10 {
                 self.in_speech = false;
             }
-            // Learn the background only from frames that are actually quiet.
-            if rms < floor * 1.3 {
-                self.floor = self.floor * 0.98 + rms * 0.02;
+            // Asymmetric noise-floor adaptation (from hex-dev): drop quickly on quieter frames,
+            // rise very slowly on steady background noise, never track speech upward.
+            if db < self.floor_db + 8.0 {
+                if db < self.floor_db {
+                    self.floor_db = (self.floor_db * 0.8 + db * 0.2).max(Self::FLOOR_MIN_DB);
+                } else {
+                    self.floor_db = (self.floor_db + Self::FLOOR_RISE_PER_FRAME_DB).min(db);
+                }
             }
         }
-        let level = ((rms / floor - 1.0) / 5.0).clamp(0.0, 1.0);
+        let level = ((db - self.floor_db) / 30.0).clamp(0.0, 1.0);
         let end_after = if self.speech_frames < Self::SHORT_UTTERANCE {
             Self::END_FRAMES_SHORT
         } else {
@@ -179,6 +206,12 @@ pub fn parse_pw_dump(json: &str) -> Vec<MicDevice> {
             }
             let id = p["node.name"].as_str()?.to_string();
             if id.contains(".monitor") {
+                return None;
+            }
+            if p["port.availability"]
+                .as_str()
+                .is_some_and(|a| a.eq_ignore_ascii_case("not available"))
+            {
                 return None;
             }
             let name = p["node.description"]
@@ -336,19 +369,12 @@ impl Mic {
     }
 
     /// Opens `device` (a PipeWire node name from [`microphones`]) or the default source.
+    /// Deliberately leaves `media.role` unset so WirePlumber does not force A2DP Bluetooth
+    /// headphones into HFP/HSP hands-free mode (the lesson from hex-dev).
     #[cfg(not(any(windows, target_os = "macos")))]
     pub fn open(device: Option<&str>) -> Result<Mic> {
         let rate = RATE.to_string();
-        let mut args = vec![
-            "--rate",
-            &rate,
-            "--channels",
-            "1",
-            "--format",
-            "s16",
-            "--media-role",
-            "Communication",
-        ];
+        let mut args = vec!["--rate", &rate, "--channels", "1", "--format", "s16"];
         if let Some(d) = device.filter(|d| !d.trim().is_empty()) {
             args.extend(["--target", d]);
         }
@@ -407,14 +433,21 @@ pub struct Captured {
     pub peak: f32,
 }
 
-/// A muted or dead microphone delivers frames of (almost) pure zeros.
-const SILENT_PEAK: f32 = 20.0;
+/// A muted or dead microphone delivers frames of (almost) pure zeros. Lowered from 20 to
+/// 10 so quiet built-in laptop mics (around -58 dBFS) are not falsely rejected as silent.
+const SILENT_PEAK: f32 = 10.0;
 
 impl Captured {
+    /// Every sample is literally zero (dead stream or hardware-muted input).
+    pub fn is_digital_silence(&self) -> bool {
+        !self.samples.is_empty() && self.samples.iter().all(|&s| s == 0)
+    }
+
     /// More than a second and a half of audio with no sound at all: the microphone is
     /// muted, disconnected or not the one the user speaks into (isair's capture check).
     pub fn mic_silent(&self) -> bool {
-        self.samples.len() > RATE as usize * 3 / 2 && self.peak < SILENT_PEAK
+        self.samples.len() > RATE as usize * 3 / 2
+            && (self.is_digital_silence() || self.peak < SILENT_PEAK)
     }
 }
 
@@ -423,20 +456,49 @@ impl Captured {
 /// `on_level` receives a 0..1 level every 20 ms.
 pub async fn capture(
     mic: &mut Mic,
+    stop: oneshot::Receiver<()>,
+    vad: Vad,
+    prefix: Vec<i16>,
+    auto_stop: bool,
+    on_level: impl Fn(f32) + Send,
+) -> Result<Captured> {
+    capture_opts(mic, stop, vad, prefix, auto_stop, false, on_level).await
+}
+
+async fn capture_opts(
+    mic: &mut Mic,
     mut stop: oneshot::Receiver<()>,
     mut vad: Vad,
     prefix: Vec<i16>,
     auto_stop: bool,
+    release_tail: bool,
     on_level: impl Fn(f32) + Send,
 ) -> Result<Captured> {
     let mut peak = frame_rms(&prefix);
     let mut samples = prefix;
     samples.reserve(RATE as usize * 10);
     let max = RATE as usize * 30;
+    let mut released = false;
+    let mut tail_frames = 0usize;
+    let mut tail_quiet = 0usize;
+    // Dynamic post-release tail (from hex-dev): 200 ms base, up to 600 ms while speech lasts.
+    const TAIL_MIN_FRAMES: usize = 10;
+    const TAIL_MAX_FRAMES: usize = 30;
+    const TAIL_QUIET_STOP: usize = 8;
     loop {
-        let frame = tokio::select! {
-            _ = &mut stop => break,
-            f = mic.frame() => f?,
+        let frame = if released {
+            mic.frame().await?
+        } else {
+            tokio::select! {
+                _ = &mut stop => {
+                    if !release_tail {
+                        break;
+                    }
+                    released = true;
+                    continue;
+                }
+                f = mic.frame() => f?,
+            }
         };
         let Some(frame) = frame else { break };
         let rms = frame_rms(&frame);
@@ -444,6 +506,20 @@ pub async fn capture(
         let (level, state) = vad.push(rms);
         on_level(level);
         samples.extend_from_slice(&frame);
+        if released {
+            tail_frames += 1;
+            if rms_to_dbfs(rms) > (vad.floor_db + Vad::CONTINUE_MARGIN_DB).max(Vad::CONTINUE_ABS_DB)
+            {
+                tail_quiet = 0;
+            } else {
+                tail_quiet += 1;
+            }
+            if tail_frames >= TAIL_MAX_FRAMES
+                || (tail_frames >= TAIL_MIN_FRAMES && tail_quiet >= TAIL_QUIET_STOP)
+            {
+                break;
+            }
+        }
         if (auto_stop && !matches!(state, VadState::Continue)) || samples.len() >= max {
             break;
         }
@@ -466,6 +542,58 @@ pub async fn record(
     let cap = capture(&mut mic, stop, Vad::default(), vec![], auto_stop, on_level).await;
     mic.close().await;
     cap
+}
+
+/// Opens the mic for push-to-talk dictation, keeping a short dynamic tail after `stop` so
+/// the final syllable isn't clipped when the hotkey is released.
+pub async fn record_with_tail(
+    device: Option<&str>,
+    stop: oneshot::Receiver<()>,
+    on_level: impl Fn(f32) + Send,
+) -> Result<Captured> {
+    let mut mic = Mic::open(device)?;
+    let cap = capture_opts(
+        &mut mic,
+        stop,
+        Vad::default(),
+        vec![],
+        false,
+        true,
+        on_level,
+    )
+    .await;
+    mic.close().await;
+    cap
+}
+
+/// Trims leading and trailing silence from 20 ms frames before uploading to Whisper, keeping
+/// 120 ms of lead-in and 100 ms of tail so word edges stay intact while silent padding that
+/// triggers hallucinations is removed (from hex-dev).
+pub fn trim_silence(samples: &[i16]) -> &[i16] {
+    if samples.len() < FRAME * 12 {
+        return samples;
+    }
+    let frames: Vec<f32> = samples.chunks_exact(FRAME).map(frame_dbfs).collect();
+    if frames.is_empty() {
+        return samples;
+    }
+    let mut sorted = frames.clone();
+    sorted.sort_by(f32::total_cmp);
+    let floor = sorted[sorted.len() / 10];
+    let threshold = (floor + 10.0).max(-52.0);
+    let Some(first) = frames.iter().position(|&db| db > threshold) else {
+        return samples;
+    };
+    let last = frames
+        .iter()
+        .rposition(|&db| db > threshold)
+        .unwrap_or(first);
+    let start_frame = first.saturating_sub(6); // 120 ms lead-in
+    let end_frame = (last + 1 + 5).min(frames.len()); // 100 ms tail
+    if end_frame <= start_frame || (end_frame - start_frame) < 10 {
+        return samples;
+    }
+    &samples[start_frame * FRAME..end_frame * FRAME]
 }
 
 pub fn wav(samples: &[i16]) -> Vec<u8> {
@@ -501,13 +629,14 @@ pub async fn transcribe(http: &reqwest::Client, cfg: &Config, cap: &Captured) ->
     if cap.samples.len() < RATE as usize / 3 {
         return Ok(String::new());
     }
-    let audio = wav(&cap.samples);
+    let audio = wav(trim_silence(&cap.samples));
     let language = cfg.prefs().language.clone();
     let mut errors = vec![];
     for ep in &cfg.stt {
         match transcribe_with(http, ep, &audio, &language).await {
             Ok(v) => {
-                let text = strip_wake(&speech_text(&v));
+                let text =
+                    strip_trailing_credits(&strip_prompt_echo(&strip_wake(&speech_text(&v))));
                 return Ok(if is_hallucination(&text) {
                     String::new()
                 } else {
@@ -737,6 +866,101 @@ pub fn parse_answer(text: &str) -> Answer {
         return Answer::Yes(follow(rest));
     }
     Answer::Unclear
+}
+
+/// Removes repeated Whisper prompt echoes (`"Hey Darling."`) from the edges of a transcript
+/// (from hex-dev's `prompt_echo.rs`).
+pub fn strip_prompt_echo(text: &str) -> String {
+    const ECHOES: &[&str] = &[
+        "hey darling",
+        "hi darling",
+        "ok darling",
+        "okay darling",
+        "a darling",
+        "hey, darling",
+    ];
+    let mut s = text.trim();
+    loop {
+        let lower = s.to_lowercase();
+        let mut changed = false;
+        for e in ECHOES {
+            if lower.starts_with(e) {
+                let after = s.get(e.len()..).unwrap_or("");
+                if after.is_empty() || after.starts_with(['.', '!', '?', ',', ':', ';', '-', ' ']) {
+                    s = after.trim_start_matches(|c: char| {
+                        c.is_whitespace() || matches!(c, '.' | '!' | '?' | ',' | ':' | ';')
+                    });
+                    changed = true;
+                    break;
+                }
+            }
+            if lower
+                .trim_end_matches(['.', '!', '?', ',', ' '])
+                .ends_with(e)
+            {
+                let trimmed = s.trim_end_matches(['.', '!', '?', ',', ' ']);
+                let cut = trimmed.len().saturating_sub(e.len());
+                if cut == 0 || trimmed[..cut].ends_with(['.', '!', '?', ',', ';', '\n', ' ']) {
+                    s = trimmed[..cut].trim_end_matches(|c: char| {
+                        c.is_whitespace() || matches!(c, ',' | ';' | '-' | '\n')
+                    });
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(f) if s != text.trim() => f.to_uppercase().chain(chars).collect(),
+        _ => s.to_string(),
+    }
+}
+
+/// Removes trailing subtitle-credit hallucinations Whisper appends on quiet clip endings,
+/// leaving mid-sentence mentions intact (from hex-dev's `subtitle_credits.rs`).
+pub fn strip_trailing_credits(text: &str) -> String {
+    const CREDITS: &[&str] = &[
+        "thanks for watching",
+        "thank you for watching",
+        "please subscribe",
+        "like and subscribe",
+        "subtitles by",
+        "transcribed by",
+        "amara.org",
+        "sous-titrage",
+        "untertitel",
+    ];
+    let s = text.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    // Inspect the last clause/sentence only.
+    let mut cut = 0usize;
+    for (i, c) in s.char_indices() {
+        if matches!(c, '.' | '!' | '?' | '\n') && i + c.len_utf8() < s.len() {
+            let tail = s[i + c.len_utf8()..].trim();
+            if !tail.is_empty() {
+                cut = i + c.len_utf8();
+            }
+        }
+    }
+    let tail_clean = s[cut..]
+        .trim()
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '.' | '!' | '?' | ',' | '…'))
+        .to_lowercase();
+    let is_credit = CREDITS.iter().any(|p| tail_clean.starts_with(p))
+        || (tail_clean.contains("amara.org") && tail_clean.split_whitespace().count() <= 8);
+    if is_credit {
+        if cut == 0 {
+            return String::new();
+        }
+        return s[..cut].trim().to_string();
+    }
+    s.to_string()
 }
 
 /// Whisper's well-known outputs for silence or noise.
@@ -1167,7 +1391,7 @@ mod tests {
         };
         assert!(dead.mic_silent());
         let live = Captured {
-            samples: vec![0; RATE as usize * 2],
+            samples: vec![300; RATE as usize * 2],
             heard_speech: false,
             peak: 300.0,
         };
@@ -1317,7 +1541,55 @@ mod tests {
         for _ in 0..300 {
             v.push(4000.0);
         }
-        assert!(v.floor < 400.0, "floor drifted to {}", v.floor);
+        assert!(v.floor_db < -38.0, "floor drifted to {} dBFS", v.floor_db);
+    }
+
+    #[test]
+    fn vad_detects_quiet_laptop_mic() {
+        // -72 dBFS noise floor (~8.2 RMS), -54 dBFS speech (~65.4 RMS): old +350 RMS missed it.
+        let mut v = Vad::default();
+        for _ in 0..20 {
+            v.push(8.2);
+        }
+        for _ in 0..20 {
+            v.push(65.4);
+        }
+        assert!(v.heard_speech, "quiet laptop mic speech should trigger VAD");
+    }
+
+    #[test]
+    fn trims_leading_and_trailing_silence() {
+        let mut samples = vec![0i16; FRAME * 50]; // 1 s silence
+        for i in 0..(FRAME * 20) {
+            samples.push(((i as f32 * 0.25).sin() * 4000.0) as i16);
+        }
+        samples.extend(vec![0i16; FRAME * 50]); // 1 s silence
+        let trimmed = trim_silence(&samples);
+        assert!(trimmed.len() < samples.len());
+        assert!(trimmed.len() >= FRAME * 20);
+        assert!(trimmed.len() <= FRAME * 35);
+    }
+
+    #[test]
+    fn strips_prompt_echoes_and_trailing_credits() {
+        assert_eq!(
+            strip_prompt_echo("Hey Darling. Hey Darling. What time is it?"),
+            "What time is it?"
+        );
+        assert_eq!(
+            strip_prompt_echo("Open Firefox. Hey Darling."),
+            "Open Firefox."
+        );
+        assert_eq!(
+            strip_trailing_credits("Open Firefox. Thanks for watching!"),
+            "Open Firefox."
+        );
+        assert_eq!(
+            strip_trailing_credits("Check subtitles by opening settings."),
+            "Check subtitles by opening settings.",
+            "mid-sentence words stay intact"
+        );
+        assert_eq!(strip_trailing_credits("Thank you for watching."), "");
     }
 
     #[test]
