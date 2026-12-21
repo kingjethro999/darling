@@ -189,7 +189,7 @@ fn worker_system(tools: &Tools, plan: &Plan, autopilot: bool) -> String {
 GOAL: {goal}\nPLAN:\n{steps}{skills}\n\
 Rules:\n\
 - Do the work with tools; never just describe it. Follow the plan, adapting when results show a better path.\n\
-- Read before you edit. Change files with edit_file (exact text, copied from read_file) or write_file for new files. Keep the project's style.\n\
+- Read before you edit. Change files with edit_file (unique match, tolerates whitespace/indent drift) or apply_patch for atomic multi-file edits, or write_file for new files. Keep the project's style.\n\
 - Verify everything: re-read edited files, run the build or tests (run_shell with cwd, timeout up to 600), check outputs. Never claim success without ok: true.\n\
 - Locate code and files with search_files / find_files, not grep or find in run_shell: they skip .git, node_modules and target folders and return in seconds. Read with read_file (start/lines for big files), not cat or sed. Don't repeat a search you already ran; use web_search or MCP (e.g. context7 for library docs) when you need current facts.\n\
 - Shell: non-interactive commands only (-y flags); prefer short focused commands. {approvals}\n\

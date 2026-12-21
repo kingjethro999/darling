@@ -943,8 +943,13 @@ pub fn team_schemas() -> Value {
         a.extend([
             f(
                 "edit_file",
-                "Replace exact text in a file (old must match once unless all=true; copy it exactly from read_file). Verified by reading back.",
+                "Replace text in a file (unique match unless all=true; tolerates whitespace/indent/Unicode drift). Verified by reading back.",
                 json!({"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"all":{"type":"boolean"}},"required":["path","old","new"]}),
+            ),
+            f(
+                "apply_patch",
+                "Apply an atomic multi-file patch (*** Begin Patch / *** Add File: / *** Update File: / *** Delete File: / *** End Patch). Validates every hunk before writing; undoable.",
+                json!({"type":"object","properties":{"patch":{"type":"string"}},"required":["patch"]}),
             ),
             f(
                 "search_files",
@@ -1007,6 +1012,7 @@ pub fn narration(name: &str, a: &Value) -> Option<String> {
         "read_file" => format!("Reading {}", leaf("path")),
         "write_file" => format!("Writing {}", leaf("path")),
         "edit_file" => format!("Editing {}", leaf("path")),
+        "apply_patch" => "Patching files".into(),
         "search_files" => format!("Searching files for {}", short("pattern")),
         "find_files" => format!("Looking for {}", short("name")),
         "run_shell" => match s(a, "reason") {
@@ -1298,6 +1304,10 @@ impl Tools {
                     b(a, "all").unwrap_or(false),
                 )
                 .await
+            }
+            "apply_patch" => {
+                self.apply_patch(a.get("patch").and_then(Value::as_str).unwrap_or(""))
+                    .await
             }
             "search_files" => {
                 self.search_files(
@@ -2257,17 +2267,10 @@ impl Tools {
             Ok(t) => t,
             Err(e) => return err(format!("{ps}: {e}")),
         };
-        let count = text.matches(old).count();
-        if count == 0 {
-            return err(
-                "old text not found. read_file the exact lines again and copy them character for character.",
-            );
-        }
-        if count > 1 && !all {
-            return err(format!(
-                "old text matches {count} places; add surrounding lines to make it unique, or set all=true."
-            ));
-        }
+        let outcome = match crate::patch::replace_with_indent(&text, old, new, all) {
+            Ok(o) => o,
+            Err(e) => return err(e.message()),
+        };
         if safety::is_sensitive_path(&ps)
             && !self
                 .confirm(
@@ -2285,14 +2288,9 @@ impl Tools {
         {
             return denied();
         }
-        let updated = if all {
-            text.replace(old, new)
-        } else {
-            text.replacen(old, new, 1)
-        };
         let checkpoint = self.checkpoints.begin(&p, self.change_turn(), "edit_file");
         let tmp = p.with_extension("darling-edit.tmp");
-        if let Err(e) = std::fs::write(&tmp, &updated).and_then(|_| {
+        if let Err(e) = std::fs::write(&tmp, &outcome.content).and_then(|_| {
             if let Ok(md) = std::fs::metadata(&p) {
                 let _ = std::fs::set_permissions(&tmp, md.permissions());
             }
@@ -2309,8 +2307,155 @@ impl Tools {
             self.checkpoints.commit(c, &p);
         }
         let after = std::fs::read_to_string(&p).unwrap_or_default();
-        let line = text[..text.find(old).unwrap_or(0)].lines().count().max(1);
-        json!({ "ok": after == updated, "verified": true, "path": ps, "replacements": if all { count } else { 1 }, "line": line, "undo": undo })
+        json!({
+            "ok": after == outcome.content,
+            "verified": true,
+            "path": ps,
+            "match": outcome.mode.as_str(),
+            "replacements": outcome.replacements,
+            "line": outcome.line,
+            "undo": undo,
+        })
+    }
+
+    async fn apply_patch(&self, patch: &str) -> Value {
+        let hunks = match crate::patch::parse_patch(patch) {
+            Ok(h) => h,
+            Err(e) => return err(e),
+        };
+        let ops = match crate::patch::plan_patch(&hunks, expand_path) {
+            Ok(o) => o,
+            Err(e) => return err(e),
+        };
+        let mut touched: Vec<String> = Vec::new();
+        let mut sensitive = Vec::new();
+        for op in &ops {
+            let ps = op.primary_path().to_string_lossy().into_owned();
+            if safety::is_sensitive_path(&ps) {
+                sensitive.push(ps.clone());
+            }
+            match op {
+                crate::patch::FileOp::Write {
+                    remove_after: Some(old),
+                    ..
+                } => {
+                    let os = old.to_string_lossy().into_owned();
+                    if safety::is_sensitive_path(&os) {
+                        sensitive.push(os.clone());
+                    }
+                    touched.push(format!("move {os} -> {ps}"));
+                }
+                crate::patch::FileOp::Write { path, .. } if path.exists() => {
+                    touched.push(format!("update {ps}"));
+                }
+                crate::patch::FileOp::Write { .. } => {
+                    touched.push(format!("add {ps}"));
+                }
+                crate::patch::FileOp::Delete { .. } => {
+                    touched.push(format!("delete {ps}"));
+                }
+            }
+        }
+        if !sensitive.is_empty()
+            && !self
+                .confirm(
+                    "Patch sensitive files?",
+                    format!("May contain secrets: {}", sensitive.join(", ")),
+                )
+                .await
+        {
+            return denied();
+        }
+        let irreversible = ops
+            .iter()
+            .any(|o| matches!(o, crate::patch::FileOp::Delete { .. }));
+        if !self
+            .approve(
+                irreversible,
+                format!("Apply patch to {} file(s)?", ops.len()),
+                touched.join("\n"),
+            )
+            .await
+        {
+            return denied();
+        }
+        let turn = self.change_turn();
+        let mut results = Vec::with_capacity(ops.len());
+        let mut all_ok = true;
+        for op in &ops {
+            match op {
+                crate::patch::FileOp::Write {
+                    path,
+                    content,
+                    remove_after,
+                } => {
+                    if let Some(dir) = path.parent()
+                        && let Err(e) = std::fs::create_dir_all(dir)
+                    {
+                        all_ok = false;
+                        results.push(json!({ "path": path, "ok": false, "error": e.to_string() }));
+                        continue;
+                    }
+                    let cp = self.checkpoints.begin(path, turn, "apply_patch");
+                    let tmp = path.with_extension("darling-patch.tmp");
+                    let write_res = std::fs::write(&tmp, content).and_then(|_| {
+                        if let Ok(md) = std::fs::metadata(path) {
+                            let _ = std::fs::set_permissions(&tmp, md.permissions());
+                        }
+                        std::fs::rename(&tmp, path)
+                    });
+                    if let Err(e) = write_res {
+                        let _ = std::fs::remove_file(&tmp);
+                        if let Some(c) = cp {
+                            self.checkpoints.discard(c);
+                        }
+                        all_ok = false;
+                        results.push(json!({ "path": path, "ok": false, "error": e.to_string() }));
+                        continue;
+                    }
+                    let undo = cp.is_some();
+                    if let Some(c) = cp {
+                        self.checkpoints.commit(c, path);
+                    }
+                    if let Some(old) = remove_after {
+                        let old_cp = self.checkpoints.begin(old, turn, "apply_patch");
+                        if std::fs::remove_file(old).is_ok() {
+                            if let Some(c) = old_cp {
+                                self.checkpoints.commit(c, old);
+                            }
+                        } else if let Some(c) = old_cp {
+                            self.checkpoints.discard(c);
+                        }
+                    }
+                    let verified = std::fs::read_to_string(path).is_ok_and(|a| a == *content);
+                    all_ok &= verified;
+                    results.push(json!({ "path": path, "ok": verified, "undo": undo }));
+                }
+                crate::patch::FileOp::Delete { path } => {
+                    let cp = self.checkpoints.begin(path, turn, "apply_patch");
+                    match std::fs::remove_file(path) {
+                        Ok(()) => {
+                            let undo = cp.is_some();
+                            if let Some(c) = cp {
+                                self.checkpoints.commit(c, path);
+                            }
+                            results.push(
+                                json!({ "path": path, "ok": true, "deleted": true, "undo": undo }),
+                            );
+                        }
+                        Err(e) => {
+                            if let Some(c) = cp {
+                                self.checkpoints.discard(c);
+                            }
+                            all_ok = false;
+                            results
+                                .push(json!({ "path": path, "ok": false, "error": e.to_string() }));
+                        }
+                    }
+                }
+            }
+        }
+        json!({ "ok": all_ok, "verified": true, "files": results })
     }
 
     async fn search_files(&self, pattern: &str, path: &str, glob: Option<&str>) -> Value {
@@ -3869,12 +4014,23 @@ mod tests {
         let quick = names(quick_schemas());
         let team = names(team_schemas());
         assert!(quick.contains(&"delegate".into()) && !quick.contains(&"edit_file".into()));
-        assert!(team.contains(&"edit_file".into()) && team.contains(&"mcp".into()));
+        assert!(
+            team.contains(&"edit_file".into())
+                && team.contains(&"apply_patch".into())
+                && team.contains(&"mcp".into())
+        );
         assert!(!team.contains(&"delegate".into())); // the team can't recurse into itself
         let learn = names(learning_schemas());
         assert_eq!(learn, vec!["memory".to_string(), "skills".to_string()]);
         assert!(learning_schemas().to_string().contains("\"patch\""));
-        assert!(!team_schemas().to_string().contains("\"patch\""));
+        let team_skills = team_schemas()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["function"]["name"] == "skills")
+            .unwrap()
+            .to_string();
+        assert!(!team_skills.contains("\"patch\""));
         assert_eq!(
             narration("list_dir", &json!({"path":"~/Desktop"})).unwrap(),
             "Listing files in Desktop"
