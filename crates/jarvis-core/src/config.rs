@@ -173,64 +173,220 @@ impl Team {
     }
 }
 
-/// The brains used while Uncensored mode is on, and nothing else: Venice, then NoTrack.
-/// `deep` leads with a 1M-token uncensored model for the team's long tasks.
+/// The brains used while Uncensored mode is on, and nothing else: all Venice uncensored
+/// models, NoTrack, free keyless APIsFreeLLM (unless disabled), and finally any local model
+/// so Uncensored mode still works offline.
 #[derive(Clone, Debug, Default)]
 pub struct Uncensored {
     pub quick: Vec<Provider>,
     pub deep: Vec<Provider>,
 }
 
-/// Venice's fast uncensored model (128k tokens, tools, pictures) and its 1M-token one.
+/// Venice's uncensored models (checked in curl.txt): fast chat, 1M tool-calling default,
+/// 1M coding/agentic reasoning, 1M Qwen 3.6 Plus Uncensored, and 64K E2EE TEE.
 pub const VENICE_MODEL: &str = "venice-uncensored-1-2";
+pub const VENICE_TOOL_MODEL: &str = "deepseek-v4-1-flash-1017-uncensored";
 pub const VENICE_DEEP_MODEL: &str = "glm-5-3-flash-uncensored";
+pub const VENICE_QWEN_MODEL: &str = "qwen-3-6-plus";
+pub const VENICE_E2EE_MODEL: &str = "e2ee-gemma-4-26b-a4b-uncensored-p";
+/// Keyless free uncensored endpoint — used strictly inside Uncensored mode, never in the
+/// normal provider chain.
+pub const APISFREELLM_BASE: &str = "https://api.apisfreellm.com/v1";
+pub const APISFREELLM_MODEL: &str = "free-ai";
 
 impl Uncensored {
-    fn build(get: &dyn Fn(&str) -> Option<String>) -> Uncensored {
-        let venice = |model: String, budget: usize| Provider {
+    /// True when the user has supplied at least one keyed uncensored provider (Venice or NoTrack).
+    pub fn has_keyed(&self) -> bool {
+        self.quick
+            .iter()
+            .any(|p| p.name == "venice" || p.name == "notrack")
+    }
+
+    /// Human-readable provider names in order (deduped), for Settings and status text.
+    pub fn labels(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for p in &self.quick {
+            let label = match p.name {
+                "venice" => "Venice",
+                "notrack" => "NoTrack",
+                "apisfreellm" => "APIsFreeLLM (free)",
+                "local-model" => "Local model",
+                _ => p.name,
+            };
+            if !out.iter().any(|x: &String| x == label) {
+                out.push(label.to_string());
+            }
+        }
+        out
+    }
+
+    /// Keyed uncensored providers only (Venice + NoTrack) — safe to append as a last resort
+    /// in the regular provider chain. Never includes keyless `apisfreellm` or `local-model`.
+    pub fn keyed(get: &dyn Fn(&str) -> Option<String>) -> Vec<Provider> {
+        let mut out = vec![];
+        if let Some(fast) = Self::venice_fast(get) {
+            out.push(fast);
+        }
+        if let Some(notrack) = Self::notrack(get) {
+            out.push(notrack);
+        }
+        out
+    }
+
+    fn venice_provider(
+        get: &dyn Fn(&str) -> Option<String>,
+        model: String,
+        budget: usize,
+        vision: Option<String>,
+        extra: serde_json::Value,
+        deep: bool,
+    ) -> Provider {
+        Provider {
             name: "venice",
             base: get("VENICE_BASE_URL").unwrap_or_else(|| "https://api.venice.ai/api/v1".into()),
             key: get("VENICE_API_KEY").unwrap_or_default(),
-            vision: Some(model.clone()),
+            vision,
             model,
             budget,
+            deep,
+            extra,
+            ..Provider::default()
+        }
+    }
+
+    fn venice_fast(get: &dyn Fn(&str) -> Option<String>) -> Option<Provider> {
+        get("VENICE_API_KEY")?;
+        let model = get("VENICE_MODEL").unwrap_or_else(|| VENICE_MODEL.into());
+        Some(Self::venice_provider(
+            get,
+            model.clone(),
+            60_000,
+            Some(model),
             // Venice adds its own system prompt unless told not to; Darling has its own.
-            extra: serde_json::json!({
+            serde_json::json!({
                 "venice_parameters": { "include_venice_system_prompt": false }
             }),
+            false,
+        ))
+    }
+
+    fn notrack(get: &dyn Fn(&str) -> Option<String>) -> Option<Provider> {
+        let key = get("NOTRACK_API_KEY")?;
+        Some(Provider {
+            name: "notrack",
+            base: "https://api.notrack.ai/v1".into(),
+            key,
+            model: "notrack-uncensored".into(),
+            // A 100k window shared by prompt and answer.
+            budget: 70_000,
+            // The bare model: Darling's own system prompt decides the persona.
+            extra: serde_json::json!({ "notrack": { "persona": "bare" } }),
             ..Provider::default()
-        };
+        })
+    }
+
+    fn push_unique(list: &mut Vec<Provider>, p: Provider) {
+        if !list.iter().any(|x| x.name == p.name && x.model == p.model) {
+            list.push(p);
+        }
+    }
+
+    fn build(get: &dyn Fn(&str) -> Option<String>) -> Uncensored {
         let mut quick = vec![];
         let mut deep = vec![];
         if get("VENICE_API_KEY").is_some() {
-            let fast = venice(
-                get("VENICE_MODEL").unwrap_or_else(|| VENICE_MODEL.into()),
+            let venice_extra = serde_json::json!({
+                "venice_parameters": { "include_venice_system_prompt": false }
+            });
+            let fast_model = get("VENICE_MODEL").unwrap_or_else(|| VENICE_MODEL.into());
+            let deep_model = get("VENICE_DEEP_MODEL").unwrap_or_else(|| VENICE_DEEP_MODEL.into());
+
+            let fast = Self::venice_provider(
+                get,
+                fast_model.clone(),
                 60_000,
+                Some(fast_model.clone()),
+                venice_extra.clone(),
+                false,
             );
-            let long = Provider {
-                deep: true,
-                ..venice(
-                    get("VENICE_DEEP_MODEL").unwrap_or_else(|| VENICE_DEEP_MODEL.into()),
-                    TEAM_BUDGET,
-                )
-            };
-            quick.push(fast.clone());
-            deep.extend([long, fast]);
+            let tool = Self::venice_provider(
+                get,
+                VENICE_TOOL_MODEL.into(),
+                TEAM_BUDGET,
+                Some(VENICE_TOOL_MODEL.into()),
+                venice_extra.clone(),
+                false,
+            );
+            let long = Self::venice_provider(
+                get,
+                deep_model.clone(),
+                TEAM_BUDGET,
+                Some(deep_model.clone()),
+                venice_extra.clone(),
+                true,
+            );
+            let qwen = Self::venice_provider(
+                get,
+                VENICE_QWEN_MODEL.into(),
+                TEAM_BUDGET,
+                Some(VENICE_QWEN_MODEL.into()),
+                venice_extra.clone(),
+                false,
+            );
+            // E2EE runs in a TEE with Venice system prompt & web search disabled — omit extra.
+            let e2ee = Self::venice_provider(
+                get,
+                VENICE_E2EE_MODEL.into(),
+                48_000,
+                None,
+                serde_json::Value::Null,
+                false,
+            );
+
+            for p in [
+                fast.clone(),
+                tool.clone(),
+                long.clone(),
+                qwen.clone(),
+                e2ee.clone(),
+            ] {
+                Self::push_unique(&mut quick, p);
+            }
+            for p in [
+                long,
+                Provider { deep: true, ..tool },
+                Provider { deep: true, ..qwen },
+                Provider { deep: true, ..fast },
+                Provider { deep: true, ..e2ee },
+            ] {
+                Self::push_unique(&mut deep, p);
+            }
         }
-        if let Some(key) = get("NOTRACK_API_KEY") {
-            let notrack = Provider {
-                name: "notrack",
-                base: "https://api.notrack.ai/v1".into(),
-                key,
-                model: "notrack-uncensored".into(),
-                // A 100k window shared by prompt and answer.
-                budget: 70_000,
-                // The bare model: Darling's own system prompt decides the persona.
-                extra: serde_json::json!({ "notrack": { "persona": "bare" } }),
+        if let Some(notrack) = Self::notrack(get) {
+            Self::push_unique(&mut quick, notrack.clone());
+            Self::push_unique(&mut deep, notrack);
+        }
+        let free_disabled =
+            get("DARLING_DISABLE_FREE_UNCENSORED").is_some_and(|v| v == "1" || v == "true");
+        if !free_disabled {
+            let free = Provider {
+                name: "apisfreellm",
+                base: get("APISFREELLM_BASE_URL")
+                    .unwrap_or_else(|| APISFREELLM_BASE.into())
+                    .trim_end_matches('/')
+                    .to_string(),
+                key: "free".into(),
+                model: get("APISFREELLM_MODEL").unwrap_or_else(|| APISFREELLM_MODEL.into()),
+                vision: None,
+                budget: 24_000,
                 ..Provider::default()
             };
-            quick.push(notrack.clone());
-            deep.push(notrack);
+            Self::push_unique(&mut quick, free.clone());
+            Self::push_unique(&mut deep, free);
+        }
+        if let Some(local) = local_provider(get) {
+            Self::push_unique(&mut quick, local.clone());
+            Self::push_unique(&mut deep, local);
         }
         Uncensored { quick, deep }
     }
@@ -587,7 +743,7 @@ fn providers(get: &dyn Fn(&str) -> Option<String>) -> Vec<Provider> {
             ..Provider::default()
         });
     }
-    out.extend(Uncensored::build(get).quick);
+    out.extend(Uncensored::keyed(get));
     if let Some(local) = local_provider(get) {
         if get("DARLING_PREFER_LOCAL").is_some_and(|v| v == "1" || v == "true") {
             out.insert(0, local);
@@ -808,17 +964,74 @@ mod tests {
     }
 
     #[test]
-    fn uncensored_chains_are_venice_then_notrack() {
-        let u = Uncensored::build(&env(&[("VENICE_API_KEY", "v"), ("NOTRACK_API_KEY", "t")]));
+    fn uncensored_chains_include_all_venice_notrack_free_and_local() {
+        let u = Uncensored::build(&env(&[
+            ("VENICE_API_KEY", "v"),
+            ("NOTRACK_API_KEY", "t"),
+            ("LOCAL_LLM_BASE_URL", "http://127.0.0.1:11434/v1"),
+            ("LOCAL_LLM_MODEL", "dolphin3"),
+        ]));
         let quick: Vec<_> = u.quick.iter().map(|p| p.model.as_str()).collect();
-        assert_eq!(quick, [VENICE_MODEL, "notrack-uncensored"]);
-        assert_eq!(u.deep[0].model, VENICE_DEEP_MODEL);
+        assert_eq!(
+            quick,
+            [
+                VENICE_MODEL,
+                VENICE_TOOL_MODEL,
+                VENICE_DEEP_MODEL,
+                VENICE_QWEN_MODEL,
+                VENICE_E2EE_MODEL,
+                "notrack-uncensored",
+                APISFREELLM_MODEL,
+                "dolphin3",
+            ]
+        );
+        let deep: Vec<_> = u.deep.iter().map(|p| p.model.as_str()).collect();
+        assert_eq!(
+            deep,
+            [
+                VENICE_DEEP_MODEL,
+                VENICE_TOOL_MODEL,
+                VENICE_QWEN_MODEL,
+                VENICE_MODEL,
+                VENICE_E2EE_MODEL,
+                "notrack-uncensored",
+                APISFREELLM_MODEL,
+                "dolphin3",
+            ]
+        );
         assert_eq!(
             u.quick[0].extra["venice_parameters"]["include_venice_system_prompt"],
             false
         );
-        assert_eq!(u.quick[1].extra["notrack"]["persona"], "bare");
-        assert!(Uncensored::build(&env(&[])).quick.is_empty());
+        assert!(u.quick[4].extra.is_null(), "E2EE disables extra params");
+        assert_eq!(u.quick[5].extra["notrack"]["persona"], "bare");
+        assert!(u.has_keyed());
+        assert_eq!(
+            u.labels(),
+            ["Venice", "NoTrack", "APIsFreeLLM (free)", "Local model"]
+        );
+
+        // With zero keys, keyless APIsFreeLLM is still available in Uncensored mode only.
+        let free_only = Uncensored::build(&env(&[]));
+        assert!(!free_only.has_keyed());
+        assert_eq!(free_only.quick.len(), 1);
+        assert_eq!(free_only.quick[0].name, "apisfreellm");
+        assert!(
+            providers(&env(&[])).iter().all(|p| p.name != "apisfreellm"),
+            "apisfreellm must never enter the regular provider chain"
+        );
+        assert!(
+            providers(&env(&[("VENICE_API_KEY", "v"), ("NOTRACK_API_KEY", "t")]))
+                .iter()
+                .all(|p| p.name != "apisfreellm")
+        );
+
+        // Opt-out disables the free endpoint.
+        assert!(
+            Uncensored::build(&env(&[("DARLING_DISABLE_FREE_UNCENSORED", "1")]))
+                .quick
+                .is_empty()
+        );
     }
 
     #[test]

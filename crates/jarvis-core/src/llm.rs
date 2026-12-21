@@ -271,7 +271,7 @@ impl Llm {
     }
 
     /// Turns Uncensored mode on or off. It takes effect only when an uncensored provider
-    /// (Venice or NoTrack) is configured; returns whether it is now in effect.
+    /// is configured; returns whether it is now in effect.
     pub fn set_uncensored(&self, on: bool) -> bool {
         let effective = on && self.can_uncensor();
         self.uncensored_on
@@ -281,6 +281,10 @@ impl Llm {
 
     pub fn can_uncensor(&self) -> bool {
         !self.uncensored.quick.is_empty()
+    }
+
+    pub fn uncensored_labels(&self) -> Vec<String> {
+        self.uncensored.labels()
     }
 
     pub fn is_uncensored(&self) -> bool {
@@ -515,23 +519,56 @@ impl Llm {
             models.extend(p.fallbacks.iter().cloned());
             body["models"] = json!(models);
         }
-        let res = self
-            .http
-            .post(format!("{}/chat/completions", p.base))
-            .bearer_auth(&p.key)
-            .json(&body)
-            .timeout(Duration::from_secs(120))
-            .send()
-            .await
-            .context("request failed")?;
-        let status = res.status();
-        if !status.is_success() {
+        let mut retried_no_tools = false;
+        let mut retried_busy = false;
+        let res = loop {
+            let mut req = self
+                .http
+                .post(format!("{}/chat/completions", p.base))
+                .json(&body)
+                .timeout(Duration::from_secs(120));
+            if p.name != "apisfreellm" {
+                req = req.bearer_auth(&p.key);
+            }
+            let res = req.send().await.context("request failed")?;
+            let status = res.status();
+            if status.is_success() {
+                break res;
+            }
+            let code = status.as_u16();
+            // APIsFreeLLM is text-only: if it rejects OpenAI `tools`, retry once without them.
+            if p.name == "apisfreellm"
+                && !retried_no_tools
+                && matches!(code, 400 | 422)
+                && body.get("tools").is_some()
+            {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.remove("tools");
+                    obj.remove("tool_choice");
+                }
+                retried_no_tools = true;
+                continue;
+            }
+            // APIsFreeLLM asks callers to wait ~2 s and retry on 503 or transient 429.
+            if p.name == "apisfreellm" && !retried_busy && matches!(code, 503 | 429) {
+                let text = res.text().await.unwrap_or_default();
+                let daily = code == 429 && text.to_lowercase().contains("daily");
+                if !daily {
+                    retried_busy = true;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+                bail!(
+                    "HTTP {status}: {}",
+                    text.chars().take(300).collect::<String>()
+                );
+            }
             let text = res.text().await.unwrap_or_default();
             bail!(
                 "HTTP {status}: {}",
                 text.chars().take(300).collect::<String>()
             );
-        }
+        };
         let mut stream = res.bytes_stream();
         let mut buf: Vec<u8> = vec![];
         let mut acc = Accumulator::default();
