@@ -95,8 +95,10 @@ interface Prefs {
   language: string;
   /** Uncensored mode is chosen (in effect only when `can_uncensor`). */
   uncensored?: boolean;
-  /** Venice or NoTrack has a key. */
+  /** At least one uncensored provider is available. */
   can_uncensor?: boolean;
+  /** Human-readable uncensored providers in order. */
+  uncensored_providers?: string[];
   /** Side panels: collapsible (default) or on hover. */
   panels?: PanelMode;
 }
@@ -1159,9 +1161,14 @@ function applyPrefs(p: Prefs) {
   const unc = $<HTMLInputElement>("#set-uncensored");
   unc.checked = !!p.uncensored;
   unc.disabled = !p.can_uncensor && !p.uncensored;
-  $("#set-uncensored-sub").textContent = p.can_uncensor
-    ? "Only Venice and NoTrack answer. My safety checks still apply."
-    : "Add a Venice or NoTrack key in AI Providers to use it.";
+  const uncList = p.uncensored_providers?.length
+    ? p.uncensored_providers.join(", ")
+    : "";
+  $("#set-uncensored-sub").textContent = uncList
+    ? `Only ${uncList} answer. My safety checks still apply.`
+    : p.can_uncensor
+      ? "Only uncensored providers answer. My safety checks still apply."
+      : "Add a Venice or NoTrack key in AI Providers to use it.";
   $("#set-admin-text").textContent = p.admin
     ? "Admin access unlocked"
     : "Admin access locked";

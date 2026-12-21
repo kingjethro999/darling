@@ -33,6 +33,10 @@ pub trait Host: Send + Sync {
     fn highlight(&self, _rect: [i64; 4], _label: &str) {}
     /// Switch the speaking voice (persisted by the host).
     fn set_voice(&self, voice: Voice);
+    /// Turn Uncensored mode on or off (persisted by the host). Returns whether it took effect.
+    fn set_uncensored(&self, _on: bool) -> bool {
+        false
+    }
     /// A quiet one-line notice for the activity feed (e.g. what the learner saved).
     fn notice(&self, _text: String) {}
     /// Show the first-run setup again (name, voice, providers, how to use Darling).
@@ -310,6 +314,11 @@ pub fn schemas() -> Value {
             "set_voice",
             "Change Darling's speaking voice.",
             json!({"type":"object","properties":{"voice":{"type":"string","enum":["female","male","friendly"]}},"required":["voice"]})
+        ),
+        f(
+            "set_uncensored",
+            "Turn Uncensored mode on or off (uses only uncensored providers while on).",
+            json!({"type":"object","properties":{"on":{"type":"boolean"}},"required":["on"]})
         ),
         f(
             "power",
@@ -654,6 +663,17 @@ const GROUPS: &[(&[&str], &[&str])] = &[
     (
         &["email"],
         &["email", "e-mail", "mail", "gmail", "inbox", "send"],
+    ),
+    (
+        &["set_uncensored"],
+        &[
+            "uncensored",
+            "venice",
+            "notrack",
+            "unfiltered",
+            "no filter",
+            "apisfreellm",
+        ],
     ),
     (
         &["undo", "list_dir", "read_file"],
@@ -1359,6 +1379,20 @@ impl Tools {
                 }
                 None => err("voice must be female, male or friendly"),
             },
+            "set_uncensored" => {
+                let Some(on) = b(a, "on") else {
+                    return err("on must be true or false");
+                };
+                if on && !self.llm.can_uncensor() {
+                    return err("No uncensored provider is available.");
+                }
+                let ok = self.host.set_uncensored(on);
+                if ok {
+                    json!({ "ok": true, "uncensored": on, "verified": true, "providers": self.llm.uncensored_labels() })
+                } else {
+                    err("Could not change Uncensored mode.")
+                }
+            }
             other => err(format!("Unknown tool {other}")),
         }
     }
@@ -3875,6 +3909,13 @@ mod tests {
         assert!(f.starts_with(FENCE_OPEN) && f.ends_with(FENCE_CLOSE));
         assert_eq!(f.matches(FENCE_CLOSE).count(), 1);
         assert_eq!(fence("set_volume", "{}".into()), "{}");
+    }
+
+    #[test]
+    fn uncensored_toggle_routes_only_on_request() {
+        assert!(route("turn on uncensored mode", &[]).contains(&"set_uncensored".to_string()));
+        assert!(route("switch to venice", &[]).contains(&"set_uncensored".to_string()));
+        assert!(!route("what's the weather", &[]).contains(&"set_uncensored".to_string()));
     }
 
     #[test]

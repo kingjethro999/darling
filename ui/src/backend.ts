@@ -161,6 +161,7 @@ function preview(): Backend {
     persona: "",
     uncensored: false,
     can_uncensor: true,
+    uncensored_providers: ["Venice", "NoTrack", "APIsFreeLLM (free)"],
     panels: "collapsible",
   };
   let vol = 42;

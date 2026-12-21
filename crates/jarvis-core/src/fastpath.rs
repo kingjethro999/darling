@@ -42,6 +42,9 @@ static SHOT: LazyLock<Regex> = re!(r"^(?:take a |grab a )?screenshot$");
 static SCREEN_OFF: LazyLock<Regex> = re!(
     r"^(?:(?:turn|switch|shut) off (?:the |my )?(?:screen|display|monitor)|(?:screen|display|monitor) off)$"
 );
+static UNCENSORED: LazyLock<Regex> = re!(
+    r"^(?:(turn|switch) (on|off) uncensored(?: mode)?|(enable|disable|exit) uncensored(?: mode)?|switch to uncensored(?: mode)?|uncensored(?: mode)? (on|off))$"
+);
 
 fn normalize(text: &str) -> String {
     let t = text.trim().to_lowercase();
@@ -161,6 +164,19 @@ pub fn parse(text: &str) -> Option<Intent> {
             args: json!({ "action": "screen_off" }),
         });
     }
+    if let Some(c) = UNCENSORED.captures(&t) {
+        let on = if let Some(state) = c.get(2).or(c.get(4)) {
+            state.as_str() == "on"
+        } else if let Some(verb) = c.get(3) {
+            verb.as_str() == "enable"
+        } else {
+            true
+        };
+        return Some(Intent {
+            tool: "set_uncensored",
+            args: json!({ "on": on }),
+        });
+    }
     if SHOT.is_match(&t) {
         return Some(Intent {
             tool: "take_screenshot",
@@ -229,6 +245,13 @@ pub fn reply(intent: &Intent, r: &Value, name: &str) -> String {
             "Screen off. Move the mouse to wake it.".into()
         }
         "power" => "Locking now.".into(),
+        "set_uncensored" => {
+            if r["uncensored"] == json!(true) {
+                "Uncensored mode on.".into()
+            } else {
+                "Uncensored mode off.".into()
+            }
+        }
         "take_screenshot" => "Screenshot saved to Pictures, in the Darling folder.".into(),
         _ => format!("Done{addr}."),
     }
@@ -303,6 +326,34 @@ mod tests {
             );
         }
         assert_eq!(tool("turn off the screen reader"), None);
+    }
+
+    #[test]
+    fn parses_uncensored_mode() {
+        for say in [
+            "turn on uncensored mode",
+            "Enable uncensored mode.",
+            "switch to uncensored mode",
+            "uncensored mode on",
+        ] {
+            assert_eq!(
+                tool(say),
+                Some(("set_uncensored", json!({"on": true}))),
+                "{say}"
+            );
+        }
+        for say in [
+            "turn off uncensored mode",
+            "disable uncensored mode",
+            "exit uncensored mode",
+            "uncensored mode off",
+        ] {
+            assert_eq!(
+                tool(say),
+                Some(("set_uncensored", json!({"on": false}))),
+                "{say}"
+            );
+        }
     }
 
     #[test]

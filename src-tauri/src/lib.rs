@@ -161,6 +161,19 @@ impl Host for TauriHost {
             let _ = self.app.emit("prefs", view(&st, &p));
         }
     }
+
+    fn set_uncensored(&self, on: bool) -> bool {
+        let st = self.app.state::<AppState>();
+        if on && !st.llm.can_uncensor() {
+            return false;
+        }
+        let Ok(p) = st.cfg.update_prefs(|p| p.uncensored = on) else {
+            return false;
+        };
+        st.llm.set_uncensored(on);
+        let _ = self.app.emit("prefs", view(&st, &p));
+        true
+    }
 }
 
 // ------------------------------------------------------------------ state
@@ -714,8 +727,10 @@ struct PrefsView {
     persona: String,
     /// Uncensored mode is chosen, and in effect when `can_uncensor`.
     uncensored: bool,
-    /// Venice or NoTrack has a key, so Uncensored mode can work.
+    /// At least one uncensored provider is available, so Uncensored mode can work.
     can_uncensor: bool,
+    /// Human-readable uncensored providers in order (e.g. Venice, NoTrack, APIsFreeLLM (free)).
+    uncensored_providers: Vec<String>,
     panels: jarvis_core::config::Panels,
 }
 
@@ -753,6 +768,7 @@ fn view(st: &AppState, p: &Prefs) -> PrefsView {
         persona: jarvis_core::agent::persona(&st.cfg.prefs_path),
         uncensored: p.uncensored,
         can_uncensor: st.llm.can_uncensor(),
+        uncensored_providers: st.llm.uncensored_labels(),
         panels: p.panels,
     }
 }
