@@ -1325,7 +1325,7 @@ fn start_dictation(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let st = app.state::<AppState>();
         let device = mic_device(&app).await;
-        let cap = voice::record(device.as_deref(), rx, false, |_| {}).await;
+        let cap = voice::record_with_tail(device.as_deref(), rx, |_| {}).await;
         let text = match cap {
             Ok(c) if c.mic_silent() => {
                 Err("Your microphone is sending silence; nothing was dictated.".to_string())
@@ -1640,8 +1640,10 @@ fn spawn_wake_loop(app: AppHandle) {
         let can_listen =
             |st: &AppState| st.cfg.prefs().wake_word && !st.busy_voice.load(Ordering::SeqCst);
 
+        let mut backoff_ms: u64 = 250;
         loop {
             if !can_listen(&st) {
+                backoff_ms = 250;
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 continue;
             }
@@ -1650,10 +1652,12 @@ fn spawn_wake_loop(app: AppHandle) {
                 Ok(m) => m,
                 Err(e) => {
                     tracing::warn!("wake mic: {e:#}");
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    backoff_ms = (backoff_ms * 2).min(30_000);
                     continue;
                 }
             };
+            let opened_at = std::time::Instant::now();
             ww.reset();
             let mut ring: VecDeque<i16> = VecDeque::with_capacity(voice::RATE as usize * 2);
             let mut levels: VecDeque<f32> = VecDeque::with_capacity(150);
@@ -1663,8 +1667,12 @@ fn spawn_wake_loop(app: AppHandle) {
                 if frames.is_multiple_of(10) && !can_listen(&st) {
                     break false;
                 }
-                let frame = match mic.frame().await {
-                    Ok(Some(f)) => f,
+                let frame = match tokio::time::timeout(Duration::from_secs(4), mic.frame()).await {
+                    Ok(Ok(Some(f))) => f,
+                    Err(_) => {
+                        tracing::warn!("wake mic stalled for 4 s; reopening");
+                        break false;
+                    }
                     _ => break false,
                 };
                 if levels.len() == 150 {
@@ -1697,8 +1705,17 @@ fn spawn_wake_loop(app: AppHandle) {
             };
             if !detected || st.busy_voice.swap(true, Ordering::SeqCst) {
                 mic.close().await;
+                if !detected && can_listen(&st) {
+                    if opened_at.elapsed() >= Duration::from_secs(8) {
+                        backoff_ms = 250;
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        backoff_ms = (backoff_ms * 2).min(30_000);
+                    }
+                }
                 continue;
             }
+            backoff_ms = 250;
             // Background level = 20th percentile of the last 3 s, so the VAD starts mid-speech correctly.
             let mut sorted: Vec<f32> = levels.iter().copied().collect();
             sorted.sort_by(f32::total_cmp);
