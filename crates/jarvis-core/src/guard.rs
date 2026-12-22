@@ -56,8 +56,10 @@ const READ_ONLY_ACTIONS: &[&str] = &[
 
 /// Tools whose identical repeat after a success is legitimate: live controls (the same key
 /// press, scroll or "next track" while what is under it moves), shell commands and MCP
-/// calls (polling a build or a job repeats the same call until its output changes).
+/// calls (polling a build or a job repeats the same call until its output changes), and
+/// re-reading the checklist.
 const REPEATABLE: &[&str] = &[
+    "checklist",
     "ui",
     "press_keys",
     "media",

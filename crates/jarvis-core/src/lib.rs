@@ -6,6 +6,7 @@ pub mod apps;
 pub mod args;
 pub mod autostart;
 pub mod calendar;
+pub mod checklist;
 pub mod cloud;
 pub mod config;
 pub mod diag;

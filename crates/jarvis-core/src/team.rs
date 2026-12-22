@@ -197,8 +197,10 @@ Rules:\n\
 - Batch independent reads, searches and lookups into one step; only serialize calls when one needs another's result.\n\
 - Use tools, not mental arithmetic, for calculations, counts, hashes and dates (run_shell with python3 or date). Keep identifiers, paths and values exactly as given; never quietly \"fix\" one.\n\
 - {security} Never send, post or submit anything to other people unless the task gave the exact text.\n\
+- The plan is your checklist, items 1 to {n}: in the same reply as a step's first call, mark it in_progress (checklist, merge: true), and completed once verified; cancel or add items when the plan changes.\n\
 - Finish with a plain-text report: what you did, what you verified (with evidence), anything left undone.\n\n{brief}",
         goal = plan.goal,
+        n = plan.steps.len(),
         security = crate::agent::SECURITY_RULE,
         approvals = if autopilot {
             "Autopilot is on: reversible actions run without asking; irreversible ones show the user an approval."
@@ -310,6 +312,19 @@ pub async fn run(
     let system = worker_system(tools, &plan, autopilot);
     let schemas = tools::team_schemas();
     let live = crate::agent::live_state("");
+    // The plan is the worker's checklist (items 1..n), ticked off as it goes; the HUD
+    // already shows these steps from the Plan event.
+    let list = std::sync::Mutex::new(crate::checklist::Checklist::default());
+    let seed: Vec<Value> = plan
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| json!({ "id": (i + 1).to_string(), "content": s, "status": "pending" }))
+        .collect();
+    let _ = list
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .write(&seed, false);
     let cfg = LoopCfg {
         role,
         system: &system,
@@ -321,6 +336,7 @@ pub async fn run(
         learning: false,
         time_budget: Some(std::time::Duration::from_secs(6 * 60)),
         live: Some(&live),
+        checklist: Some(&list),
     };
     let user = if context.is_empty() {
         format!("Task: {task}")

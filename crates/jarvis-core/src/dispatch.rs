@@ -107,6 +107,7 @@ const WITHHELD: &[&str] = &[
     "delegate",
     "dispatch",
     "agents",
+    "checklist",
     tools::MORE_TOOLS,
     "ui",
     "type_text",
@@ -232,6 +233,7 @@ pub async fn run(llm: &Llm, tools: &Arc<Tools>, args: &Value, turn: u64, emit: E
                 learning: false,
                 time_budget: Some(TIME),
                 live: Some(live),
+                checklist: None,
             };
             let mut work = vec![json!({ "role": "user", "content": brief(part) })];
             // Boxed: each part runs its own loop through run_loop.

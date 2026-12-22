@@ -58,6 +58,11 @@ pub enum Event {
         goal: String,
         steps: Vec<String>,
     },
+    /// The model's checklist for the job under way, whole, after each change.
+    Checklist {
+        turn: u64,
+        items: Vec<crate::checklist::Item>,
+    },
     Done {
         turn: u64,
         text: String,
@@ -89,7 +94,12 @@ pub struct Agent {
     in_flight: Option<usize>,
     /// User turns since the background learner last looked.
     turns_since_review: u32,
+    /// Darling's own checklist for the job under way (the `checklist` tool).
+    checklist: std::sync::Mutex<crate::checklist::Checklist>,
 }
+
+/// Requests after its last change that an unfinished checklist keeps riding along.
+const CHECKLIST_TURNS: u64 = 8;
 
 /// The machine as the models should picture it, and how its shell works.
 pub fn os_brief() -> &'static str {
@@ -369,6 +379,8 @@ pub struct LoopCfg<'a> {
     pub time_budget: Option<std::time::Duration>,
     /// The `<live-state>` block, attached to the newest user message at send time.
     pub live: Option<&'a str>,
+    /// The `checklist` tool's list; without one the tool says it isn't available here.
+    pub checklist: Option<&'a std::sync::Mutex<crate::checklist::Checklist>>,
 }
 
 /// Near-identical calls look the same here: digits and spacing are ignored, so
@@ -617,8 +629,8 @@ pub fn unknown_tool(name: &str, catalog: &[String]) -> String {
     )
 }
 
-/// Runs one tool call: the loop's own tools (`more_tools`, `delegate`, `dispatch`, `agents`) here,
-/// everything else through [`Tools`].
+/// Runs one tool call: the loop's own tools (`more_tools`, `delegate`, `dispatch`, `agents`,
+/// `checklist`) here, everything else through [`Tools`].
 async fn execute(ctx: &mut CallCtx<'_, '_>, name: &str, args: &Value, history: &[Value]) -> Value {
     let quick = ctx.cfg.role == Role::Quick;
     let routed = tool_names(ctx.schemas);
@@ -642,6 +654,22 @@ async fn execute(ctx: &mut CallCtx<'_, '_>, name: &str, args: &Value, history: &
     }
     if name == "agents" && quick {
         return crate::agents::Agents::tool(ctx.tools, args);
+    }
+    if name == "checklist" {
+        let Some(list) = ctx.cfg.checklist else {
+            return json!({ "ok": false, "error": "No checklist here; just do the work." });
+        };
+        let (out, items) = {
+            let mut l = list.lock().unwrap_or_else(|e| e.into_inner());
+            (l.call(args, ctx.turn), l.items().to_vec())
+        };
+        if out["ok"] == true && args["todos"].is_array() {
+            (ctx.emit)(Event::Checklist {
+                turn: ctx.turn,
+                items,
+            });
+        }
+        return out;
     }
     if name == "dispatch" && quick {
         if *ctx.dispatched >= 2 {
@@ -685,7 +713,7 @@ fn parallel_safe(name: &str, args: &Value, routed: &[String]) -> bool {
     crate::guard::is_read_only(name, args)
         && !matches!(
             name,
-            tools::MORE_TOOLS | "delegate" | "dispatch" | "agents" | "ui"
+            tools::MORE_TOOLS | "delegate" | "dispatch" | "agents" | "checklist" | "ui"
         )
         && routed.iter().any(|t| t == name)
 }
@@ -963,7 +991,11 @@ pub async fn run_loop(
                 content.push_str(&tools::fence_data("project notes", notes));
             }
             history.push(json!({ "role": "tool", "tool_call_id": call.id, "content": content }));
-            recent.push(call_signature(&call.name, &args));
+            // Ticking off steps is bookkeeping: "id 1 done", "id 2 done" look alike once
+            // digits are ignored, and they aren't circling.
+            if call.name != "checklist" {
+                recent.push(call_signature(&call.name, &args));
+            }
             // The user grabbed the mouse: stop now, like Skydive's hardware priority. Any
             // calls left in this batch are answered as skipped so the history stays paired.
             if took_over {
@@ -1022,6 +1054,7 @@ impl Agent {
             turn: 0,
             in_flight: None,
             turns_since_review: 0,
+            checklist: Default::default(),
         }
     }
 
@@ -1047,6 +1080,11 @@ impl Agent {
         self.history.clear();
         self.in_flight = None;
         self.tools.memory.clear_session();
+        self.checklist_mut().clear();
+    }
+
+    fn checklist_mut(&self) -> std::sync::MutexGuard<'_, crate::checklist::Checklist> {
+        self.checklist.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Keeps the live window at `KEEP_MESSAGES`; what ages out is folded into the rolling
@@ -1290,7 +1328,7 @@ impl Agent {
             return self.finish(turn, reply, "team", emit);
         }
 
-        let schemas = tools::pick(&tools::route(text, &self.history));
+        let mut schemas = tools::pick(&tools::route(text, &self.history));
         let (name, autopilot) = {
             let p = self.tools.cfg.prefs();
             (p.title().to_string(), p.autopilot)
@@ -1312,11 +1350,29 @@ impl Agent {
                 .collect::<Vec<_>>(),
         );
         let now = chrono::Local::now();
-        let mut agenda = [self.tools.schedule.brief(now, 6), self.tools.agents.brief()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let list = {
+            let l = self.checklist_mut();
+            if turn.saturating_sub(l.turn) <= CHECKLIST_TURNS {
+                l.brief()
+            } else {
+                String::new()
+            }
+        };
+        // An unfinished list keeps its tool, even after the calls that wrote it aged out.
+        let mut names = tool_names(&schemas);
+        if !list.is_empty() && !names.iter().any(|n| n == "checklist") {
+            names.push("checklist".into());
+            schemas = tools::pick(&names);
+        }
+        let mut agenda = [
+            self.tools.schedule.brief(now, 6),
+            self.tools.agents.brief(),
+            list,
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
         // The first talk of the day opens with what's on (EricTechPro's morning brief).
         if first_talk_today(&self.tools.cfg.data_dir.join("last-talk-day"), now)
             && !agenda.is_empty()
@@ -1335,6 +1391,7 @@ impl Agent {
             learning: false,
             time_budget: None,
             live: Some(&live),
+            checklist: Some(&self.checklist),
         };
         let mut history = std::mem::take(&mut self.history);
         let out = run_loop(&self.llm, &self.tools, &cfg, &mut history, emit).await;

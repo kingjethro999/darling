@@ -493,6 +493,7 @@ pub fn quick_schemas() -> Value {
                 "Get tools you don't have yet (files, shell, apps, power, network…). Say what you need to do.",
                 json!({"type":"object","properties":{"need":{"type":"string"}},"required":["need"]}),
             ),
+            crate::checklist::schema(),
         ]);
     }
     all
@@ -741,6 +742,23 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         &["upload", "cloud", "cloudinary", "share", "storage", "link"],
     ),
     (
+        &["checklist"],
+        &[
+            "step",
+            "checklist",
+            "then",
+            "after that",
+            "and also",
+            "first",
+            "finally",
+            "set up",
+            "setup",
+            "install",
+            "migrate",
+            "upgrade",
+        ],
+    ),
+    (
         &["dispatch"],
         &[
             "compare",
@@ -877,7 +895,7 @@ fn mentions(text: &str, words: &[String], trigger: &str) -> bool {
     }
 }
 
-/// Requests longer than this (characters) also get `dispatch`.
+/// Requests longer than this (characters) also get `dispatch` and `checklist`.
 const LONG_REQUEST: usize = 140;
 
 /// Names of the tools to send for this request: the core set, the groups the request
@@ -897,9 +915,10 @@ pub fn route(text: &str, history: &[Value]) -> Vec<String> {
             tools.iter().for_each(|t| add(t));
         }
     }
-    // A long request usually has parts that can run side by side.
+    // A long request usually has parts that can run side by side, and several steps.
     if lower.chars().count() > LONG_REQUEST {
         add("dispatch");
+        add("checklist");
     }
     for m in history {
         for c in m["tool_calls"].as_array().into_iter().flatten() {
@@ -1019,6 +1038,7 @@ pub fn team_schemas() -> Value {
                 "Use MCP servers (docs, web, cloud, reverse engineering…). servers lists them; tools lists a server's tools (query filters, shows input schemas); call runs one.",
                 json!({"type":"object","properties":{"action":{"type":"string","enum":["servers","tools","call"]},"server":{"type":"string"},"tool":{"type":"string"},"query":{"type":"string"},"args":{"type":"object"}},"required":["action"]}),
             ),
+            crate::checklist::schema(),
         ]);
     }
     all

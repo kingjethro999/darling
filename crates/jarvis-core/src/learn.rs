@@ -319,6 +319,7 @@ pub async fn review_with(
         learning: true,
         time_budget: Some(std::time::Duration::from_secs(90)),
         live: Some(&live),
+        checklist: None,
     };
     let mut history = vec![
         json!({ "role": "user", "content": format!("THE EXCHANGE:\n{}", transcript(exchange)) }),
@@ -371,6 +372,7 @@ pub async fn maybe_consolidate(llm: Arc<Llm>, tools: Arc<Tools>) -> Option<Strin
         learning: true,
         time_budget: Some(std::time::Duration::from_secs(120)),
         live: Some(&live),
+        checklist: None,
     };
     let mut history = vec![json!({ "role": "user", "content": "Tidy the memory above." })];
     match run_loop(&llm, &tools, &cfg, &mut history, &|_e: Event| {}).await {
