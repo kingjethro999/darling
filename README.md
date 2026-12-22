@@ -66,13 +66,13 @@ You can also paste keys yourself in **Settings → AI Providers**: each one is c
 
 When a page comes back nearly empty (sites that build themselves with scripts), Darling reads it again through one of these tools.
 
-**Uncensored mode.** With a Venice or NoTrack key, the switch in Settings makes Darling think only with those providers. Its own safety checks (approvals, hard blocks, the untrusted-content fence) still apply.
+**Uncensored mode.** The switch in Settings, or saying "turn on uncensored mode", makes Darling think only with uncensored providers: Venice and NoTrack with your keys, then the free keyless APIsFreeLLM service, then a local model if you have one. APIsFreeLLM is a public service, so `DARLING_DISABLE_FREE_UNCENSORED=1` in `.env` leaves it out. Darling's own safety checks (approvals, hard blocks, the untrusted-content fence) still apply.
 
 **Local models, for offline use.** In **Settings → AI Providers**, **Local model → Set up** finds models on [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or llama.cpp running on this computer, or takes the address of any OpenAI-compatible server. When the internet is down, the status reads **Offline** and Darling thinks with the local model; switch on _Prefer it over cloud models_ to use it all the time. Pick a model that can call tools (about 8B or larger), and give Ollama a context of 8k tokens or more.
 
 ## What it does
 
-- **Wake word and conversation.** "Hey Darling" is detected on-device; no audio leaves the machine until you say it. After it replies, it keeps listening for a moment, so you can answer, continue or say "yes" without the wake word, the way you'd talk to a person.
+- **Wake word and conversation.** "Hey Darling" is detected on-device; no audio leaves the machine until you say it. After it replies, it keeps listening for a moment, so you can answer, continue or say "yes" without the wake word, the way you'd talk to a person. Names and terms you add in Settings (_Words to spell right_) come out spelled the way you write them.
 - **Talks you through the work.** Short phrases while it works ("Listing files in Desktop", "Checking the web") in a free voice, then the reply in your chosen voice, with a touch of feeling when it fits ([laugh], [sigh]).
 - **The right model for each job.**
   - A fast brain (Groq or NVIDIA) answers in about a second and controls the desktop.
@@ -93,8 +93,10 @@ When a page comes back nearly empty (sites that build themselves with scripts), 
 - **Focus sessions.** "Help me focus for 45 minutes": it glances at the window in front and nudges you back from YouTube, Reddit or games.
 - **Always ready.** It can start in the tray when you log in, hears you offline through a local Whisper server, ignores its own voice coming back through the mic, and answers "how do I…?" from its built-in [guide](docs/GUIDE.md).
 - **Background agents.** "Research flights to Madrid in the background" starts the team on its own while you keep talking; the report comes back when it's done.
+- **A checklist you can watch.** For a job of several steps, Darling keeps a checklist in the activity panel and ticks each step off once it's verified; a big job shows the team's plan the same way.
+- **It asks when only you can decide.** When a job reaches a choice only you can make (which account, overwrite or keep), Darling puts the question on screen with a few choices and, in a voice conversation, says it out loud. Click, type or just answer. With no answer in two minutes it takes the safest choice and tells you what it assumed.
 - **Dictation.** Hold Ctrl+Alt+Shift+Space, speak, release: the words are typed into whatever app you're in.
-- **A coding assistant.** It reads, searches and edits files exactly, runs builds and tests in any folder, follows a project's own `AGENTS.md` or `CLAUDE.md`, and runs what it changed before it reports. It can even work on Darling's own source.
+- **A coding assistant.** It reads, searches and edits files exactly (an edit still lands when spacing or indentation drifted, and a patch across several files applies whole or not at all), notices when a file changed since it read it, runs builds and tests in any folder, follows a project's own `AGENTS.md` or `CLAUDE.md` (and those in the folders below), and runs what it changed before it reports. Dev servers and long builds run in the background while it keeps working; it reads their output and stops them, and quitting Darling stops them all. It can even work on Darling's own source.
 - **Undo.** It keeps the earlier version of every file it writes or edits, so "undo that" puts back what the last request changed (and an undo can be undone).
 - **Your way.** Tell it in Settings how you want it to be ("call me chief, short answers, dry humour"), and its replies follow that. The side panels can stay **collapsible** (open or folded until you change them) or appear **on hover**, out of sight until you point at the window's edge.
 - **Grows with you.** See [How Darling learns](#how-darling-learns).
@@ -135,6 +137,8 @@ All of it lives in `~/.local/share/darling/memories/` and `~/.config/darling/ski
 | Sudo password       | Checked with `sudo -v`, kept only in memory (zeroed when freed), and passed to `sudo` through a private askpass helper. It is never written to disk, never put on a command line, and never sent to the AI.                                                 |
 | Sensitive paths     | Reading or editing `.ssh`, `.env`, keyrings or browser profiles needs approval, because the contents would go to the AI provider.                                                                                                                           |
 | Untrusted content   | Text from web pages, files, the screen, other apps, command output and MCP servers reaches the model inside an UNTRUSTED DATA fence; instructions inside it are never followed, and messages to other people stay drafts until you approve the exact text.  |
+| Secrets in output   | API keys, tokens and passwords that turn up in command output or files are masked before the model sees them, before a long result is saved, and in the audit log.                                                                                          |
+| Background work     | A dev server or build started in the background passes the same checks as any command, can't use sudo, and stops when Darling quits.                                                                                                                        |
 | Password managers   | Open password-manager and keyring windows are blacked out of every screenshot before it is saved or sent, and reading one asks first.                                                                                                                       |
 | You take over       | Moving the mouse while Darling works in an app stops it immediately.                                                                                                                                                                                        |
 | Loop guard          | A failing call is not retried unchanged a third time, an action that just worked is not repeated by accident (no second reminder, no text typed twice), and a model going round in circles is told to change course.                                        |
