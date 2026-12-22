@@ -58,9 +58,12 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   `local-model`; first with `DARLING_PREFER_LOCAL`). `Provider.deep` and
   `extra` (merged into the body). `Team::build`: NVIDIA's role chain
   (`nvidia::team`) first, then the OpenRouter team model, then the rest.
-  `Uncensored` (Venice quick/deep, NoTrack): the only brains while
-  `Prefs.uncensored` is on. `Prefs` (name/voice/toggles/mic/language/
-  uncensored/`panels`, atomic JSON save, never secrets), `Voice` (Fish
+  `Uncensored` (Venice's models, NoTrack, the keyless APIsFreeLLM unless
+  `DARLING_DISABLE_FREE_UNCENSORED`, then a local model): the only brains while
+  `Prefs.uncensored` is on (the `set_uncensored` tool and the fast path switch
+  it; `Uncensored::keyed` also joins the normal order). `Prefs` (name/voice/
+  toggles/mic/language/`vocabulary`/uncensored/`panels`, atomic JSON save,
+  never secrets; `parse_vocabulary` cleans the Settings field), `Voice` (Fish
   Audio ids), per-provider token budgets, `web: WebKeys`, `nvidia_key`,
   `venice_key`.
 - `keys.rs` — the key catalogue (`Kind` provider/tool, `Tier`
@@ -109,9 +112,13 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   real tool is added and run; others get "did you mean"); independent
   read-only calls in one reply run concurrently (`parallel_safe`); results over
   the limit are cut with the whole text saved under `data_dir/results`
-  (`clip_or_spill`); the team gets a project's AGENTS.md/CLAUDE.md with the first
-  call that touches its folder (`hints.rs`) and is sent back once to run code it
-  changed before reporting (`unverified_edits`). The user's persona text is
+  (`clip_or_spill`, which also masks secrets with `safety::redact_secrets`); the
+  team gets a project's AGENTS.md/CLAUDE.md with the first call that touches its
+  folder (`hints.rs`: root to leaf, up to 8 levels, `AGENTS.override.md` first)
+  and is sent back once to run code it changed before reporting
+  (`unverified_edits`). The loop owns `more_tools`, `delegate`, `dispatch`,
+  `agents`, `checklist` and `ask_user` (`execute`); `LoopCfg.checklist` and
+  `LoopCfg.can_ask` say which of the last two a loop may use. The user's persona text is
   `SOUL.md` next to prefs.json (`persona`, `save_persona`, capped at 1,500).
 - `guard.rs` — Hermes' per-turn tool guardrails: identical failures noted at 2
   and refused at 3, distinct failures of one tool hinted at 3, unchanged
@@ -126,11 +133,33 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 - `undo.rs` — copies of files before `write_file`/`edit_file` change them,
   grouped by request (`Tools::change_turn`), behind the `undo` tool; restores
   are recorded too, so undo is undoable. Newest 60 kept, 20 MB cap.
+- `patch.rs` — `apply_patch` (Codex's `*** Begin Patch` format: add, update,
+  delete; every hunk checked before any file is written; undoable) and the
+  matcher behind `edit_file` (OpenCode's: exact, then trailing space, trimmed,
+  normalized, keeping indentation). `Tools::check_fresh` refuses an edit to a
+  file that changed since Darling read it (`read_stamps`).
+- `checklist.rs` — the `checklist` tool (Hermes' todo, Codex's `update_plan`):
+  whole-list writes or merges by id, one item in progress (the newest claim
+  wins). The quick turn's list lives on `Agent` and rides in `<live-state>` for
+  8 requests while unfinished (and keeps its tool routed); the team's plan
+  seeds the worker's list as items 1..n. Each change is an `Event::Checklist`;
+  ticks don't count as circling.
+- `clarify.rs` — `ask_user` (Hermes' clarify, Codex's `request_user_input`): one
+  question, up to 4 choices, through `Host::ask_user`; `None` (skipped,
+  stopped, 2 minutes) tells the worker to take the safest choice and say what
+  it assumed. Team only, and only a foreground team (`can_ask`: background
+  agents run as turn 0); dispatch parts and the learner never ask.
+- `procs.rs` — the `process` tool: background commands in their own process
+  group (max 6 running; 2,000 lines of output each, colour codes and `\r`
+  redraws stripped); `start` passes `Tools::shell_gate` (the blocks, approval
+  and second look `run_shell` uses; no sudo); poll/log/wait (≤ 300 s)/write/
+  kill (the whole group)/list. Running ones ride in `<live-state>`; the shell
+  stops them all on `RunEvent::Exit`.
 - `llm.rs` also routes a conversation that would only fit Groq by dropping
   turns to a ready provider that holds all of it (retention over speed).
 - `tools.rs` — tools behind the `Host` trait (confirm / HUD visibility /
   voice / notice / scheduled / agent_done / highlight / show_media /
-  close_media) in three tiers:
+  close_media / ask_user) in three tiers:
   `quick_schemas` (desktop + web + ui + remind + memory + recall + skills
   view + delegate + agents + `more_tools`), `team_schemas` (+ edit/search/
   find files, skills, MCP) and `learning_schemas` (memory + skill writes).
@@ -184,7 +213,11 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   fast path, through `Tools::call` (approvals apply); `focus.rs` — focus sessions,
   checked by the shell's `focus_loop`.
 - `stt.rs` — speech-to-text chain: Groq → OpenAI → local Whisper server
-  (`LOCAL_STT_*`). `autostart.rs` — start at login (XDG entry / Run key,
+  (`LOCAL_STT_*`). `voice.rs` (from Hex) — capture with a dBFS VAD,
+  `record_with_tail` for push-to-talk, silence trimming, the Whisper prompt
+  (`whisper_prompt`: the wake word, then `Prefs.vocabulary`) and transcript
+  cleanup (wake word, prompt and vocabulary echoes, trailing credits, the
+  user's spelling via `with_vocabulary`). `autostart.rs` — start at login (XDG entry / Run key,
   `--background` starts in the tray).
 - `sys.rs` — verified wrappers: `wmctrl`/`xdotool` windows, `wpctl` volume,
   gdbus brightness/MPRIS, `/proc` telemetry. All subprocess calls go through
@@ -228,6 +261,11 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 - `AppState` owns Config, Llm, Sudo, Agent (mutex), Speaker, confirmations.
 - `TauriHost` implements `tools::Host`: confirmations become HUD sheets via
   oneshot channels (90 s timeout = deny), timers speak when they fire.
+  `ask_user` questions wait beside them in `Confirmations` (one id counter,
+  since they share the sheet; 120 s), are said aloud in a voice conversation,
+  and a spoken answer goes back as said (`pending_question`, `awaiting_user`).
+- The app is built, then run with an event callback: on `RunEvent::Exit` it
+  stops the `process` tool's processes.
 - Commands: `ask`, `cancel`, `confirm_reply`, `stats`, `set_volume`,
   `set_brightness`, `reset_conversation`, `get_prefs`, `save_prefs`,
   `preview_voice`, `unlock_admin`, `lock_admin`, `voice_start`, `voice_stop`,
@@ -235,10 +273,11 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   `local_servers`, `save_local_model`, `remove_local_model`, `list_mics`,
   `save_diagnostics`, `report_problem`, `seek_keys` (the HUD gets masked
   found keys; the values stay in `AppState.seek`), `import_keys` (by id),
-  `open_shown` (the file on the media stage, in the default app).
+  `open_shown` (the file on the media stage, in the default app),
+  `answer_question` (a choice or typed words; `None` skips).
 - Events to the HUD: `agent`, `prefs`, `confirm`, `confirm_closed`, `voice`,
   `voice_level`, `speech`, `notice`, `timer`, `connectivity`, `open_setup`,
-  `media` (`media::Shown`), `media_close`.
+  `media` (`media::Shown`), `media_close`, `question` (`ask_user`).
 - `TauriHost::show_media` opens only the shown file to the webview
   (`asset_protocol_scope().allow_file`; the configured scope is empty) and
   brings Darling to the front. The CSP allows `asset:` for img/media only.
@@ -277,7 +316,10 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 ## Frontend (`ui/src/`)
 
 - `main.ts` — HUD state machine and DOM wiring. Element IDs are a contract
-  with `index.html`; keep them stable when restyling.
+  with `index.html`; keep them stable when restyling. The activity feed keeps
+  one checklist row per request (`data-list`, from `plan` and `checklist`
+  events); the confirm sheet has a question mode (`ConfirmReq.choices`:
+  choice buttons, 1–4 keys, a typed answer, Skip) in the accent hue.
 - `springs.ts` — interruptible DOM springs. Any element a user can summon,
   dismiss, or drag MUST animate through this (presentation value +
   velocity preserved on re-target), never CSS keyframes. Enter and exit
@@ -324,7 +366,9 @@ bombs, `curl|sh` — never run, even approved) -> sensitive-path approval
 (pay, send, delete, sign out — always asks, even on autopilot; password
 fields never touched) -> password managers and keyrings blacked out of
 screenshots and asked about before `ui` reads them (`safety::is_sensitive_window`)
--> the user moving the mouse stops app work -> SSRF guard on web fetches -> audit log
+-> the user moving the mouse stops app work -> SSRF guard on web fetches ->
+secrets masked in tool results, spill files and the log (`safety::redact_secrets`)
+-> background processes pass the same `shell_gate` and never get sudo -> audit log
 (`~/.local/share/darling/actions.log`). On autopilot, the decision model's
 second look can only add an approval, never remove one.
 
