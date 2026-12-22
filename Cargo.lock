@@ -1967,7 +1967,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jarvis"
-version = "0.41.2"
+version = "0.41.3"
 dependencies = [
  "chrono",
  "dirs",
@@ -1985,7 +1985,7 @@ dependencies = [
 
 [[package]]
 name = "jarvis-core"
-version = "0.41.2"
+version = "0.41.3"
 dependencies = [
  "anyhow",
  "arboard",
