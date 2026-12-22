@@ -476,28 +476,33 @@ fn save_spill(data_dir: &std::path::Path, tool: &str, text: &str) -> Option<Stri
     Some(shown)
 }
 
-/// The result as the model receives it: whole when it fits, else cut at `limit` with the
-/// full text saved to a file it can page through (Hermes' persisted tool output).
+/// The result as the model receives it: whole when it fits, else cut with head+tail
+/// (35% head, 65% tail so build/test errors at the end survive) and the full text saved
+/// to a file it can page through (Hermes' persisted tool output + Codex head-tail buffer).
 fn clip_or_spill(data_dir: &std::path::Path, tool: &str, result: &Value, limit: usize) -> String {
-    let text = result.to_string();
+    let text = crate::safety::redact_secrets(&result.to_string());
     if text.len() <= limit {
         return text;
     }
-    match save_spill(data_dir, tool, &readable(result)) {
+    let head_len = limit * 35 / 100;
+    let tail_len = limit.saturating_sub(head_len);
+    let head_end = text.floor_char_boundary(head_len);
+    let tail_start = text.ceil_char_boundary(text.len().saturating_sub(tail_len));
+    let omitted = tail_start.saturating_sub(head_end);
+    let full = crate::safety::redact_secrets(&readable(result));
+    match save_spill(data_dir, tool, &full) {
         Some(path) => format!(
-            "{}…[cut here; the whole result ({} KB) is saved in {path}: read_file it with start/lines for the rest]",
-            &text[..text.floor_char_boundary(limit)],
-            text.len().div_ceil(1024)
+            "{}\n…[cut here: {omitted} bytes omitted; the whole result ({} KB) is saved in {path}: read_file it with start/lines for the rest]…\n{}",
+            &text[..head_end],
+            text.len().div_ceil(1024),
+            &text[tail_start..]
         ),
-        None => clip_bytes(text, limit),
+        None => format!(
+            "{}\n…[truncated: {omitted} bytes omitted]…\n{}",
+            &text[..head_end],
+            &text[tail_start..]
+        ),
     }
-}
-
-fn clip_bytes(s: String, max: usize) -> String {
-    if s.len() <= max {
-        return s;
-    }
-    format!("{}…[truncated]", &s[..s.floor_char_boundary(max)])
 }
 
 /// What one tool call needs from the running loop.

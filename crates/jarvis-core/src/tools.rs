@@ -66,6 +66,9 @@ pub struct Tools {
     pub focus: std::sync::Mutex<Option<crate::focus::Focus>>,
     /// Copies of files from before Darling changed them, for `undo`.
     pub checkpoints: crate::undo::Checkpoints,
+    /// Last observed `mtime` of files read/written in this process, to catch stale edits.
+    read_stamps:
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, std::time::SystemTime>>,
     /// When the current request started (ms); groups its file changes for `undo`.
     change_turn: std::sync::atomic::AtomicU64,
     /// The last window read by the `ui` tool; ids in the model's hands point into it.
@@ -160,6 +163,51 @@ fn clip(text: &str, max: usize) -> String {
     }
     let head: String = text.chars().take(max).collect();
     format!("{head}\n…[truncated]")
+}
+
+/// Keeps ~40% from the head and ~60% from the tail so compiler errors and test summaries
+/// at the end of shell output are preserved (UTF-8 char-boundary safe).
+pub fn clip_head_tail(text: &str, max: usize) -> String {
+    let total = text.chars().count();
+    if total <= max {
+        return text.to_string();
+    }
+    let head_n = max * 40 / 100;
+    let tail_n = max.saturating_sub(head_n);
+    let head: String = text.chars().take(head_n).collect();
+    let tail: String = text.chars().skip(total.saturating_sub(tail_n)).collect();
+    let omitted = total.saturating_sub(head_n + tail_n);
+    format!("{head}\n…[{omitted} chars omitted]…\n{tail}")
+}
+
+fn suggest_siblings(path: &std::path::Path) -> Vec<String> {
+    let Some(target) = path.file_name().and_then(|n| n.to_str()) else {
+        return vec![];
+    };
+    let Some(parent) = path.parent() else {
+        return vec![];
+    };
+    let Ok(rd) = std::fs::read_dir(parent) else {
+        return vec![];
+    };
+    let target_l = target.to_lowercase();
+    let mut scored: Vec<(usize, String)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let nl = name.to_lowercase();
+            let score = if nl.starts_with(&target_l[..target_l.len().min(3)]) {
+                3
+            } else if nl.contains(&target_l) || target_l.contains(&nl) {
+                4
+            } else {
+                0
+            };
+            (score > 0).then_some((score, name))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored.into_iter().take(5).map(|(_, n)| n).collect()
 }
 
 fn now_ms() -> u64 {
@@ -1090,6 +1138,7 @@ impl Tools {
             shortcuts,
             focus: std::sync::Mutex::new(None),
             checkpoints,
+            read_stamps: std::sync::Mutex::new(std::collections::HashMap::new()),
             change_turn: std::sync::atomic::AtomicU64::new(now_ms()),
             ui_snap: std::sync::Mutex::new(None),
             ui_pointer: std::sync::Mutex::new(None),
@@ -2161,6 +2210,36 @@ impl Tools {
         json!({ "ok": true, "path": p, "count": count, "items": list })
     }
 
+    fn record_read_stamp(&self, path: &std::path::Path) {
+        if let Ok(mtime) = std::fs::metadata(path).and_then(|m| m.modified()) {
+            let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            self.read_stamps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, mtime);
+        }
+    }
+
+    fn check_fresh(&self, path: &std::path::Path) -> Result<(), String> {
+        let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let recorded = self
+            .read_stamps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .copied();
+        if let Some(prev) = recorded
+            && let Ok(now) = std::fs::metadata(path).and_then(|m| m.modified())
+            && now > prev
+        {
+            return Err(
+                "File changed on disk since you last read it. Call read_file again before editing."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     async fn read_file(
         &self,
         path: &str,
@@ -2182,7 +2261,19 @@ impl Tools {
         }
         let md = match std::fs::metadata(&p) {
             Ok(m) => m,
-            Err(e) => return err(format!("{ps}: {e}")),
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    let hints = suggest_siblings(&p);
+                    if !hints.is_empty() {
+                        return json!({
+                            "ok": false,
+                            "error": format!("{ps}: {e}"),
+                            "did_you_mean": hints,
+                        });
+                    }
+                }
+                return err(format!("{ps}: {e}"));
+            }
         };
         if !md.is_file() {
             return err("Not a regular file.");
@@ -2238,20 +2329,41 @@ impl Tools {
                 String::from_utf8_lossy(&bytes).into_owned()
             }
         };
-        if start.is_some() || lines.is_some() {
-            let from = start.unwrap_or(1);
-            let count = lines.unwrap_or(400).min(2000);
-            let total = text.lines().count();
-            let numbered: String = text
-                .lines()
-                .enumerate()
-                .skip(from - 1)
-                .take(count)
-                .map(|(i, l)| format!("{}: {l}\n", i + 1))
-                .collect();
-            return json!({ "ok": true, "path": ps, "total_lines": total, "content": clip(&numbered, 24000) });
+        self.record_read_stamp(&p);
+        let all_lines: Vec<&str> = text.lines().collect();
+        let total = all_lines.len();
+        let from = start.unwrap_or(1).max(1);
+        let count = lines.unwrap_or(usize::MAX).min(2000);
+        let mut numbered = String::new();
+        let mut emitted = 0usize;
+        let max_chars = 24_000usize;
+        let mut truncated = false;
+        for (idx, line) in all_lines.iter().enumerate().skip(from - 1).take(count) {
+            let row = format!("{}: {line}\n", idx + 1);
+            if !numbered.is_empty() && numbered.chars().count() + row.chars().count() > max_chars {
+                truncated = true;
+                break;
+            }
+            numbered.push_str(&row);
+            emitted += 1;
         }
-        json!({ "ok": true, "path": ps, "size": md.len(), "total_lines": text.lines().count(), "content": clip(&text, 12000) })
+        if !truncated && (from - 1 + emitted) < total {
+            truncated = true;
+        }
+        let mut out = json!({
+            "ok": true,
+            "path": ps,
+            "size": md.len(),
+            "start": from,
+            "end": from.saturating_add(emitted).saturating_sub(1),
+            "total_lines": total,
+            "content": clip(&numbered, max_chars),
+        });
+        if truncated {
+            out["truncated"] = json!(true);
+            out["next_start"] = json!(from + emitted);
+        }
+        out
     }
 
     async fn edit_file(&self, path: &str, old: &str, new: &str, all: bool) -> Value {
@@ -2263,6 +2375,9 @@ impl Tools {
         }
         let p = expand_path(path);
         let ps = p.to_string_lossy().into_owned();
+        if let Err(e) = self.check_fresh(&p) {
+            return err(e);
+        }
         let text = match std::fs::read_to_string(&p) {
             Ok(t) => t,
             Err(e) => return err(format!("{ps}: {e}")),
@@ -2307,6 +2422,7 @@ impl Tools {
             self.checkpoints.commit(c, &p);
         }
         let after = std::fs::read_to_string(&p).unwrap_or_default();
+        self.record_read_stamp(&p);
         json!({
             "ok": after == outcome.content,
             "verified": true,
@@ -2333,6 +2449,18 @@ impl Tools {
             let ps = op.primary_path().to_string_lossy().into_owned();
             if safety::is_sensitive_path(&ps) {
                 sensitive.push(ps.clone());
+            }
+            if op.primary_path().is_file()
+                && !matches!(
+                    op,
+                    crate::patch::FileOp::Write {
+                        remove_after: Some(_),
+                        ..
+                    }
+                )
+                && let Err(e) = self.check_fresh(op.primary_path())
+            {
+                return err(format!("{}: {e}", op.primary_path().display()));
             }
             match op {
                 crate::patch::FileOp::Write {
@@ -2428,6 +2556,9 @@ impl Tools {
                         }
                     }
                     let verified = std::fs::read_to_string(path).is_ok_and(|a| a == *content);
+                    if verified {
+                        self.record_read_stamp(path);
+                    }
                     all_ok &= verified;
                     results.push(json!({ "path": path, "ok": verified, "undo": undo }));
                 }
@@ -3132,6 +3263,7 @@ impl Tools {
             self.checkpoints.commit(c, &p);
         }
         let after = std::fs::read_to_string(&p).unwrap_or_default();
+        self.record_read_stamp(&p);
         let ok = after == format!("{before}{content}");
         json!({ "ok": ok, "verified": true, "path": p, "bytes": after.len(), "undo": undo })
     }
@@ -3566,7 +3698,7 @@ impl Tools {
                 "\n[Darling: the stored sudo password was rejected; admin access is now locked.]",
             );
         }
-        json!({ "ok": o.ok, "admin": admin, "exit_code": o.code, "timed_out": o.timed_out, "stdout": clip(&o.stdout, 6000), "stderr": clip(&stderr, 2000) })
+        json!({ "ok": o.ok, "admin": admin, "exit_code": o.code, "timed_out": o.timed_out, "stdout": clip_head_tail(&o.stdout, 6000), "stderr": clip_head_tail(&stderr, 2000) })
     }
 
     async fn processes(&self, sort: &str, limit: usize) -> Value {
@@ -4072,6 +4204,17 @@ mod tests {
         assert!(route("turn on uncensored mode", &[]).contains(&"set_uncensored".to_string()));
         assert!(route("switch to venice", &[]).contains(&"set_uncensored".to_string()));
         assert!(!route("what's the weather", &[]).contains(&"set_uncensored".to_string()));
+    }
+
+    #[test]
+    fn clip_head_tail_keeps_end_errors() {
+        let mut s = "START\n".to_string();
+        s.push_str(&"middle line\n".repeat(50));
+        s.push_str("ERROR: compile failed");
+        let c = clip_head_tail(&s, 120);
+        assert!(c.starts_with("START\n"));
+        assert!(c.contains("chars omitted"));
+        assert!(c.ends_with("ERROR: compile failed"));
     }
 
     #[test]

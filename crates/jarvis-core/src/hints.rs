@@ -15,12 +15,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Checked in each folder, first match wins.
-const FILES: &[&str] = &["AGENTS.md", "CLAUDE.md", "agents.md", ".cursorrules"];
+/// Checked in each folder, first match wins (override beats base, Codex-style).
+const FILES: &[&str] = &[
+    "AGENTS.override.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "agents.md",
+    ".cursorrules",
+];
 /// Folders walked upward from the one touched.
-const MAX_LEVELS: usize = 5;
+const MAX_LEVELS: usize = 8;
 /// Characters of one notes file passed on (head and tail kept when longer).
 pub const MAX_CHARS: usize = 8_000;
+/// Total characters of combined root→leaf notes emitted in one call.
+const MAX_TOTAL_CHARS: usize = MAX_CHARS * 2;
 /// Vendored and generated trees hold copies of other projects' notes.
 const SKIP_DIRS: &[&str] = &["node_modules", "target", ".git", "vendor", "dist", "build"];
 
@@ -79,9 +87,10 @@ impl ProjectHints {
         } else {
             path.parent()?.to_path_buf()
         };
+        let mut files: Vec<PathBuf> = Vec::new();
         for _ in 0..MAX_LEVELS {
             if dir == home || !dir.starts_with(home) || dir.parent().is_none() {
-                return None;
+                break;
             }
             // Inside node_modules, target and the like: climb out before looking.
             let vendored = dir.strip_prefix(home).is_ok_and(|rel| {
@@ -95,18 +104,38 @@ impl ProjectHints {
                 dir = dir.parent()?.to_path_buf();
                 continue;
             }
-            if !self.checked.insert(dir.clone()) {
-                return None; // this folder and everything above it were seen already
-            }
             for name in FILES {
                 let file = dir.join(name);
                 if file.is_file() {
-                    return Some(render(&file));
+                    if self.checked.insert(file.clone()) {
+                        files.push(file);
+                    }
+                    break;
                 }
+            }
+            // Stop at the repository root (still below home).
+            if dir.join(".git").exists() {
+                break;
             }
             dir = dir.parent()?.to_path_buf();
         }
-        None
+        if files.is_empty() {
+            return None;
+        }
+        // Outermost (repo root) first, innermost (leaf subdir) last so specific rules win.
+        files.reverse();
+        let mut out = String::new();
+        for file in files {
+            let section = render(&file);
+            if !out.is_empty() {
+                if out.chars().count() + section.chars().count() + 2 > MAX_TOTAL_CHARS {
+                    break;
+                }
+                out.push_str("\n\n");
+            }
+            out.push_str(&section);
+        }
+        (!out.is_empty()).then_some(out)
     }
 }
 
@@ -217,5 +246,31 @@ mod tests {
         let c = clip(&long);
         assert!(c.ends_with("THE END") && c.contains("left out"));
         assert!(c.chars().count() < MAX_CHARS + 100);
+    }
+
+    #[test]
+    fn loads_root_to_leaf_notes_in_order() {
+        let root = project("hierarchy");
+        let app = root.join("app");
+        let sub = app.join("crates/core");
+        std::fs::create_dir_all(app.join(".git")).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(app.join("CLAUDE.md"), "ROOT-RULE").unwrap();
+        std::fs::write(sub.join("AGENTS.md"), "LEAF-RULE").unwrap();
+        let file = sub.join("lib.rs");
+        std::fs::write(&file, "").unwrap();
+
+        let mut h = ProjectHints::default();
+        let notes = h
+            .for_call(&json!({ "path": file.to_string_lossy() }))
+            .unwrap();
+        let ri = notes.find("ROOT-RULE").unwrap();
+        let li = notes.find("LEAF-RULE").unwrap();
+        assert!(ri < li, "repo root notes must precede subdir notes");
+        assert!(
+            h.for_call(&json!({ "path": file.to_string_lossy() }))
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

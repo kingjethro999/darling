@@ -300,14 +300,57 @@ pub fn expand_path(p: &str) -> PathBuf {
     if pb.is_absolute() { pb } else { home.join(pb) }
 }
 
+/// Masks API keys, bearer tokens, and `KEY=value` secret assignments before text reaches
+/// a cloud provider, spill file, or audit log (Hermes' `agent/redact.py`). Keeps a short
+/// prefix and last 4 characters on long tokens so debugging remains practical.
+pub fn redact_secrets(text: &str) -> String {
+    static PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+        [
+            r"\b(gsk_|nvapi-|sk-or-|sk-ant-|sk-notrack-|sk-proj-|sk-|tvly-|fc-|ghp_|github_pat_|AKIA|hf_|xox[baprs]-)[A-Za-z0-9_\-]{12,}\b",
+            r"\bAIza[A-Za-z0-9_\-]{20,}\b",
+        ]
+        .iter()
+        .map(|p| Regex::new(p).expect("valid secret regex"))
+        .collect()
+    });
+    static ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?i)\b([A-Z0-9_]*(?:API_KEY|SECRET|PASSWORD|TOKEN|APP_PASSWORD))\s*=\s*(['"]?)([^\s'"&;,]{8,})(['"]?)"#,
+        )
+        .expect("valid assignment regex")
+    });
+    let mask_val = |v: &str| -> String {
+        let chars: Vec<char> = v.chars().collect();
+        if chars.len() <= 10 {
+            "[REDACTED]".into()
+        } else {
+            let head: String = chars[..4].iter().collect();
+            let tail: String = chars[chars.len() - 4..].iter().collect();
+            format!("{head}…[REDACTED]…{tail}")
+        }
+    };
+    let mut out = ASSIGN
+        .replace_all(text, |c: &regex::Captures| {
+            format!("{}={}{}{}", &c[1], &c[2], mask_val(&c[3]), &c[4])
+        })
+        .into_owned();
+    for re in PATTERNS.iter() {
+        out = re
+            .replace_all(&out, |c: &regex::Captures| mask_val(&c[0]))
+            .into_owned();
+    }
+    out
+}
+
 pub fn audit(data_dir: &std::path::Path, entry: serde_json::Value) {
     let line = serde_json::json!({ "t": chrono::Local::now().to_rfc3339(), "e": entry });
+    let redacted = redact_secrets(&line.to_string());
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(data_dir.join("actions.log"))
     {
-        let _ = writeln!(f, "{line}");
+        let _ = writeln!(f, "{redacted}");
     }
 }
 
@@ -508,5 +551,23 @@ mod tests {
         assert!(is_sensitive_path("/home/u/.ssh/id_rsa"));
         assert!(is_sensitive_path("/home/u/project/.env"));
         assert!(!is_sensitive_path("/home/u/notes/environment.txt"));
+    }
+
+    #[test]
+    fn redacts_keys_and_env_assignments() {
+        let raw = concat!(
+            "key=",
+            "sk",
+            "-1234567890abcdef1234 API_KEY=mySuperSecretValue99 ",
+            "gsk",
+            "_abcdefghijklmnop"
+        );
+        let r = redact_secrets(raw);
+        assert!(!r.contains("1234567890abcdef"));
+        assert!(!r.contains("mySuperSecretValue99"));
+        assert!(!r.contains("abcdefghijklmnop"));
+        assert!(r.contains("[REDACTED]"));
+        assert!(r.contains("1234") && r.contains("mnop"));
+        assert_eq!(redact_secrets("hello world"), "hello world");
     }
 }
