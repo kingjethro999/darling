@@ -1008,9 +1008,14 @@ pub async fn run_loop(
                 content.push_str(&tools::fence_data("project notes", notes));
             }
             history.push(json!({ "role": "tool", "tool_call_id": call.id, "content": content }));
-            // Ticking off steps is bookkeeping: "id 1 done", "id 2 done" look alike once
-            // digits are ignored, and they aren't circling.
-            if call.name != "checklist" {
+            // Ticking off steps is bookkeeping ("id 1 done", "id 2 done" look alike once
+            // digits are ignored), and checking on a background process repeats by nature.
+            let watching = call.name == "process"
+                && matches!(
+                    args["action"].as_str(),
+                    Some("poll" | "wait" | "log" | "list")
+                );
+            if call.name != "checklist" && !watching {
                 recent.push(call_signature(&call.name, &args));
             }
             // The user grabbed the mouse: stop now, like Skydive's hardware priority. Any
@@ -1384,6 +1389,7 @@ impl Agent {
         let mut agenda = [
             self.tools.schedule.brief(now, 6),
             self.tools.agents.brief(),
+            self.tools.procs.brief(),
             list,
         ]
         .into_iter()

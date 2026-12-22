@@ -109,6 +109,7 @@ const WITHHELD: &[&str] = &[
     "agents",
     "checklist",
     "ask_user",
+    "process",
     tools::MORE_TOOLS,
     "ui",
     "type_text",

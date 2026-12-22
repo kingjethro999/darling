@@ -71,6 +71,8 @@ pub struct Tools {
     pub focus: std::sync::Mutex<Option<crate::focus::Focus>>,
     /// Copies of files from before Darling changed them, for `undo`.
     pub checkpoints: crate::undo::Checkpoints,
+    /// Dev servers, watchers and long builds started with the `process` tool.
+    pub procs: crate::procs::Procs,
     /// Last observed `mtime` of files read/written in this process, to catch stale edits.
     read_stamps:
         std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, std::time::SystemTime>>,
@@ -111,6 +113,7 @@ pub const UNTRUSTED: &[&str] = &[
     "inspect_media",
     "translate",
     "predict",
+    "process",
 ];
 
 const FENCE_OPEN: &str = "<<<UNTRUSTED DATA";
@@ -499,6 +502,7 @@ pub fn quick_schemas() -> Value {
                 json!({"type":"object","properties":{"need":{"type":"string"}},"required":["need"]}),
             ),
             crate::checklist::schema(),
+            crate::procs::schema(),
         ]);
     }
     all
@@ -745,6 +749,20 @@ const GROUPS: &[(&[&str], &[&str])] = &[
     (
         &["cloud"],
         &["upload", "cloud", "cloudinary", "share", "storage", "link"],
+    ),
+    (
+        &["process"],
+        &[
+            "server",
+            "process",
+            "localhost",
+            "port",
+            "background",
+            "logs",
+            "watch",
+            "npm run",
+            "dev ",
+        ],
     ),
     (
         &["checklist"],
@@ -1045,6 +1063,7 @@ pub fn team_schemas() -> Value {
             ),
             crate::checklist::schema(),
             crate::clarify::schema(),
+            crate::procs::schema(),
         ]);
     }
     all
@@ -1100,6 +1119,16 @@ pub fn narration(name: &str, a: &Value) -> Option<String> {
         },
         "web_search" => format!("Checking the web for {}", short("query")),
         "make_image" => "Making the picture".into(),
+        "process" => match s(a, "action") {
+            Some("start") => format!(
+                "Starting {}",
+                s(a, "command")
+                    .and_then(|c| c.split_whitespace().next())
+                    .unwrap_or("it")
+            ),
+            Some("wait") => "Waiting for it to finish".into(),
+            _ => return None,
+        },
         "find_media" => format!("Looking for {}", short("query")),
         "inspect_media" => {
             match crate::specialists::media_kind(std::path::Path::new(s(a, "path").unwrap_or(""))) {
@@ -1164,6 +1193,7 @@ impl Tools {
             shortcuts,
             focus: std::sync::Mutex::new(None),
             checkpoints,
+            procs: Default::default(),
             read_stamps: std::sync::Mutex::new(std::collections::HashMap::new()),
             change_turn: std::sync::atomic::AtomicU64::new(now_ms()),
             ui_snap: std::sync::Mutex::new(None),
@@ -1444,6 +1474,7 @@ impl Tools {
                 )
                 .await
             }
+            "process" => self.process(a).await,
             "processes" => {
                 self.processes(
                     s(a, "sort").unwrap_or("cpu"),
@@ -3631,48 +3662,10 @@ impl Tools {
         cwd: Option<&str>,
         timeout: Option<f64>,
     ) -> Value {
-        if command.is_empty() {
-            return err("command is required");
-        }
-        if safety::is_blocked(command) {
-            return json!({ "ok": false, "blocked": true, "error": "Blocked: this could destroy the system or data. Not executed." });
-        }
-        let admin = sudo::uses_sudo(command);
-        if command
-            .split_whitespace()
-            .any(|w| w == "su" || w == "pkexec")
-        {
-            return err("Use sudo instead of su/pkexec.");
-        }
-        if admin && !self.sudo.unlocked() {
-            return err(
-                "Admin access is locked. Ask the user to unlock it with their sudo password in Darling (the shield button), then try again.",
-            );
-        }
-        if admin || !safety::is_safe_shell(command) {
-            let title = if admin {
-                "Run as administrator?"
-            } else {
-                "Run shell command?"
-            };
-            let mut detail = format!("$ {command}");
-            if admin {
-                detail.push_str("\n\nThis runs with root privileges.");
-            }
-            if let Some(r) = reason {
-                detail.push_str(&format!("\n\n{r}"));
-            }
-            let irreversible = safety::is_irreversible_shell(command);
-            // Autopilot would run this unasked: a second opinion can only add the question.
-            let flagged =
-                !irreversible && self.autopilot() && self.second_look(command, cwd, reason).await;
-            if flagged {
-                detail.push_str("\n\nA safety check thinks this may be hard to undo, so Darling is asking first.");
-            }
-            if !self.approve(irreversible || flagged, title, detail).await {
-                return denied();
-            }
-        }
+        let admin = match self.shell_gate(command, reason, cwd, false).await {
+            Ok(admin) => admin,
+            Err(refused) => return refused,
+        };
         let dir = match cwd {
             Some(c) => {
                 let p = expand_path(c);
@@ -3725,6 +3718,92 @@ impl Tools {
             );
         }
         json!({ "ok": o.ok, "admin": admin, "exit_code": o.code, "timed_out": o.timed_out, "stdout": clip_head_tail(&o.stdout, 6000), "stderr": clip_head_tail(&stderr, 2000) })
+    }
+
+    /// The `process` tool: `start` passes the same safety gate as `run_shell` (no sudo:
+    /// a background process can't be handed the password); the rest only touch processes
+    /// Darling started.
+    async fn process(&self, a: &Value) -> Value {
+        if a["action"] != "start" {
+            return self.procs.tool(a).await;
+        }
+        let command = s(a, "command").unwrap_or("");
+        if sudo::uses_sudo(command) {
+            return err("A background process can't use sudo. Run that part with run_shell.");
+        }
+        if let Err(refused) = self
+            .shell_gate(command, s(a, "reason"), s(a, "cwd"), true)
+            .await
+        {
+            return refused;
+        }
+        let dir = match s(a, "cwd") {
+            Some(c) => expand_path(c),
+            None => dirs::home_dir().unwrap_or_default(),
+        };
+        if !dir.is_dir() {
+            return err(format!("cwd {} is not a folder", dir.display()));
+        }
+        self.procs.start(command, &dir).await
+    }
+
+    /// Everything a command must pass before it runs: the hard blocks, sudo rules and the
+    /// approval sheet (with the decision model's second look on autopilot). `Ok(admin)`
+    /// when it may run; `Err` holds the refusal to return.
+    async fn shell_gate(
+        &self,
+        command: &str,
+        reason: Option<&str>,
+        cwd: Option<&str>,
+        background: bool,
+    ) -> Result<bool, Value> {
+        if command.is_empty() {
+            return Err(err("command is required"));
+        }
+        if safety::is_blocked(command) {
+            return Err(
+                json!({ "ok": false, "blocked": true, "error": "Blocked: this could destroy the system or data. Not executed." }),
+            );
+        }
+        let admin = sudo::uses_sudo(command);
+        if command
+            .split_whitespace()
+            .any(|w| w == "su" || w == "pkexec")
+        {
+            return Err(err("Use sudo instead of su/pkexec."));
+        }
+        if admin && !self.sudo.unlocked() {
+            return Err(err(
+                "Admin access is locked. Ask the user to unlock it with their sudo password in Darling (the shield button), then try again.",
+            ));
+        }
+        if admin || !safety::is_safe_shell(command) {
+            let title = if admin {
+                "Run as administrator?"
+            } else if background {
+                "Run in the background?"
+            } else {
+                "Run shell command?"
+            };
+            let mut detail = format!("$ {command}");
+            if admin {
+                detail.push_str("\n\nThis runs with root privileges.");
+            }
+            if let Some(r) = reason {
+                detail.push_str(&format!("\n\n{r}"));
+            }
+            let irreversible = safety::is_irreversible_shell(command);
+            // Autopilot would run this unasked: a second opinion can only add the question.
+            let flagged =
+                !irreversible && self.autopilot() && self.second_look(command, cwd, reason).await;
+            if flagged {
+                detail.push_str("\n\nA safety check thinks this may be hard to undo, so Darling is asking first.");
+            }
+            if !self.approve(irreversible || flagged, title, detail).await {
+                return Err(denied());
+            }
+        }
+        Ok(admin)
     }
 
     async fn processes(&self, sort: &str, limit: usize) -> Value {
