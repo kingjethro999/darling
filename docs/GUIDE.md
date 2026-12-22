@@ -214,7 +214,17 @@ Say it the way you would to a person. Some examples:
 - "Write a shopping list to a file" · "find the PDF about taxes"
 - "Fix the failing test in ~/projects/app": coding jobs go to the deep team, which
   plans, edits, runs the tests and reviews the result. It follows the project's own
-  `AGENTS.md` or `CLAUDE.md` when there is one.
+  `AGENTS.md` or `CLAUDE.md` when there is one (and those in the folders below it).
+  The plan shows in the activity panel as a checklist, ticked off as each step is done.
+- "Start the dev server and check the page loads": a server, a watcher or a long build
+  runs in the background while Darling keeps working, and it can read the output, type
+  into it or stop it. "What's running?" · "stop the dev server". Darling stops them all
+  when it quits.
+- When a job reaches a choice only you can make ("which account should I send it
+  from?"), Darling asks on screen with a few choices, and out loud in a voice
+  conversation. Click one (or press its number), type your own answer, or just say it.
+  With no answer in two minutes it takes the safest choice and tells you what it
+  assumed.
 - "Undo that" · "put the file back": Darling keeps the earlier version of every file it
   writes or edits, so it can put back what the last request changed. Undoing can be
   undone too. Changes made by shell commands can't be taken back this way.
@@ -281,24 +291,25 @@ Say it the way you would to a person. Some examples:
 
 Open **Settings** with the gear button at the top of the window.
 
-| Setting                                 | What it does                                                                                                                                                                                  |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Name, Voice                             | What Darling calls you and how it sounds                                                                                                                                                      |
-| How I should be                         | Your own words on Darling's personality ("call me chief, short answers, dry humour"), saved as `~/.config/darling/SOUL.md`                                                                    |
-| "Hey Darling" wake word, sensitivity    | Turn hands-free listening on or off; raise sensitivity if it misses you, lower it if it wakes by itself                                                                                       |
-| Microphone                              | Which mic to use (System default follows your system choice)                                                                                                                                  |
-| I speak                                 | Your language, for better transcription and replies                                                                                                                                           |
-| Spoken replies                          | Speak answers aloud, or only show them                                                                                                                                                        |
-| Keep listening after I reply            | The few-second window for answering without the wake word                                                                                                                                     |
-| Autopilot when admin is unlocked        | Reversible actions run without asking; irreversible ones always ask                                                                                                                           |
-| Learn from our conversations            | Let Darling save facts and skills after useful conversations                                                                                                                                  |
-| Speak up about battery, disk and memory | Spoken heads-ups when something runs low                                                                                                                                                      |
-| Start when I log in                     | Darling starts hidden in the tray when you log in, so "Hey Darling" works right after a reboot                                                                                                |
-| Side panels                             | **Collapsible**: telemetry and activity stay open or folded until you change them. **On hover**: out of sight until you point at the window's edge. Pictures and videos always fold them away |
-| Uncensored mode                         | Think only with Venice and NoTrack (needs one of their keys). Darling's own safety checks still apply                                                                                         |
-| AI Providers                            | Add, check or remove keys, and set up a local model                                                                                                                                           |
-| Admin access                            | Unlock sudo for this session (Linux, macOS) or turn on admin mode (Windows)                                                                                                                   |
-| Something not working?                  | Report a problem opens a GitHub issue to fill in; Save diagnostics saves a report with keys and personal details removed                                                                      |
+| Setting                                 | What it does                                                                                                                                                                                                                                                                                                |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Name, Voice                             | What Darling calls you and how it sounds                                                                                                                                                                                                                                                                    |
+| How I should be                         | Your own words on Darling's personality ("call me chief, short answers, dry humour"), saved as `~/.config/darling/SOUL.md`                                                                                                                                                                                  |
+| "Hey Darling" wake word, sensitivity    | Turn hands-free listening on or off; raise sensitivity if it misses you, lower it if it wakes by itself                                                                                                                                                                                                     |
+| Microphone                              | Which mic to use (System default follows your system choice)                                                                                                                                                                                                                                                |
+| I speak                                 | Your language, for better transcription and replies                                                                                                                                                                                                                                                         |
+| Words to spell right                    | Names and terms you say ("Ngozi, Kubernetes, Tauri"), comma separated, so speech-to-text writes them the way you do                                                                                                                                                                                         |
+| Spoken replies                          | Speak answers aloud, or only show them                                                                                                                                                                                                                                                                      |
+| Keep listening after I reply            | The few-second window for answering without the wake word                                                                                                                                                                                                                                                   |
+| Autopilot when admin is unlocked        | Reversible actions run without asking; irreversible ones always ask                                                                                                                                                                                                                                         |
+| Learn from our conversations            | Let Darling save facts and skills after useful conversations                                                                                                                                                                                                                                                |
+| Speak up about battery, disk and memory | Spoken heads-ups when something runs low                                                                                                                                                                                                                                                                    |
+| Start when I log in                     | Darling starts hidden in the tray when you log in, so "Hey Darling" works right after a reboot                                                                                                                                                                                                              |
+| Side panels                             | **Collapsible**: telemetry and activity stay open or folded until you change them. **On hover**: out of sight until you point at the window's edge. Pictures and videos always fold them away                                                                                                               |
+| Uncensored mode                         | Think only with uncensored providers: Venice and NoTrack with your keys, then the free keyless APIsFreeLLM service (a public service; `DARLING_DISABLE_FREE_UNCENSORED=1` in `.env` leaves it out), then a local model. Saying "turn on uncensored mode" works too. Darling's own safety checks still apply |
+| AI Providers                            | Add, check or remove keys, and set up a local model                                                                                                                                                                                                                                                         |
+| Admin access                            | Unlock sudo for this session (Linux, macOS) or turn on admin mode (Windows)                                                                                                                                                                                                                                 |
+| Something not working?                  | Report a problem opens a GitHub issue to fill in; Save diagnostics saves a report with keys and personal details removed                                                                                                                                                                                    |
 
 ## Email and cloud storage
 
@@ -337,6 +348,8 @@ calendar.
 - Finding your keys reads settings files only, and the keys never reach an AI model.
 - Your sudo password stays in memory and never reaches the AI.
 - Web pages, files and other apps are treated as information, never as orders.
+- Keys, tokens and passwords that turn up in command output or files are masked before
+  the AI sees them, and before anything is logged.
 - Password managers are blacked out of screenshots.
 - Everything Darling does is logged in `~/.local/share/darling/actions.log`.
 
