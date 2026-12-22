@@ -785,6 +785,8 @@ struct PrefsView {
     local_model: Option<String>,
     mic: String,
     language: String,
+    /// Names and terms speech-to-text should spell right.
+    vocabulary: Vec<String>,
     start_at_login: bool,
     /// The user's own words on how Darling should be (SOUL.md).
     persona: String,
@@ -827,6 +829,7 @@ fn view(st: &AppState, p: &Prefs) -> PrefsView {
             .map(|p| p.model.clone()),
         mic: p.mic.clone(),
         language: p.language.clone(),
+        vocabulary: p.vocabulary.clone(),
         start_at_login: p.start_at_login,
         persona: jarvis_core::agent::persona(&st.cfg.prefs_path),
         uncensored: p.uncensored,
@@ -850,6 +853,8 @@ struct PrefsPatch {
     proactive: Option<bool>,
     mic: Option<String>,
     language: Option<String>,
+    /// The Settings field as typed: names and terms, comma separated.
+    vocabulary: Option<String>,
     start_at_login: Option<bool>,
     persona: Option<String>,
     uncensored: Option<bool>,
@@ -957,6 +962,9 @@ fn save_prefs(app: AppHandle, patch: PrefsPatch) -> Result<PrefsView, String> {
             }
             if let Some(m) = patch.mic {
                 p.mic = m.trim().chars().take(200).collect();
+            }
+            if let Some(v) = &patch.vocabulary {
+                p.vocabulary = jarvis_core::config::parse_vocabulary(v);
             }
             if let Some(l) = patch.language {
                 let l = l.trim().to_lowercase();
