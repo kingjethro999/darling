@@ -2133,6 +2133,14 @@ pub fn run() {
             open_shown,
             voice_stop
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Darling");
+        .build(tauri::generate_context!())
+        .expect("error while building Darling")
+        .run(|app, event| {
+            // Dev servers and builds Darling started don't outlive it.
+            if let tauri::RunEvent::Exit = event
+                && let Some(st) = app.try_state::<AppState>()
+            {
+                st.tools.procs.kill_all();
+            }
+        });
 }
