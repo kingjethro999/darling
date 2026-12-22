@@ -147,11 +147,12 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 - `clarify.rs` — `ask_user` (Hermes' clarify, Codex's `request_user_input`): one
   question, up to 4 choices, through `Host::ask_user`; `None` (skipped,
   stopped, 2 minutes) tells the worker to take the safest choice and say what
-  it assumed. Team only, and only a foreground team (`can_ask`: background
+  it assumed; questions after passwords, keys or codes are refused. Team only,
+  and only a foreground team (`can_ask`: background
   agents run as turn 0); dispatch parts and the learner never ask.
 - `procs.rs` — the `process` tool: background commands in their own process
   group (max 6 running; 2,000 lines of output each, colour codes and `\r`
-  redraws stripped); `start` passes `Tools::shell_gate` (the blocks, approval
+  redraws stripped); `start` and what `write` types pass `Tools::shell_gate` (the blocks, approval
   and second look `run_shell` uses; no sudo); poll/log/wait (≤ 300 s)/write/
   kill (the whole group)/list. Running ones ride in `<live-state>`; the shell
   stops them all on `RunEvent::Exit`.
