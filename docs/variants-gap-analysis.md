@@ -79,7 +79,13 @@ checkpoint, subdirectory-hint and verify-on-stop modules.
 | Run what was changed before reporting                                               | `verification_stop.py`                           | Done                                                                |
 | Long tool results kept whole in a file                                              | `tool_guardrails.py` (spillover)                 | Done                                                                |
 | Undo file changes                                                                   | `checkpoints/manager.py`                         | Done as file copies, not a shadow git store                         |
-| Todo list tool, clarify tool, LSP diagnostics, mixture-of-agents, side questions    | `todo_tool.py`, `clarify_tool.py`, `lsp/`, …     | Not built: the team's plan and the voice follow-up cover most of it |
+| Todo list (Codex `update_plan`, OpenCode `todowrite`), shown live                   | `todo_tool.py`                                   | Done: `checklist.rs`, a live row in the activity panel              |
+| Clarify: a question with choices mid-job (Codex `request_user_input`)               | `clarify_tool.py`                                | Done: `clarify.rs` (`ask_user`), on the sheet and by voice          |
+| Background processes: poll, log, wait, write, kill (Codex exec sessions)            | `process_manage_tool.py`                         | Done: `procs.rs` (`process`), stopped when Darling quits            |
+| Fuzzy edits and atomic multi-file patches (Codex apply-patch, OpenCode edit)        | `file_tools`, Codex `apply-patch`                | Done: `patch.rs`                                                    |
+| Secrets masked in tool output and logs                                              | `agent/redact*.py`                               | Done: `safety::redact_secrets`                                      |
+| Speech vocabulary for names and jargon (Hex)                                        | Hex `AutocorrectEngine+Vocabulary`               | Done: `Prefs.vocabulary`, the Whisper prompt and spelling fixes     |
+| LSP diagnostics, mixture-of-agents, side questions                                  | `lsp/`, `moa_loop.py`, `side_question.py`        | Not built: the team runs the project's own build and tests instead  |
 | Credential pools, prompt-cache warming, provider adapters, the messaging gateway    | `credential_pool/`, `prompt_cache_*`, `gateway/` | Not built: Darling uses OpenAI-compatible endpoints and one desktop |
 
 ## The projects
