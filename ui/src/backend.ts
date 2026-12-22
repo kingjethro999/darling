@@ -159,6 +159,7 @@ function preview(): Backend {
     local_model: null as string | null,
     mic: "",
     language: "",
+    vocabulary: [] as string[],
     start_at_login: false,
     persona: "",
     uncensored: false,
@@ -190,7 +191,20 @@ function preview(): Backend {
       if (cmd === "stats") return stats() as T;
       if (cmd === "get_prefs") return { ...prefs } as T;
       if (cmd === "save_prefs") {
-        Object.assign(prefs, args?.patch);
+        const patch = { ...(args?.patch as Record<string, unknown>) };
+        // The shell parses the vocabulary field the same way.
+        if (typeof patch.vocabulary === "string")
+          patch.vocabulary = patch.vocabulary
+            .split(/[,;\n]/)
+            .map((w) => w.trim().replace(/\s+/g, " "))
+            .filter(
+              (w, i, all) =>
+                w &&
+                w.length <= 40 &&
+                all.findIndex((x) => x.toLowerCase() === w.toLowerCase()) === i,
+            )
+            .slice(0, 60);
+        Object.assign(prefs, patch);
         return { ...prefs } as T;
       }
       if (cmd === "lock_admin") {

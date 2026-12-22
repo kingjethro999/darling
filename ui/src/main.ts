@@ -99,6 +99,8 @@ interface Prefs {
   mic: string;
   /** ISO 639-1 code; "" to detect. */
   language: string;
+  /** Names and terms speech-to-text should spell right. */
+  vocabulary?: string[];
   /** Uncensored mode is chosen (in effect only when `can_uncensor`). */
   uncensored?: boolean;
   /** At least one uncensored provider is available. */
@@ -1075,7 +1077,7 @@ async function savePrefs(
       | "uncensored"
       | "panels"
     >
-  >,
+  > & { vocabulary?: string },
 ) {
   try {
     applyPrefs(await backend.invoke<Prefs>("save_prefs", { patch }));
@@ -1205,6 +1207,9 @@ function applyPrefs(p: Prefs) {
   $<HTMLInputElement>("#set-proactive").checked = p.proactive;
   $<HTMLInputElement>("#set-login").checked = !!p.start_at_login;
   $<HTMLSelectElement>("#set-lang").value = p.language ?? "";
+  const vocabEl = $<HTMLInputElement>("#set-vocab");
+  if (document.activeElement !== vocabEl)
+    vocabEl.value = (p.vocabulary ?? []).join(", ");
   const sens = $("#set-wake-sens");
   sens
     .querySelectorAll<HTMLButtonElement>("button")
@@ -1722,6 +1727,10 @@ $<HTMLSelectElement>("#set-mic").addEventListener(
 $<HTMLSelectElement>("#set-lang").addEventListener(
   "change",
   (e) => void savePrefs({ language: (e.target as HTMLSelectElement).value }),
+);
+$<HTMLInputElement>("#set-vocab").addEventListener(
+  "change",
+  (e) => void savePrefs({ vocabulary: (e.target as HTMLInputElement).value }),
 );
 $("#set-panels").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>(
