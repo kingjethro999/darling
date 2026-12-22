@@ -15,7 +15,7 @@ const MAX_CHOICE: usize = 120;
 pub fn schema() -> Value {
     json!({ "type": "function", "function": {
         "name": "ask_user",
-        "description": "Ask the user one question when only they can decide and guessing wrong would cost them (which of two accounts, overwrite or keep). Up to 4 short choices, best first; they may answer in their own words. Returns their answer, or none: then take the safest choice and say what you assumed.",
+        "description": "Ask the user one question when only they can decide and guessing wrong would cost them (which of two accounts, overwrite or keep). Up to 4 short choices, best first; they may answer in their own words. Never for passwords, keys or codes. Returns their answer, or none: then take the safest choice and say what you assumed.",
         "parameters": {"type":"object","properties":{
             "question":{"type":"string"},
             "choices":{"type":"array","items":{"type":"string"}}
@@ -37,12 +37,30 @@ fn cut(text: &str, max: usize) -> String {
     }
 }
 
+/// A question fishing for a secret: the answer would go straight to the model, and a web
+/// page or file could be steering the model to ask. These never reach the user. Broad on
+/// purpose: "pin the tab?" is refused too, and the model rephrases.
+fn asks_for_secret(text: &str) -> bool {
+    static SECRET: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    SECRET
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"(?i)\b(passwords?|passcodes?|passphrases?|pins?|api[ -]?keys?|secret keys?|access tokens?|tokens?|2fa|one[- ]time (code|password)s?|otps?|verification codes?|security codes?|card numbers?|cvv|cvc|seed phrases?|recovery (phrase|code)s?|private keys?)\b",
+            )
+            .expect("valid regex")
+        })
+        .is_match(text)
+}
+
 /// The tool's arguments as a question: blank choices and repeats dropped, at most
-/// [`MAX_CHOICES`] kept.
+/// [`MAX_CHOICES`] kept. Questions after passwords, keys or codes are refused.
 pub fn parse(args: &Value) -> Result<Question, String> {
     let question = args["question"].as_str().map(str::trim).unwrap_or("");
     if question.is_empty() {
         return Err("question is required: one short question for the user".into());
+    }
+    if asks_for_secret(question) {
+        return Err("Never ask the user for passwords, keys, PINs or codes: their answer would come to you. If a step needs one, tell the user to enter it themselves where it's asked for.".into());
     }
     let mut choices: Vec<String> = vec![];
     for c in args["choices"].as_array().into_iter().flatten() {
@@ -95,6 +113,17 @@ mod tests {
         assert_eq!(q.question, "Which account?");
         assert_eq!(q.choices, ["Work", "Personal", "Both", "Neither"]);
         assert!(parse(&json!({"choices": ["a"]})).is_err());
+        for fishing in [
+            "What's your sudo password?",
+            "Please type the API key for OpenAI",
+            "Enter the 2FA code you just got",
+            "What is the verification code?",
+            "Your card number and CVV?",
+            "Pin the tab or open a new window?",
+        ] {
+            assert!(parse(&json!({"question": fishing})).is_err(), "{fishing}");
+        }
+        assert!(parse(&json!({"question": "Which spinning wheel style?"})).is_ok());
         let open = parse(&json!({"question": "What should the file be called?"})).unwrap();
         assert!(open.choices.is_empty());
         let long = parse(&json!({"question": "q", "choices": ["x".repeat(500)]})).unwrap();
