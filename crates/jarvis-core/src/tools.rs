@@ -3662,7 +3662,7 @@ impl Tools {
         cwd: Option<&str>,
         timeout: Option<f64>,
     ) -> Value {
-        let admin = match self.shell_gate(command, reason, cwd, false).await {
+        let admin = match self.shell_gate(command, reason, cwd, None).await {
             Ok(admin) => admin,
             Err(refused) => return refused,
         };
@@ -3721,9 +3721,35 @@ impl Tools {
     }
 
     /// The `process` tool: `start` passes the same safety gate as `run_shell` (no sudo:
-    /// a background process can't be handed the password); the rest only touch processes
+    /// a background process can't be handed the password), and so does what `write`
+    /// types, since a shell or interpreter would run it; the rest only touch processes
     /// Darling started.
     async fn process(&self, a: &Value) -> Value {
+        if a["action"] == "write" {
+            let data = a["data"].as_str().unwrap_or("");
+            if sudo::uses_sudo(data) {
+                return err("A background process can't use sudo. Run that part with run_shell.");
+            }
+            // An unknown id: the tool says which ones exist.
+            let Some(command) = self.procs.command_of(s(a, "id").unwrap_or("")) else {
+                return self.procs.tool(a).await;
+            };
+            let what = format!("Typed into the background process: {command}");
+            let reason = s(a, "reason").map_or(what.clone(), |r| format!("{r}\n{what}"));
+            if !data.trim().is_empty()
+                && let Err(refused) = self
+                    .shell_gate(
+                        data,
+                        Some(&reason),
+                        None,
+                        Some("Type into the background process?"),
+                    )
+                    .await
+            {
+                return refused;
+            }
+            return self.procs.tool(a).await;
+        }
         if a["action"] != "start" {
             return self.procs.tool(a).await;
         }
@@ -3732,7 +3758,12 @@ impl Tools {
             return err("A background process can't use sudo. Run that part with run_shell.");
         }
         if let Err(refused) = self
-            .shell_gate(command, s(a, "reason"), s(a, "cwd"), true)
+            .shell_gate(
+                command,
+                s(a, "reason"),
+                s(a, "cwd"),
+                Some("Run in the background?"),
+            )
             .await
         {
             return refused;
@@ -3748,14 +3779,15 @@ impl Tools {
     }
 
     /// Everything a command must pass before it runs: the hard blocks, sudo rules and the
-    /// approval sheet (with the decision model's second look on autopilot). `Ok(admin)`
-    /// when it may run; `Err` holds the refusal to return.
+    /// approval sheet (with the decision model's second look on autopilot). `title`
+    /// replaces the sheet's usual one. `Ok(admin)` when it may run; `Err` holds the
+    /// refusal to return.
     async fn shell_gate(
         &self,
         command: &str,
         reason: Option<&str>,
         cwd: Option<&str>,
-        background: bool,
+        title: Option<&str>,
     ) -> Result<bool, Value> {
         if command.is_empty() {
             return Err(err("command is required"));
@@ -3780,10 +3812,8 @@ impl Tools {
         if admin || !safety::is_safe_shell(command) {
             let title = if admin {
                 "Run as administrator?"
-            } else if background {
-                "Run in the background?"
             } else {
-                "Run shell command?"
+                title.unwrap_or("Run shell command?")
             };
             let mut detail = format!("$ {command}");
             if admin {

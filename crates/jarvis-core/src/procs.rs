@@ -272,6 +272,12 @@ impl Procs {
         list.iter_mut().find(|p| p.id == id)
     }
 
+    /// The command a process was started with, if `id` is one of them.
+    pub fn command_of(&self, id: &str) -> Option<String> {
+        let mut list = lock(&self.list);
+        Self::find(&mut list, id).map(|p| p.command.clone())
+    }
+
     fn unknown(&self, id: &str) -> Value {
         let ids: Vec<String> = lock(&self.list).iter().map(|p| p.id.clone()).collect();
         json!({ "ok": false, "error": format!("No process {id}. Known: {}.", if ids.is_empty() { "none".into() } else { ids.join(", ") }) })
@@ -487,7 +493,7 @@ impl Procs {
 pub fn schema() -> Value {
     json!({ "type": "function", "function": {
         "name": "process",
-        "description": "Background processes: start a dev server, watcher or long build and keep working (start: command, cwd; asks like run_shell, no sudo). poll: new output; log: last lines; wait: until it ends (timeout ≤ 300 s); write: type into it (enter: true presses Return); kill: stop it and its children; list. Darling stops them when it quits.",
+        "description": "Background processes: start a dev server, watcher or long build and keep working (start: command, cwd; asks like run_shell, no sudo). poll: new output; log: last lines; wait: until it ends (timeout ≤ 300 s); write: type into it, checked like a command (enter: true presses Return); kill: stop it and its children; list. Darling stops them when it quits.",
         "parameters": {"type":"object","properties":{
             "action":{"type":"string","enum":["start","list","poll","log","wait","write","kill"]},
             "command":{"type":"string"},
@@ -560,6 +566,87 @@ mod tests {
         assert_eq!(procs.brief(), "");
         assert_eq!(procs.poll("p99")["ok"], false);
         assert_eq!(procs.list()["processes"].as_array().unwrap().len(), 2);
+    }
+
+    /// Records every approval asked for, and declines it.
+    struct Declines(Mutex<Vec<String>>);
+
+    impl crate::tools::Host for Declines {
+        fn confirm(&self, title: String, _detail: String) -> crate::tools::BoxFut<bool> {
+            lock(&self.0).push(title);
+            Box::pin(async { false })
+        }
+        fn set_hud_visible(&self, _visible: bool) {}
+        fn set_voice(&self, _voice: crate::config::Voice) {}
+    }
+
+    #[tokio::test]
+    async fn typing_into_a_process_is_checked_like_a_command() {
+        // A throwaway data folder, so the audit log and memory stay out of the real one.
+        let dir = std::env::temp_dir().join(format!("darling-procs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = crate::config::Config::load(None);
+        cfg.data_dir = dir.clone();
+        cfg.prefs_path = dir.join("prefs.json");
+        let host = Arc::new(Declines(Mutex::new(vec![])));
+        let tools = crate::tools::Tools::new(
+            Arc::new(cfg),
+            Arc::new(crate::llm::Llm::new(vec![])),
+            host.clone(),
+            Arc::new(crate::sudo::Sudo::new().unwrap()),
+        );
+        // `cat` only reads, so it starts without asking.
+        let started = tools
+            .call("process", &json!({"action": "start", "command": "cat"}))
+            .await;
+        assert_eq!(started["running"], true, "{started}");
+        let id = started["id"].as_str().unwrap();
+        assert!(lock(&host.0).is_empty());
+        // Words a shell would run ask first; declined, nothing reaches the process.
+        let refused = tools
+            .call(
+                "process",
+                &json!({"action": "write", "id": id, "data": "rm -rf ~/precious"}),
+            )
+            .await;
+        assert_eq!(refused["denied"], true, "{refused}");
+        assert_eq!(*lock(&host.0), ["Type into the background process?"]);
+        assert_eq!(tools.procs.log(id, 10)["output"], "");
+        // Hard blocks hold here too, and sudo is refused outright.
+        let blocked = tools
+            .call(
+                "process",
+                &json!({"action": "write", "id": id, "data": "rm -rf /"}),
+            )
+            .await;
+        assert_eq!(blocked["blocked"], true, "{blocked}");
+        let sudo = tools
+            .call(
+                "process",
+                &json!({"action": "write", "id": id, "data": "sudo reboot"}),
+            )
+            .await;
+        assert_eq!(sudo["ok"], false);
+        // A read-only line goes straight through.
+        let typed = tools
+            .call(
+                "process",
+                &json!({"action": "write", "id": id, "data": "ls"}),
+            )
+            .await;
+        assert!(typed["output"].as_str().unwrap().contains("ls"), "{typed}");
+        assert_eq!(lock(&host.0).len(), 1);
+        // Starting a command that changes things asks, with its own title.
+        let asked = tools
+            .call(
+                "process",
+                &json!({"action": "start", "command": "touch /tmp/darling-x"}),
+            )
+            .await;
+        assert_eq!(asked["denied"], true, "{asked}");
+        assert_eq!(lock(&host.0)[1], "Run in the background?");
+        tools.procs.kill_all();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(target_os = "linux")]
