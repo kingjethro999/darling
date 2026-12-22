@@ -40,10 +40,13 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 // ------------------------------------------------------------------ confirmations
 
+/// Authorizations and `ask_user` questions waiting on the user; they share one id counter
+/// because the HUD shows both on the same sheet, one at a time.
 #[derive(Default)]
 struct Confirmations {
     next: AtomicU64,
     pending: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
+    questions: Mutex<HashMap<u64, oneshot::Sender<Option<String>>>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -52,6 +55,16 @@ struct ConfirmRequest {
     title: String,
     detail: String,
 }
+
+#[derive(Clone, Serialize)]
+struct QuestionRequest {
+    id: u64,
+    question: String,
+    choices: Vec<String>,
+}
+
+/// How long a question waits for an answer before the team carries on without one.
+const QUESTION_WAIT: Duration = Duration::from_secs(120);
 
 struct TauriHost {
     app: AppHandle,
@@ -83,6 +96,37 @@ impl Host for TauriHost {
             lock(&confirms.pending).remove(&id);
             let _ = app.emit("confirm_closed", id);
             approved
+        })
+    }
+
+    fn ask_user(&self, q: jarvis_core::clarify::Question) -> BoxFut<Option<String>> {
+        let id = self.confirms.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = oneshot::channel();
+        lock(&self.confirms.questions).insert(id, tx);
+        show_main(&self.app);
+        // In a voice conversation, ask out loud; the follow-up window hears the answer.
+        let st = self.app.state::<AppState>();
+        if st.conversation.load(Ordering::SeqCst) {
+            st.speaker.say(&jarvis_core::clarify::spoken(&q));
+        }
+        let _ = self.app.emit(
+            "question",
+            QuestionRequest {
+                id,
+                question: q.question,
+                choices: q.choices,
+            },
+        );
+        let (app, confirms) = (self.app.clone(), self.confirms.clone());
+        Box::pin(async move {
+            let answer = tokio::time::timeout(QUESTION_WAIT, rx)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+            lock(&confirms.questions).remove(&id);
+            let _ = app.emit("confirm_closed", id);
+            answer
         })
     }
 
@@ -220,6 +264,9 @@ impl AppState {
         for (_, tx) in lock(&self.confirms.pending).drain() {
             let _ = tx.send(false);
         }
+        for (_, tx) in lock(&self.confirms.questions).drain() {
+            let _ = tx.send(None);
+        }
     }
 
     fn cancel(&self) {
@@ -240,6 +287,22 @@ impl AppState {
         if let Some(tx) = lock(&self.confirms.pending).remove(&id) {
             let _ = tx.send(approved);
         }
+    }
+
+    /// The most recent `ask_user` question still waiting for an answer.
+    fn pending_question(&self) -> Option<u64> {
+        lock(&self.confirms.questions).keys().max().copied()
+    }
+
+    fn answer_question(&self, id: u64, answer: Option<String>) {
+        if let Some(tx) = lock(&self.confirms.questions).remove(&id) {
+            let _ = tx.send(answer);
+        }
+    }
+
+    /// Something is waiting on the user: an authorization or a question.
+    fn awaiting_user(&self) -> bool {
+        self.pending_confirm().is_some() || self.pending_question().is_some()
     }
 
     fn apply_speech_prefs(&self, p: &Prefs) {
@@ -467,7 +530,7 @@ fn schedule_loop(app: AppHandle) {
             let idle = st.live_turn.load(Ordering::SeqCst) == 0
                 && !st.speaker.busy()
                 && !st.busy_voice.load(Ordering::SeqCst)
-                && st.pending_confirm().is_none()
+                && !st.awaiting_user()
                 && lock(&st.task)
                     .as_ref()
                     .is_none_or(|t| t.inner().is_finished());
@@ -676,9 +739,9 @@ fn maintenance_loop(app: AppHandle, tools: Arc<Tools>) {
 /// can answer or continue without saying "Hey Darling" again.
 fn follow_up(app: &AppHandle) {
     let st = app.state::<AppState>();
-    let waiting = st.pending_confirm().is_some();
+    let waiting = st.awaiting_user();
     // Narration mid-task also ends in silence; only a finished turn (or a question waiting
-    // for yes/no) gives the user the floor.
+    // for an answer) gives the user the floor.
     if st.live_turn.load(Ordering::SeqCst) != 0 && !waiting {
         return;
     }
@@ -809,6 +872,12 @@ fn ask(app: AppHandle, text: String, spoken: bool) -> Result<(), String> {
 fn cancel(app: AppHandle) {
     app.state::<AppState>().cancel();
     let _ = app.emit("agent", json!({ "kind": "cancelled" }));
+}
+
+/// The HUD's answer to an `ask_user` question: a choice or typed words; `None` skips it.
+#[tauri::command]
+fn answer_question(state: tauri::State<'_, AppState>, id: u64, answer: Option<String>) {
+    state.answer_question(id, answer);
 }
 
 #[tauri::command]
@@ -1405,7 +1474,7 @@ fn spawn_voice_session(
     let st = app.state::<AppState>();
     // Barge-in: stop talking. Abandon the running request only if it isn't waiting on an
     // answer from the user — then the user is speaking to answer it.
-    if st.pending_confirm().is_some() {
+    if st.awaiting_user() {
         st.speaker.stop();
     } else if source != Source::FollowUp {
         st.cancel();
@@ -1480,6 +1549,9 @@ fn spawn_voice_session(
                 let _ = app.emit("voice", json!({ "state": "heard", "text": text }));
                 if let Some(id) = st.pending_confirm() {
                     answer_by_voice(&app, id, &text);
+                } else if let Some(id) = st.pending_question() {
+                    // The words go back as they were said; the model has the choices.
+                    st.answer_question(id, Some(text));
                 } else {
                     let spoken = st.cfg.prefs().spoken;
                     run_ask(&app, text, spoken || source != Source::Manual, true);
@@ -1487,7 +1559,7 @@ fn spawn_voice_session(
             }
             // The follow-up window heard nothing: the conversation is over, quietly.
             Ok(_) if source == Source::FollowUp => {
-                if st.pending_confirm().is_none() {
+                if !st.awaiting_user() {
                     st.conversation.store(false, Ordering::SeqCst);
                 }
                 let _ = app.emit("voice", json!({ "state": "idle" }));
@@ -2034,6 +2106,7 @@ pub fn run() {
             ask,
             cancel,
             confirm_reply,
+            answer_question,
             stats,
             set_volume,
             set_brightness,
