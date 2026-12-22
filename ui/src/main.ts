@@ -647,6 +647,9 @@ const TOOL_LABELS: Record<string, string> = {
   memory: "Memory",
   delegate: "Deep team",
   dispatch: "Sub-agents",
+  process: "Background process",
+  ask_user: "Question",
+  apply_patch: "Patch files",
   make_image: "Made picture",
   inspect_media: "Watched / listened",
   translate: "Translated",
@@ -701,6 +704,8 @@ function argHint(name: string, a: Record<string, unknown>): string {
             ? "mute"
             : "unmute"
           : "");
+  if (name === "process" && a.action !== "start")
+    return `${String(a.action ?? "")} ${String(a.id ?? "")}`.trim();
   return name === "type_text"
     ? `${String(a.text ?? "").length} characters`
     : String(v ?? "");
