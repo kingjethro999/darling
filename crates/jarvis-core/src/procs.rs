@@ -235,13 +235,14 @@ impl Procs {
         let waiter_log = log.clone();
         tokio::spawn(async move {
             let code = child.wait().await.ok().and_then(|s| s.code()).unwrap_or(-1);
-            // Let the readers drain what the process wrote last.
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            // Ended at once (so it's never signalled again: its id may be reused), but
+            // waiters wake only after the readers drained what it wrote last.
             {
                 let mut l = lock(&waiter_log);
                 l.exit = Some(code);
                 l.ended = Some(Instant::now());
             }
+            tokio::time::sleep(Duration::from_millis(150)).await;
             let _ = tx.send(true);
         });
         let id = format!("p{}", self.next.fetch_add(1, Ordering::SeqCst) + 1);
