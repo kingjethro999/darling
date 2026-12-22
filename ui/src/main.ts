@@ -61,9 +61,15 @@ type AgentEvent =
   | { kind: "narrate"; turn: number; text: string }
   | { kind: "phase"; turn: number; phase: string; model: string }
   | { kind: "plan"; turn: number; goal: string; steps: string[] }
+  | { kind: "checklist"; turn: number; items: CheckItem[] }
   | { kind: "done"; turn: number; text: string; provider: string }
   | { kind: "error"; turn: number; message: string }
   | { kind: "cancelled" };
+interface CheckItem {
+  id: string;
+  content: string;
+  status: "pending" | "in_progress" | "completed" | "cancelled";
+}
 type VoiceName = "female" | "male" | "friendly";
 type WakeSensitivity = "low" | "medium" | "high";
 interface Prefs {
@@ -778,6 +784,48 @@ function closePhase(state = "ok") {
   phaseRow = null;
 }
 
+/** The request's checklist (the team's plan, or the model's own list): one feed row per
+ *  request, updated in place as steps are ticked off. */
+function showChecklist(turn: number, items: CheckItem[], title?: string) {
+  let li = feed.querySelector<HTMLElement>(`li[data-list="${turn}"]`);
+  if (!li) {
+    li = addFeed("tool", title ?? "Checklist", "", "run");
+    li.dataset.list = String(turn);
+    li.dataset.kind = "list";
+    const steps = document.createElement("ol");
+    steps.className = "steps";
+    li.querySelector(".detail")!.replaceWith(steps);
+  } else if (title) {
+    li.querySelector(".what")!.textContent = title;
+  }
+  const live = items.filter((i) => i.status !== "cancelled");
+  const done = live.filter((i) => i.status === "completed").length;
+  li.querySelector("time")!.textContent = `${done}/${live.length}`;
+  li.dataset.state = live.length && done === live.length ? "ok" : "run";
+  const steps = li.querySelector<HTMLOListElement>(".steps")!;
+  steps.replaceChildren(
+    ...items.map((i) => {
+      const row = document.createElement("li");
+      row.dataset.status = i.status;
+      row.textContent = i.content;
+      return row;
+    }),
+  );
+  steps.setAttribute(
+    "aria-label",
+    `${done} of ${live.length} steps done` +
+      (items.some((i) => i.status === "in_progress")
+        ? `, working on ${items.find((i) => i.status === "in_progress")!.content}`
+        : ""),
+  );
+}
+
+/** A finished or failed request leaves no step looking busy. */
+function settleChecklist(turn: number, state: string) {
+  const li = feed.querySelector<HTMLElement>(`li[data-list="${turn}"]`);
+  if (li && li.dataset.state === "run") li.dataset.state = state;
+}
+
 // ------------------------------------------------------------------ agent events
 
 let currentTurn = 0;
@@ -807,6 +855,7 @@ backend.listen<AgentEvent>("agent", (e) => {
       replyEl.textContent = "";
       break;
     case "tool_start":
+      if (e.name === "checklist") break; // shown as the checklist row itself
       addFeed(
         "tool",
         TOOL_LABELS[e.name] ?? e.name,
@@ -816,6 +865,7 @@ backend.listen<AgentEvent>("agent", (e) => {
       );
       break;
     case "tool_end": {
+      if (e.name === "checklist") break;
       const li = feed.querySelector<HTMLElement>(
         `li[data-id="${CSS.escape(e.id)}"]`,
       );
@@ -840,21 +890,29 @@ backend.listen<AgentEvent>("agent", (e) => {
       );
       break;
     case "plan":
-      addFeed(
-        "tool",
-        "Plan",
-        e.steps.map((s, i) => `${i + 1}. ${s}`).join("  "),
-        "ok",
+      showChecklist(
+        e.turn,
+        e.steps.map((content, i) => ({
+          id: String(i + 1),
+          content,
+          status: "pending",
+        })),
+        e.goal || "Plan",
       );
+      break;
+    case "checklist":
+      showChecklist(e.turn, e.items);
       break;
     case "done":
       closePhase();
+      settleChecklist(e.turn, "ok");
       ui.busy = ui.streaming = false;
       finishReply(e.text);
       if (e.text) addFeed("reply", stripTags(e.text), "", "ok");
       break;
     case "error":
       closePhase("fail");
+      settleChecklist(e.turn, "fail");
       ui.busy = ui.streaming = false;
       finishReply(e.message, true);
       addFeed("reply", "Request failed", e.message, "fail");

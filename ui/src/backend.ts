@@ -264,15 +264,26 @@ function preview(): Backend {
           phase: "planning",
           model: "meta/muse-ember-1.1:free",
         });
-        at(1100, {
-          kind: "plan",
-          goal: "Fix the failing build",
-          steps: [
-            "Run the build and read the error",
-            "Edit the broken file",
-            "Rebuild and run the tests",
-          ],
-        });
+        const steps = [
+          "Run the build and read the error",
+          "Edit the broken file",
+          "Rebuild and run the tests",
+        ];
+        at(1100, { kind: "plan", goal: "Fix the failing build", steps });
+        // The worker ticks the plan off as it goes: step n in progress, those before done.
+        const tick = (ms: number, n: number) =>
+          at(ms, {
+            kind: "checklist",
+            items: steps.map((content, i) => ({
+              id: String(i + 1),
+              content,
+              status: i < n ? "completed" : i === n ? "in_progress" : "pending",
+            })),
+          });
+        tick(1350, 0);
+        tick(2450, 1);
+        tick(2950, 2);
+        tick(3950, 3);
         at(1200, {
           kind: "phase",
           phase: "working",
