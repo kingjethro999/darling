@@ -48,6 +48,11 @@ pub trait Host: Send + Sync {
     }
     /// Take whatever is on the media stage away.
     fn close_media(&self) {}
+    /// Ask the user a question (`ask_user`) and wait for the answer: a choice, or their own
+    /// words. `None` when they skip it, stop the request or don't answer in two minutes.
+    fn ask_user(&self, _q: crate::clarify::Question) -> BoxFut<Option<String>> {
+        Box::pin(async { None })
+    }
 }
 
 pub struct Tools {
@@ -1039,6 +1044,7 @@ pub fn team_schemas() -> Value {
                 json!({"type":"object","properties":{"action":{"type":"string","enum":["servers","tools","call"]},"server":{"type":"string"},"tool":{"type":"string"},"query":{"type":"string"},"args":{"type":"object"}},"required":["action"]}),
             ),
             crate::checklist::schema(),
+            crate::clarify::schema(),
         ]);
     }
     all

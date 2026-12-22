@@ -381,6 +381,8 @@ pub struct LoopCfg<'a> {
     pub live: Option<&'a str>,
     /// The `checklist` tool's list; without one the tool says it isn't available here.
     pub checklist: Option<&'a std::sync::Mutex<crate::checklist::Checklist>>,
+    /// Someone is there to answer `ask_user` (not a background agent or a dispatch part).
+    pub can_ask: bool,
 }
 
 /// Near-identical calls look the same here: digits and spacing are ignored, so
@@ -630,7 +632,7 @@ pub fn unknown_tool(name: &str, catalog: &[String]) -> String {
 }
 
 /// Runs one tool call: the loop's own tools (`more_tools`, `delegate`, `dispatch`, `agents`,
-/// `checklist`) here, everything else through [`Tools`].
+/// `checklist`, `ask_user`) here, everything else through [`Tools`].
 async fn execute(ctx: &mut CallCtx<'_, '_>, name: &str, args: &Value, history: &[Value]) -> Value {
     let quick = ctx.cfg.role == Role::Quick;
     let routed = tool_names(ctx.schemas);
@@ -654,6 +656,15 @@ async fn execute(ctx: &mut CallCtx<'_, '_>, name: &str, args: &Value, history: &
     }
     if name == "agents" && quick {
         return crate::agents::Agents::tool(ctx.tools, args);
+    }
+    if name == "ask_user" {
+        if !ctx.cfg.can_ask {
+            return json!({ "ok": false, "error": "Nobody can answer here. Take the safest reasonable choice and say in your report what you assumed." });
+        }
+        return match crate::clarify::parse(args) {
+            Ok(q) => crate::clarify::result(ctx.tools.host.ask_user(q).await),
+            Err(e) => json!({ "ok": false, "error": e }),
+        };
     }
     if name == "checklist" {
         let Some(list) = ctx.cfg.checklist else {
@@ -713,7 +724,13 @@ fn parallel_safe(name: &str, args: &Value, routed: &[String]) -> bool {
     crate::guard::is_read_only(name, args)
         && !matches!(
             name,
-            tools::MORE_TOOLS | "delegate" | "dispatch" | "agents" | "checklist" | "ui"
+            tools::MORE_TOOLS
+                | "delegate"
+                | "dispatch"
+                | "agents"
+                | "checklist"
+                | "ask_user"
+                | "ui"
         )
         && routed.iter().any(|t| t == name)
 }
@@ -1392,6 +1409,7 @@ impl Agent {
             time_budget: None,
             live: Some(&live),
             checklist: Some(&self.checklist),
+            can_ask: true,
         };
         let mut history = std::mem::take(&mut self.history);
         let out = run_loop(&self.llm, &self.tools, &cfg, &mut history, emit).await;

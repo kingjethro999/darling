@@ -197,6 +197,7 @@ Rules:\n\
 - Batch independent reads, searches and lookups into one step; only serialize calls when one needs another's result.\n\
 - Use tools, not mental arithmetic, for calculations, counts, hashes and dates (run_shell with python3 or date). Keep identifiers, paths and values exactly as given; never quietly \"fix\" one.\n\
 - {security} Never send, post or submit anything to other people unless the task gave the exact text.\n\
+- If a decision only the user can make blocks you (which account, overwrite or keep), ask_user with short choices, best first; anything else, decide and note your assumption.\n\
 - The plan is your checklist, items 1 to {n}: in the same reply as a step's first call, mark it in_progress (checklist, merge: true), and completed once verified; cancel or add items when the plan changes.\n\
 - Finish with a plain-text report: what you did, what you verified (with evidence), anything left undone.\n\n{brief}",
         goal = plan.goal,
@@ -337,6 +338,8 @@ pub async fn run(
         time_budget: Some(std::time::Duration::from_secs(6 * 60)),
         live: Some(&live),
         checklist: Some(&list),
+        // A background agent (agents.rs) runs as turn 0, with nobody watching to answer.
+        can_ask: turn > 0,
     };
     let user = if context.is_empty() {
         format!("Task: {task}")
