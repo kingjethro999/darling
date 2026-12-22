@@ -261,8 +261,13 @@ impl Procs {
         // Early output says whether it came up (a port, a URL) or failed at once.
         let _ = tokio::time::timeout(SETTLE, exited.wait_for(|d| *d)).await;
         let mut out = self.poll(&id);
-        out["note"] = json!(
-            "Running in the background. poll for new output, wait to block until it ends, write to answer a prompt, kill to stop it."
+        // The note is the activity row's summary; the how-to rides beside it.
+        out["note"] = json!(match out["exit_code"].as_i64() {
+            Some(code) => format!("{id} already ended (exit code {code})"),
+            None => format!("{id} running in the background"),
+        });
+        out["next"] = json!(
+            "poll for new output, wait to block until it ends, write to answer a prompt, kill to stop it"
         );
         out
     }
@@ -543,6 +548,7 @@ mod tests {
         // Ends by itself: start waits for it and returns its output.
         let quick = procs.start("echo hello; echo oops >&2; exit 3", &dir).await;
         assert_eq!(quick["running"], false, "{quick}");
+        assert_eq!(quick["note"], "p1 already ended (exit code 3)");
         assert_eq!(quick["exit_code"], 3);
         let out = quick["output"].as_str().unwrap();
         assert!(out.contains("hello") && out.contains("oops"), "{out}");
@@ -552,6 +558,7 @@ mod tests {
         let slow = procs.start(cmd, &dir).await;
         let id = slow["id"].as_str().unwrap().to_string();
         assert_eq!(slow["running"], true, "{slow}");
+        assert_eq!(slow["note"], format!("{id} running in the background"));
         assert!(slow["output"].as_str().unwrap().contains("ready"));
         let w = procs.write(&id, "ping", true).await;
         assert!(w["output"].as_str().unwrap().contains("got ping"), "{w}");
