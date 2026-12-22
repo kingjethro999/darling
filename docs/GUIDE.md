@@ -218,8 +218,8 @@ Say it the way you would to a person. Some examples:
   The plan shows in the activity panel as a checklist, ticked off as each step is done.
 - "Start the dev server and check the page loads": a server, a watcher or a long build
   runs in the background while Darling keeps working, and it can read the output, type
-  into it or stop it. "What's running?" · "stop the dev server". Darling stops them all
-  when it quits.
+  into it or stop it. "What's running?" · "stop the dev server". What it types into one
+  is checked like any command, and Darling stops them all when it quits.
 - When a job reaches a choice only you can make ("which account should I send it
   from?"), Darling asks on screen with a few choices, and out loud in a voice
   conversation. Click one (or press its number), type your own answer, or just say it.
