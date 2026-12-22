@@ -485,6 +485,9 @@ pub struct Prefs {
     pub mic: String,
     /// The language the user speaks (ISO 639-1, e.g. "fr"); empty to detect it.
     pub language: String,
+    /// Names and terms the user says, so speech-to-text spells them right (Hex's
+    /// vocabulary): sent as the Whisper prompt and used to fix their capitals.
+    pub vocabulary: Vec<String>,
     /// Start Darling (hidden, in the tray) when the user logs in. Off until they choose it.
     pub start_at_login: bool,
     /// Think only with the uncensored providers (Venice, NoTrack). Off until chosen, and
@@ -508,11 +511,36 @@ impl Default for Prefs {
             proactive: true,
             mic: String::new(),
             language: String::new(),
+            vocabulary: vec![],
             start_at_login: false,
             uncensored: false,
             panels: Panels::Collapsible,
         }
     }
+}
+
+/// Words kept in the speech vocabulary, and the longest one.
+pub const VOCABULARY_WORDS: usize = 60;
+const VOCABULARY_CHARS: usize = 40;
+
+/// The Settings field ("Ngozi, Kubernetes; New York") as vocabulary entries: split on
+/// commas, semicolons and new lines, trimmed, repeats (in any case) dropped, capped.
+pub fn parse_vocabulary(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for w in text.split([',', ';', '\n']) {
+        let w: String = w.split_whitespace().collect::<Vec<_>>().join(" ");
+        if w.is_empty()
+            || w.chars().count() > VOCABULARY_CHARS
+            || out.iter().any(|x| x.eq_ignore_ascii_case(&w))
+        {
+            continue;
+        }
+        out.push(w);
+        if out.len() == VOCABULARY_WORDS {
+            break;
+        }
+    }
+    out
 }
 
 impl Prefs {
@@ -845,6 +873,20 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vocabulary_text_becomes_clean_entries() {
+        assert_eq!(
+            super::parse_vocabulary(" Ngozi, kubernetes;\nNew   York,ngozi,, "),
+            ["Ngozi", "kubernetes", "New York"]
+        );
+        assert!(super::parse_vocabulary(&"x".repeat(41)).is_empty());
+        let many: String = (0..100).map(|i| format!("w{i},")).collect();
+        assert_eq!(
+            super::parse_vocabulary(&many).len(),
+            super::VOCABULARY_WORDS
+        );
+    }
+
     use super::*;
 
     #[test]

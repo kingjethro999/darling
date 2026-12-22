@@ -630,18 +630,24 @@ pub async fn transcribe(http: &reqwest::Client, cfg: &Config, cap: &Captured) ->
         return Ok(String::new());
     }
     let audio = wav(trim_silence(&cap.samples));
-    let language = cfg.prefs().language.clone();
+    let (language, words) = {
+        let p = cfg.prefs();
+        (p.language.clone(), p.vocabulary.clone())
+    };
+    let prompt = whisper_prompt(&language, &words);
     let mut errors = vec![];
     for ep in &cfg.stt {
-        match transcribe_with(http, ep, &audio, &language).await {
+        match transcribe_with(http, ep, &audio, &language, prompt.as_deref()).await {
             Ok(v) => {
                 let text =
                     strip_trailing_credits(&strip_prompt_echo(&strip_wake(&speech_text(&v))));
-                return Ok(if is_hallucination(&text) {
-                    String::new()
-                } else {
-                    text
-                });
+                return Ok(
+                    if is_hallucination(&text) || is_vocabulary_echo(&text, &words) {
+                        String::new()
+                    } else {
+                        with_vocabulary(&text, &words)
+                    },
+                );
             }
             Err(e) => {
                 tracing::warn!("speech-to-text via {} failed: {e:#}", ep.name);
@@ -652,11 +658,83 @@ pub async fn transcribe(http: &reqwest::Client, cfg: &Config, cap: &Captured) ->
     bail!("transcription failed ({})", errors.join("; "))
 }
 
+/// Words of the user's vocabulary that reach the Whisper prompt (it holds 224 tokens).
+const PROMPT_WORDS: usize = 40;
+
+/// The Whisper prompt: the wake word (for English or unknown speech: the prompt should
+/// match the spoken language, Groq's guidance) and the user's names and terms, whose
+/// spelling the model then follows.
+pub fn whisper_prompt(language: &str, words: &[String]) -> Option<String> {
+    let mut parts = vec![];
+    if language.is_empty() || language == "en" {
+        parts.push("Hey Darling.".to_string());
+    }
+    let words: Vec<&str> = words
+        .iter()
+        .map(|w| w.trim())
+        .filter(|w| !w.is_empty())
+        .take(PROMPT_WORDS)
+        .collect();
+    if !words.is_empty() {
+        parts.push(format!("{}.", words.join(", ")));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// The user's spelling of their own words: "kubernetes" becomes "Kubernetes" wherever it
+/// stands as a whole word or phrase (Hex's own-words fix).
+pub fn with_vocabulary(text: &str, words: &[String]) -> String {
+    let mut out = text.to_string();
+    for w in words
+        .iter()
+        .map(|w| w.trim())
+        .filter(|w| w.chars().count() > 1)
+    {
+        let Ok(re) = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(w))) else {
+            continue;
+        };
+        out = re.replace_all(&out, regex::NoExpand(w)).into_owned();
+    }
+    out
+}
+
+/// Whisper heard silence and wrote the prompt's word list back: two or more of the user's
+/// words and nothing else.
+pub fn is_vocabulary_echo(text: &str, words: &[String]) -> bool {
+    let norm = |t: &str| -> String {
+        t.to_lowercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut rest = format!(" {} ", norm(text));
+    let mut found = 0;
+    let mut known: Vec<String> = words
+        .iter()
+        .map(|w| norm(w))
+        .filter(|w| !w.is_empty())
+        .collect();
+    // Longest first, so "New York" goes before "York".
+    known.sort_by_key(|w| std::cmp::Reverse(w.len()));
+    for w in &known {
+        let needle = format!(" {w} ");
+        while let Some(i) = rest.find(&needle) {
+            rest.replace_range(i..i + needle.len(), " ");
+            found += 1;
+        }
+    }
+    found >= 2 && rest.trim().is_empty()
+}
+
 async fn transcribe_with(
     http: &reqwest::Client,
     ep: &crate::stt::Endpoint,
     audio: &[u8],
     language: &str,
+    prompt: Option<&str>,
 ) -> Result<serde_json::Value> {
     let part = reqwest::multipart::Part::bytes(audio.to_vec())
         .file_name("speech.wav")
@@ -668,10 +746,8 @@ async fn transcribe_with(
     if !language.is_empty() {
         form = form.text("language", language.to_string());
     }
-    // The prompt should match the spoken language (Groq's guidance); it only helps spell
-    // the wake word, so it goes with English or unknown speech only.
-    if language.is_empty() || language == "en" {
-        form = form.text("prompt", "Hey Darling.");
+    if let Some(p) = prompt {
+        form = form.text("prompt", p.to_string());
     }
     let form = form.part("file", part);
     let mut req = http
@@ -1568,6 +1644,39 @@ mod tests {
         assert!(trimmed.len() < samples.len());
         assert!(trimmed.len() >= FRAME * 20);
         assert!(trimmed.len() <= FRAME * 35);
+    }
+
+    #[test]
+    fn the_vocabulary_guides_spelling_and_is_never_heard_as_speech() {
+        let words: Vec<String> = ["Ngozi", "Kubernetes", "Node.js", "New York"]
+            .iter()
+            .map(|w| w.to_string())
+            .collect();
+        assert_eq!(
+            whisper_prompt("", &words).unwrap(),
+            "Hey Darling. Ngozi, Kubernetes, Node.js, New York."
+        );
+        // Another language: only the words (the wake-word sentence is English).
+        assert_eq!(whisper_prompt("fr", &words[..1]).unwrap(), "Ngozi.");
+        assert_eq!(whisper_prompt("fr", &[]), None);
+        assert_eq!(whisper_prompt("en", &[]).unwrap(), "Hey Darling.");
+        assert_eq!(
+            with_vocabulary(
+                "email ngozi about the kubernetes and node.js work in new york",
+                &words
+            ),
+            "email Ngozi about the Kubernetes and Node.js work in New York"
+        );
+        // Only whole words: "ngozis" is left alone.
+        assert_eq!(with_vocabulary("ngozis", &words), "ngozis");
+        assert!(is_vocabulary_echo(
+            "Ngozi, Kubernetes, Node.js, New York.",
+            &words
+        ));
+        assert!(is_vocabulary_echo("kubernetes. new york", &words));
+        assert!(!is_vocabulary_echo("Kubernetes.", &words));
+        assert!(!is_vocabulary_echo("Call Ngozi in New York", &words));
+        assert!(!is_vocabulary_echo("", &words));
     }
 
     #[test]
