@@ -313,11 +313,29 @@
         <h3 id="confirm-title"></h3>
       </div>
       <pre id="confirm-detail"></pre>
+      <!-- A question from Darling (ask_user): its choices, or the user's own words -->
+      <div class="question-ui" id="question-ui" hidden>
+        <div class="choices" id="question-choices" role="group"></div>
+        <form class="answer-row" id="question-form" autocomplete="off">
+          <input
+            id="question-input"
+            type="text"
+            placeholder="Or type your answer"
+            aria-label="Your answer"
+          />
+          <button class="btn accent" type="submit">Answer</button>
+        </form>
+      </div>
       <div class="countdown"><i id="confirm-timer"></i></div>
-      <div class="sheet-actions">
+      <div class="sheet-actions" id="confirm-actions">
         <button class="btn" id="confirm-deny">Deny <kbd>Esc</kbd></button>
         <button class="btn primary" id="confirm-ok">
           Authorize <kbd>Ctrl ⏎</kbd>
+        </button>
+      </div>
+      <div class="sheet-actions" id="question-actions" hidden>
+        <button class="btn ghost" id="question-skip">
+          Skip <kbd>Esc</kbd>
         </button>
       </div>
     </div>

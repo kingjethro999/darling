@@ -1102,6 +1102,97 @@ kbd {
   border-color: rgba(36, 21, 0, 0.22);
 }
 
+/* A question from Darling: the same sheet in the accent hue, since nothing is at risk. */
+.sheet.question {
+  border-color: rgba(116, 226, 255, 0.32);
+}
+.sheet.question .countdown {
+  background: var(--accent-soft);
+}
+.sheet.question .countdown i {
+  background: var(--accent);
+}
+.sheet.question .sheet-head.dragging .sheet-grab {
+  background: var(--accent);
+}
+.question-ui {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+.choices {
+  display: grid;
+  gap: 6px;
+}
+.choices:empty {
+  display: none;
+}
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 9px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--line-strong);
+  background: rgba(0, 0, 0, 0.22);
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  transition:
+    background 120ms,
+    border-color 120ms,
+    transform 100ms;
+}
+.choice:hover,
+.choice:focus-visible {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  outline: none;
+}
+.choice:active {
+  transform: scale(0.985);
+}
+.choice kbd {
+  flex: none;
+}
+.choice .tag {
+  margin-left: auto;
+  flex: none;
+  font-size: 11px;
+  color: var(--accent);
+}
+.answer-row {
+  display: flex;
+  gap: 8px;
+}
+.answer-row input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid var(--line);
+  color: var(--text);
+  caret-color: var(--accent);
+  font: 400 14px var(--sans);
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+  transition:
+    border-color 140ms,
+    box-shadow 180ms;
+}
+.answer-row input:focus {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 4px rgba(116, 226, 255, 0.07);
+}
+.answer-row input::placeholder {
+  color: var(--text-3);
+}
+
 /* ------------------------------------------------------------- toast */
 
 .toast {

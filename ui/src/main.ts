@@ -126,6 +126,8 @@ const ui = {
   streaming: false,
   speaking: false,
   confirming: false,
+  /** The sheet up is a question from Darling, not an authorization. */
+  asking: false,
   /** No AI provider at all (no key, no local model). */
   noBrain: false,
   online: true,
@@ -155,6 +157,12 @@ function refreshState() {
   } else if (!ui.online && !ui.localModel && !ui.busy) {
     s = "offline";
     label = "Offline · local commands only";
+  } else if (ui.confirming && ui.asking) {
+    // A question isn't a risk: the reactor stays calm while the sheet asks.
+    s = "idle";
+    label = "Waiting for your answer";
+    pill = "Question";
+    pillState = "busy";
   } else if (ui.confirming) {
     s = "alert";
     label = "Awaiting authorization";
@@ -1789,6 +1797,8 @@ interface ConfirmReq {
   id: number;
   title: string;
   detail: string;
+  /** Set for a question from Darling (`ask_user`): its choices, best first. */
+  choices?: string[];
 }
 const confirmQueue: ConfirmReq[] = [];
 const sheet = $("#confirm");
@@ -1797,12 +1807,47 @@ const sheetHead = $("#confirm-head");
 let activeConfirm: ConfirmReq | null = null;
 const closingConfirms = new Set<number>();
 const CONFIRM_SECONDS = 90;
+const QUESTION_SECONDS = 120;
+const questionInput = $<HTMLInputElement>("#question-input");
+
+/** The question's choices as buttons: 1–4 pick one, the first is the recommended one. */
+function renderChoices(choices: string[]) {
+  const box = $("#question-choices");
+  box.replaceChildren(
+    ...choices.map((text, i) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "choice";
+      const key = document.createElement("kbd");
+      key.textContent = String(i + 1);
+      const label = document.createElement("span");
+      label.textContent = text;
+      b.append(key, label);
+      if (i === 0 && choices.length > 1) {
+        const tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = "Recommended";
+        b.append(tag);
+      }
+      b.addEventListener("click", () => dismissConfirm(true, {}, text));
+      return b;
+    }),
+  );
+}
 
 function presentConfirm(req: ConfirmReq, keepScrim: boolean) {
   activeConfirm = req;
+  const asking = req.choices !== undefined;
   ui.confirming = true;
+  ui.asking = asking;
   $("#confirm-title").textContent = req.title;
   $("#confirm-detail").textContent = req.detail;
+  sheet.classList.toggle("question", asking);
+  $("#question-ui").hidden = !asking;
+  $("#confirm-actions").hidden = asking;
+  $("#question-actions").hidden = !asking;
+  renderChoices(req.choices ?? []);
+  questionInput.value = "";
   sheet.hidden = false;
   if (!keepScrim) {
     scrim.hidden = false;
@@ -1822,21 +1867,33 @@ function presentConfirm(req: ConfirmReq, keepScrim: boolean) {
   bar.style.transition = "none";
   bar.style.transform = "scaleX(1)";
   void bar.offsetWidth;
-  bar.style.transition = `transform ${CONFIRM_SECONDS}s linear`;
+  bar.style.transition = `transform ${asking ? QUESTION_SECONDS : CONFIRM_SECONDS}s linear`;
   bar.style.transform = "scaleX(0)";
-  $<HTMLButtonElement>("#confirm-deny").focus(); // the safe choice has focus
+  if (asking)
+    (
+      document.querySelector<HTMLElement>("#question-choices .choice") ??
+      questionInput
+    ).focus();
+  else $<HTMLButtonElement>("#confirm-deny").focus(); // the safe choice has focus
   refreshState();
 }
 
-/** approved=null: the backend already resolved it (90 s timeout) — don't answer twice. */
+/** approved=null: the backend already resolved it (timed out) — don't answer twice.
+ *  For a question, approved=true sends `text` and false skips it. */
 function dismissConfirm(
   approved: boolean | null,
   opts: { velocityY?: number; fromY?: number } = {},
+  text?: string,
 ) {
   const req = activeConfirm;
   if (!req || closingConfirms.has(req.id)) return;
   closingConfirms.add(req.id);
-  if (approved !== null)
+  if (approved !== null && req.choices !== undefined)
+    void backend.invoke("answer_question", {
+      id: req.id,
+      answer: approved && text?.trim() ? text.trim() : null,
+    });
+  else if (approved !== null)
     void backend.invoke("confirm_reply", { id: req.id, approved });
   springTo(sheet, {
     opacity: 0,
@@ -1855,7 +1912,7 @@ function dismissConfirm(
         return;
       }
       activeConfirm = null;
-      ui.confirming = false;
+      ui.confirming = ui.asking = false;
       sheet.hidden = true;
       springTo(scrim, {
         opacity: 0,
@@ -1877,6 +1934,18 @@ backend.listen<ConfirmReq>("confirm", (req) => {
   confirmQueue.push(req);
   if (!activeConfirm) presentConfirm(confirmQueue.shift()!, false);
 });
+backend.listen<{ id: number; question: string; choices: string[] }>(
+  "question",
+  (q) => {
+    confirmQueue.push({
+      id: q.id,
+      title: q.question,
+      detail: "",
+      choices: q.choices,
+    });
+    if (!activeConfirm) presentConfirm(confirmQueue.shift()!, false);
+  },
+);
 backend.listen<number>("confirm_closed", (id) => {
   const i = confirmQueue.findIndex((c) => c.id === id);
   if (i >= 0) confirmQueue.splice(i, 1);
@@ -1885,14 +1954,33 @@ backend.listen<number>("confirm_closed", (id) => {
 });
 $("#confirm-ok").addEventListener("click", () => answer(true));
 $("#confirm-deny").addEventListener("click", () => answer(false));
+$("#question-skip").addEventListener("click", () => answer(false));
+$<HTMLFormElement>("#question-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (questionInput.value.trim()) dismissConfirm(true, {}, questionInput.value);
+});
 document.addEventListener("keydown", (e) => {
   if (!activeConfirm) return;
+  const asking = activeConfirm.choices !== undefined;
   if (e.key === "Escape") {
     e.preventDefault();
     answer(false);
-  } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+  } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !asking) {
     e.preventDefault();
     answer(true);
+  } else if (
+    asking &&
+    document.activeElement !== questionInput &&
+    /^[1-4]$/.test(e.key) &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey
+  ) {
+    const pick = activeConfirm.choices?.[Number(e.key) - 1];
+    if (pick !== undefined) {
+      e.preventDefault();
+      dismissConfirm(true, {}, pick);
+    }
   }
 });
 

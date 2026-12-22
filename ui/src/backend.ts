@@ -138,6 +138,8 @@ function preview(): Backend {
   const emit = (event: string, payload: unknown) =>
     handlers.get(event)?.forEach((h) => h(payload));
   let turn = 0;
+  // The mock team waiting on an ask_user answer.
+  let pendingAnswer: ((answer: string | null) => void) | null = null;
   const prefs = {
     name: "",
     voice: "female",
@@ -344,6 +346,42 @@ function preview(): Backend {
           "[chuckle] Fixed it. One type mismatch in main.rs; the build and all tests pass now.";
         at(4700, { kind: "token", text: reply });
         at(4800, { kind: "done", text: reply, provider: "groq" });
+        return undefined as T;
+      }
+      if (cmd === "ask" && /\b(send|email)\b/i.test(String(args?.text))) {
+        // A question mid-job: the team asks which account, then carries on.
+        const t = ++turn;
+        emit("agent", { kind: "start", turn: t });
+        setTimeout(
+          () =>
+            emit("question", {
+              id: 900 + t,
+              question: "Which account should I send it from?",
+              choices: [
+                "Work (sam@work.example)",
+                "Personal (sam@home.example)",
+              ],
+            }),
+          600,
+        );
+        pendingAnswer = (answer) => {
+          const reply = answer
+            ? `Sent from ${answer.replace(/ \(.*\)$/, "")}.`
+            : "No answer, so I didn't send it.";
+          emit("agent", { kind: "token", turn: t, text: reply });
+          emit("agent", {
+            kind: "done",
+            turn: t,
+            text: reply,
+            provider: "groq",
+          });
+        };
+        return undefined as T;
+      }
+      if (cmd === "answer_question") {
+        emit("confirm_closed", args?.id);
+        pendingAnswer?.((args?.answer as string | null) ?? null);
+        pendingAnswer = null;
         return undefined as T;
       }
       if (
