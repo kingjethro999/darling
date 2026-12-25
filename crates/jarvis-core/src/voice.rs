@@ -639,8 +639,9 @@ pub async fn transcribe(http: &reqwest::Client, cfg: &Config, cap: &Captured) ->
     for ep in &cfg.stt {
         match transcribe_with(http, ep, &audio, &language, prompt.as_deref()).await {
             Ok(v) => {
-                let text =
-                    strip_trailing_credits(&strip_prompt_echo(&strip_wake(&speech_text(&v))));
+                let text = tidy_cjk_spacing(&strip_trailing_credits(&strip_prompt_echo(
+                    &strip_wake(&speech_text(&v)),
+                )));
                 return Ok(
                     if is_hallucination(&text) || is_vocabulary_echo(&text, &words) {
                         String::new()
@@ -996,8 +997,9 @@ pub fn strip_prompt_echo(text: &str) -> String {
     }
 }
 
-/// Removes trailing subtitle-credit hallucinations Whisper appends on quiet clip endings,
-/// leaving mid-sentence mentions intact (from hex-dev's `subtitle_credits.rs`).
+/// Removes trailing subtitle-credit hallucinations Whisper appends on quiet clip endings
+/// across English, French, German, Turkish, Russian, and Chinese, leaving mid-sentence
+/// mentions intact (from hex-dev's `subtitle_credits.rs`).
 pub fn strip_trailing_credits(text: &str) -> String {
     const CREDITS: &[&str] = &[
         "thanks for watching",
@@ -1008,7 +1010,26 @@ pub fn strip_trailing_credits(text: &str) -> String {
         "transcribed by",
         "amara.org",
         "sous-titrage",
+        "sous-titres réalisés par",
+        "sous-titres par",
         "untertitel",
+        "izlediğiniz için teşekkür ederim",
+        "altyazı m.k.",
+        "altyazı m.",
+        "продолжение следует",
+        "субтитры сделал dimatorzok",
+        "субтитры делал dimatorzok",
+        "субтитры создавались сообществом amara.org",
+        "редактор субтитров",
+        "谢谢观看",
+        "謝謝觀看",
+        "感谢观看",
+        "感謝觀看",
+        "谢谢大家收看",
+        "謝謝大家收看",
+        "感谢收看",
+        "感謝收看",
+        "字幕由 amara.org",
     ];
     let s = text.trim();
     if s.is_empty() {
@@ -1017,17 +1038,23 @@ pub fn strip_trailing_credits(text: &str) -> String {
     // Inspect the last clause/sentence only.
     let mut cut = 0usize;
     for (i, c) in s.char_indices() {
-        if matches!(c, '.' | '!' | '?' | '\n') && i + c.len_utf8() < s.len() {
+        if matches!(c, '.' | '!' | '?' | '\n' | '。' | '！' | '？') && i + c.len_utf8() < s.len()
+        {
             let tail = s[i + c.len_utf8()..].trim();
             if !tail.is_empty() {
                 cut = i + c.len_utf8();
             }
         }
     }
+    // Normalize Turkish dotted capital İ (`i\u{307}` after lowercasing) -> `i`.
     let tail_clean = s[cut..]
         .trim()
-        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '.' | '!' | '?' | ',' | '…'))
-        .to_lowercase();
+        .trim_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(c, '.' | '!' | '?' | ',' | '…' | '。' | '！' | '？' | '，')
+        })
+        .to_lowercase()
+        .replace('\u{307}', "");
     let is_credit = CREDITS.iter().any(|p| tail_clean.starts_with(p))
         || (tail_clean.contains("amara.org") && tail_clean.split_whitespace().count() <= 8);
     if is_credit {
@@ -1037,6 +1064,91 @@ pub fn strip_trailing_credits(text: &str) -> String {
         return s[..cut].trim().to_string();
     }
     s.to_string()
+}
+
+fn is_han(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'
+    )
+}
+
+fn is_kana(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}')
+}
+
+fn is_fullwidth_punct(c: char) -> bool {
+    matches!(
+        c,
+        '，' | '。' | '！' | '？' | '；' | '：' | '、' | '（' | '）' | '「' | '」' | '『' | '』'
+    )
+}
+
+fn is_cjk_spaceless(c: char) -> bool {
+    is_han(c) || is_kana(c)
+}
+
+/// Removes spurious spaces inserted between Han/kana characters (and around full-width
+/// punctuation) and widens ASCII sentence punctuation after Han when no kana is present.
+/// Preserves spaces around Latin/numbers and leaves Korean Hangul untouched (from hex-dev's
+/// `cjk_spacing.rs`).
+pub fn tidy_cjk_spacing(text: &str) -> String {
+    if !text.chars().any(is_cjk_spaceless) {
+        return text.to_string();
+    }
+    let widen = !text.chars().any(is_kana);
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch.is_whitespace() {
+            let end = chars[i..]
+                .iter()
+                .position(|c| !c.is_whitespace())
+                .map_or(chars.len(), |off| i + off);
+            let before = out.chars().next_back();
+            let after = chars.get(end).copied();
+            let after_next = chars.get(end + 1).copied();
+            let drop_ws = match (before, after) {
+                (Some(b), Some(a)) => {
+                    let punct_gap = is_cjk_spaceless(b)
+                        && (matches!(a, ',' | '?' | '!' | ';' | ':')
+                            || (a == '.' && after_next.is_none_or(char::is_whitespace)));
+                    (is_cjk_spaceless(b) && is_cjk_spaceless(a))
+                        || (is_fullwidth_punct(b) && is_cjk_spaceless(a))
+                        || (is_cjk_spaceless(b) && is_fullwidth_punct(a))
+                        || (is_fullwidth_punct(b) && is_fullwidth_punct(a))
+                        || punct_gap
+                }
+                _ => false,
+            };
+            if !drop_ws {
+                out.extend(&chars[i..end]);
+            }
+            i = end;
+            continue;
+        }
+        let after_han = out.chars().next_back().is_some_and(is_han);
+        let next = chars.get(i + 1).copied();
+        let joined = ch == '.' && next.is_some_and(|n| !n.is_whitespace());
+        let widened = if widen && after_han && !joined {
+            match ch {
+                ',' => Some('，'),
+                '?' => Some('？'),
+                '!' => Some('！'),
+                ';' => Some('；'),
+                ':' => Some('：'),
+                '.' => Some('。'),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        out.push(widened.unwrap_or(ch));
+        i += 1;
+    }
+    out
 }
 
 /// Whisper's well-known outputs for silence or noise.
@@ -1699,6 +1811,43 @@ mod tests {
             "mid-sentence words stay intact"
         );
         assert_eq!(strip_trailing_credits("Thank you for watching."), "");
+        assert_eq!(
+            strip_trailing_credits("Bonjour. Sous-titrage Société Radio-Canada"),
+            "Bonjour."
+        );
+        assert_eq!(
+            strip_trailing_credits("Merhaba. İzlediğiniz için teşekkür ederim."),
+            "Merhaba."
+        );
+        assert_eq!(
+            strip_trailing_credits("Привет. Продолжение следует."),
+            "Привет."
+        );
+        assert_eq!(strip_trailing_credits("你好。谢谢观看。"), "你好。");
+        assert_eq!(
+            strip_trailing_credits("他说谢谢观看然后走了。"),
+            "他说谢谢观看然后走了。"
+        );
+    }
+
+    #[test]
+    fn tidies_cjk_spacing_without_touching_korean_or_latin_gaps() {
+        assert_eq!(
+            tidy_cjk_spacing("今 天 天 气 真 好 , 你 好 !"),
+            "今天天气真好，你好！"
+        );
+        assert_eq!(
+            tidy_cjk_spacing("使 用 Rust 开 发 应 用 ."),
+            "使用 Rust 开发应用。"
+        );
+        // Kana present: keep half-width punctuation, still remove kana/Han gaps.
+        assert_eq!(tidy_cjk_spacing("今 日 は 晴 れ ,"), "今日は晴れ,");
+        // Korean writes spaces between words and is untouched.
+        assert_eq!(
+            tidy_cjk_spacing("안녕 하세요 반갑습니다"),
+            "안녕 하세요 반갑습니다"
+        );
+        assert_eq!(tidy_cjk_spacing("hello world"), "hello world");
     }
 
     #[test]
