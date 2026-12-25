@@ -119,6 +119,20 @@ pub fn prepare(messages: &[Value], tools: &Value, p: &Provider) -> Vec<Value> {
     out
 }
 
+/// Cooldown duration (seconds) after a provider failure, benching refusals and
+/// deterministic zero-output empties longer so fallback routes straight past them.
+pub fn failure_cooldown(msg: &str) -> u64 {
+    if msg.contains("429") {
+        retry_after(msg).unwrap_or(30).min(120)
+    } else if msg.contains("refusal (") || msg.contains("content_filter") {
+        60
+    } else if msg.contains("deterministic empty response") {
+        45
+    } else {
+        10
+    }
+}
+
 /// Seconds from a rate-limit message like "Please try again in 21.255s".
 fn retry_after(msg: &str) -> Option<u64> {
     let i = msg.find("try again in ")? + "try again in ".len();
@@ -136,6 +150,8 @@ fn retry_after(msg: &str) -> Option<u64> {
 pub struct Accumulator {
     pub content: String,
     pub calls: Vec<ToolCall>,
+    pub finish_reason: Option<String>,
+    pub saw_output: bool,
     think: crate::think::ThinkScrubber,
     runaway: crate::runaway::RunawayWatch,
 }
@@ -151,10 +167,35 @@ impl Accumulator {
                     .unwrap_or(&err.to_string())
             );
         }
+        if let Some(fr) = chunk
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            && !fr.is_empty()
+        {
+            self.finish_reason = Some(fr.to_string());
+        }
+        if chunk
+            .pointer("/usage/completion_tokens")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > 0)
+        {
+            self.saw_output = true;
+        }
         let Some(delta) = chunk.pointer("/choices/0/delta") else {
             return Ok(None);
         };
+        if delta
+            .get("reasoning_content")
+            .or_else(|| delta.get("reasoning"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+        {
+            self.saw_output = true;
+        }
         if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+            if !tcs.is_empty() {
+                self.saw_output = true;
+            }
             for tc in tcs {
                 let has_id = tc
                     .get("id")
@@ -188,6 +229,7 @@ impl Accumulator {
         }
         match delta.get("content").and_then(Value::as_str) {
             Some(t) if !t.is_empty() => {
+                self.saw_output = true;
                 // Raw text, reasoning included: a model can loop inside its thinking too.
                 if self.runaway.feed(t) {
                     bail!("the reply fell into a repetition loop and was stopped");
@@ -468,12 +510,7 @@ impl Llm {
                 Err(e) => {
                     tracing::warn!("provider {} failed: {e:#}", p.name);
                     let msg = format!("{e:#}");
-                    let secs = if msg.contains("429") {
-                        retry_after(&msg).unwrap_or(30).min(120)
-                    } else {
-                        10
-                    };
-                    self.cool(p, secs);
+                    self.cool(p, failure_cooldown(&msg));
                     if shown {
                         return Err(e);
                     }
@@ -601,9 +638,15 @@ impl Llm {
         if let Some(t) = acc.flush() {
             on_text(&t);
         }
+        let finish_reason = acc.finish_reason.clone();
+        let saw_output = acc.saw_output;
         let (content, calls) = acc.finish();
         if content.trim().is_empty() && calls.is_empty() {
-            bail!("empty response");
+            match finish_reason.as_deref() {
+                Some(fr @ ("content_filter" | "refusal")) => bail!("refusal ({fr})"),
+                _ if !saw_output => bail!("deterministic empty response (0 output tokens)"),
+                _ => bail!("empty response"),
+            }
         }
         Ok((content, calls))
     }
@@ -912,5 +955,37 @@ mod tests {
             a.apply(&json!({"error":{"message":"rate limited"}}))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn tracks_finish_reason_output_and_fast_fallback_cooldowns() {
+        let mut refusal = Accumulator::default();
+        refusal
+            .apply(&json!({"choices":[{"delta":{},"finish_reason":"content_filter"}]}))
+            .unwrap();
+        assert_eq!(refusal.finish_reason.as_deref(), Some("content_filter"));
+        assert!(!refusal.saw_output);
+
+        let mut reasoned = Accumulator::default();
+        reasoned
+            .apply(
+                &json!({"choices":[{"delta":{"reasoning_content":"hmm"},"finish_reason":"stop"}]}),
+            )
+            .unwrap();
+        assert!(reasoned.saw_output);
+
+        let mut billed = Accumulator::default();
+        billed
+            .apply(&json!({"choices":[],"usage":{"completion_tokens":5}}))
+            .unwrap();
+        assert!(billed.saw_output);
+
+        assert_eq!(failure_cooldown("refusal (content_filter)"), 60);
+        assert_eq!(
+            failure_cooldown("deterministic empty response (0 output tokens)"),
+            45
+        );
+        assert_eq!(failure_cooldown("empty response"), 10);
+        assert_eq!(failure_cooldown("HTTP 429: Please try again in 12s"), 13);
     }
 }
