@@ -96,7 +96,9 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   file on the HUD's media stage.
 - `llm.rs` — OpenAI-compatible streaming, provider fallback in `providers`
   order (only before any text was shown; offline, only local models run),
-  cooldowns per provider _and model_ (`cool_key`), `nvidia::tune` and
+  cooldowns per provider _and model_ (`cool_key`, with `failure_cooldown`
+  benching `content_filter`/refusals 60 s and deterministic zero-output empties
+  45 s), `nvidia::tune` and
   `Provider.extra` merged into every request, context-budget fitting that
   preserves tool-call pairing, Gemini thought-signature adaptation,
   `vision()`. Uncensored mode swaps every chain for `Uncensored`.
@@ -126,8 +128,11 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   lookups noted at 2 and refused at 4, a just-succeeded side effect not run
   again (live controls, shell and MCP may repeat), declined calls not re-asked,
   2–4-call cycles noted at 3 laps. Notes ride in the result as `loop_guard`.
-- `args.rs` — tool-call argument parsing with lossless repairs; a truncated
-  object is refused, and the history only ever holds valid JSON.
+- `args.rs` — tool-call argument parsing with lossless repairs and
+  schema-guided coercion (`coerce`: stringified numbers/booleans/arrays/objects,
+  optional null stripping); a truncated object is refused, and the history
+  only ever holds valid JSON. Cross-harness aliases (`bash`, `grep`, `todo`,
+  `clarify`, etc.) fold in `agent::normalize_tool_name`.
 - `think.rs` — streaming scrubber for `<think>`-style reasoning blocks (in
   `llm::Accumulator`, also `vision`); `runaway.rs` — stops a stream stuck in a
   repetition loop (checked from 16 KB).
@@ -181,7 +186,9 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
 - `web.rs` — search through the user's AI tools first (`WebKeys`: Tavily,
   Exa, You.com, TinyFish, Firecrawl, Jina, in that order), then keyless
   (DuckDuckGo instant answer + lite links, Bing fallback, top 3 pages fetched
-  in parallel, Wikipedia last); `read_page` fetches directly and, when the
+  in parallel, Wikipedia last); `html_to_text` preserves Markdown structure
+  (headings, safe `http(s)` links, fenced code blocks, lists, tables);
+  `read_page` fetches directly and, when the
   text is thin (< 400 chars) and the address is public, re-reads through a
   reader tool. Every fetch and redirect hop passes the SSRF guard (public
   addresses only, pinned connection, 512 KB cap). `WebKeys` never prints.
@@ -223,8 +230,9 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   user's spelling via `with_vocabulary`). `autostart.rs` — start at login (XDG entry / Run key,
   `--background` starts in the tray).
 - `sys.rs` — verified wrappers: `wmctrl`/`xdotool` windows, `wpctl` volume,
-  gdbus brightness/MPRIS, `/proc` telemetry. All subprocess calls go through
-  `run`/`run_cmd` with hard timeouts.
+  `AudioDuck` (lowers speakers during listening/dictation when `Prefs.duck_audio`
+  is on and restores unless muted or changed), gdbus brightness/MPRIS, `/proc`
+  telemetry. All subprocess calls go through `run`/`run_cmd` with hard timeouts.
 - `team.rs` — the deep team behind the quick brain's `delegate` tool:
   planner (JSON plan) -> worker/coder (`team_schemas`: coding, skills, MCP)
   -> reviewer (judges the action log) -> one fix round -> optional lesson.
@@ -240,8 +248,11 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   merged read-only, the saved session.
 - `skills.rs` — SKILL.md from Darling's folder, ~/.agents, ~/.hermes,
   ~/.claude; patching an outside skill copies it into Darling's folder.
-  `index` feeds the quick prompt (own skills first); the curator archives
-  Darling's own skills unused for 30 days to `.archive/` (pinned exempt).
+  `scan_skill` blocks dangerous external/learned skills (unicode bidi, prompt
+  injection, credential exfiltration, destructive pipe-to-shell, config
+  persistence) and flags caution references. `index` feeds the quick prompt
+  (own skills first); the curator archives Darling's own skills unused for 30
+  days to `.archive/` (pinned exempt).
 - `mcp.rs` — stdio + streamable-HTTP MCP client; servers from
   ~/.config/darling/mcp.json and Hermes' config.yaml.
 - `watch.rs` — proactive heads-ups (battery, disk, RAM, CPU) with cooldowns.
@@ -370,8 +381,10 @@ bombs, `curl|sh` — never run, even approved) -> sensitive-path approval
 fields never touched) -> password managers and keyrings blacked out of
 screenshots and asked about before `ui` reads them (`safety::is_sensitive_window`)
 -> the user moving the mouse stops app work -> SSRF guard on web fetches ->
-secrets masked in tool results, spill files and the log (`safety::redact_secrets`)
--> background processes pass the same `shell_gate` and never get sudo -> audit log
+secrets masked in tool results, spill files and the log (`safety::redact_secrets`:
+keys, PEM blocks, credentialed URLs, connstrs, auth headers, JWTs)
+-> secret env vars scrubbed from child processes (`safety::scrub_child_env` in
+`run_shell`, `procs` and `mcp`) -> background processes pass the same `shell_gate` and never get sudo -> audit log
 (`~/.local/share/darling/actions.log`). On autopilot, the decision model's
 second look can only add an approval, never remove one.
 

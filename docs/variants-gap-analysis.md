@@ -88,6 +88,28 @@ checkpoint, subdirectory-hint and verify-on-stop modules.
 | LSP diagnostics, mixture-of-agents, side questions                                  | `lsp/`, `moa_loop.py`, `side_question.py`        | Not built: the team runs the project's own build and tests instead  |
 | Credential pools, prompt-cache warming, provider adapters, the messaging gateway    | `credential_pool/`, `prompt_cache_*`, `gateway/` | Not built: Darling uses OpenAI-compatible endpoints and one desktop |
 
+### Fourth pass (2026-12-25): full `~/Desktop/variants/core` audit
+
+Audited all five repositories in `~/Desktop/variants/core` (`codex-main`, `opencode-dev`,
+`hex-dev`, `hermes-agent-main`, `hermes-agent-self-evolution`) against Darling `v0.42.9`
+and implemented every remaining high-value gap that fits Darling's desktop architecture:
+
+| Item                                                              | Source                                                    | Status                                                                                   |
+| ----------------------------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Schema-guided tool-argument coercion & cross-harness aliases      | Hermes `arg_coercion.py`, OpenCode `tool-input-repair.ts` | Done: `args::coerce`, `agent::normalize_tool_name` (`bash`, `grep`, `todo`, etc.)        |
+| Child-process secret env scrubbing & deep output secret redaction | Codex `shell_environment.rs`, Hermes `redact_*.py`        | Done: `safety::scrub_child_env` (`run_shell`, `procs`, `mcp`), PEM/URL/connstr/hdr/JWT   |
+| Static skill security guard (safe / caution / dangerous)          | Hermes `skills_guard.py`                                  | Done: `skills::scan_skill` wired into `view` (external), `save`, and `patch`             |
+| Output audio ducking while listening and dictating                | Hex `output_ducking.rs`                                   | Done: `sys::AudioDuck`, `Prefs.duck_audio`, Settings _Lower audio while listening_       |
+| Structured HTML-to-Markdown web extraction                        | OpenCode `html-markdown.ts`                               | Done: `web::html_to_text` preserves headings, safe links, code blocks, lists, and tables |
+| Deterministic empty-response & refusal fast-fallback              | Hermes `empty_response_guard.py`                          | Done: `llm::Accumulator` tracks `finish_reason`/`saw_output`, smart `failure_cooldown`   |
+
+Intentionally out of scope for Darling's single-desktop architecture:
+`hermes-agent-self-evolution` (offline DSPy/GEPA optimization harness), `hex-dev`'s mobile
+keyboard/typing LM (`hex-typing`) and video/movie capture pipeline, `codex-main`'s
+`bwrap`/Windows sandbox service, Bazel build and WebRTC realtime stack, `opencode-dev`'s
+SQLite server/CodeMode/LSP stack, and `hermes-agent-main`'s multi-channel messaging
+gateway and credential pools.
+
 ## The projects
 
 | #    | Repo                                          |   Stars | Issues (open/closed) | Stack                                   | Last push         | What it is                                                                                                                                                         |

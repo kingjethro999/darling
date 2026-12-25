@@ -51,6 +51,34 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Curated release notes automation**: added `scripts/release_notes.py` and
   tests so GitHub Releases publish the matching `CHANGELOG.md` section
   instead of raw commit logs.
+- **Schema-guided tool-argument coercion & cross-harness aliases**
+  (`args::coerce`, `agent::normalize_tool_name`): repairs string-typed
+  numbers/booleans/JSON arrays/objects, strips optional nulls, and maps
+  common harness names (`bash`, `grep`, `glob`, `todo`, `clarify`, etc.)
+  when the target tool exists.
+- **Child-process secret env scrubbing & deep redaction**
+  (`safety::scrub_child_env`, `safety::redact_secrets`): strips API keys and
+  secret env vars from `run_shell`, background `process`, and MCP subprocesses
+  (keeping `SUDO_ASKPASS` and explicit MCP config envs), and masks PEM private
+  key blocks, credentialed URLs, connection-string passwords, HTTP
+  auth/cookie headers (preserving `$VAR` references), JWTs, and additional
+  key prefixes (`jina_`, `sk-tinyfish-`, `AQ.`).
+- **Static skill security guard** (`skills::scan_skill`): classifies skills
+  as `safe`, `caution`, or `dangerous` (invisible/bidi Unicode, prompt
+  injection, credential exfiltration, destructive pipe-to-shell, agent-config
+  persistence), blocking dangerous skills on `view` (external), `save`, and
+  `patch` and surfacing warnings on caution skills.
+- **Output audio ducking while listening and dictating** (`sys::AudioDuck`,
+  `Prefs.duck_audio`): lowers system output volume during voice capture and
+  dictation and restores it afterward unless muted or manually changed
+  (_Lower audio while listening_ in Settings).
+- **Structured HTML-to-Markdown web extraction** (`web::html_to_text`):
+  preserves headings, safe `http(s)` links, fenced `<pre><code>` blocks with
+  indentation intact, inline code, lists, blockquotes, and Markdown tables.
+- **Refusal & deterministic empty-response fast-fallback**
+  (`llm::Accumulator`, `llm::failure_cooldown`): tracks `finish_reason` and
+  output-token activity to bench `content_filter`/`refusal` responses (60 s)
+  and zero-output deterministic empties (45 s) for immediate fallback.
 
 ### Changed
 
