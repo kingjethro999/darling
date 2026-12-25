@@ -79,6 +79,30 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`llm::Accumulator`, `llm::failure_cooldown`): tracks `finish_reason` and
   output-token activity to bench `content_filter`/`refusal` responses (60 s)
   and zero-output deterministic empties (45 s) for immediate fallback.
+- **OpenUncensored provider & media suite** (`OPENUNCENSORED_API_KEY` /
+  `OU_API_KEY`): leaderboard quick/deep routing (`deepseek-v4.1-flash-1214-uncensored`,
+  `kimi-k3.1-pro-uncensored`, `ergo-uncensored`, `glm-5.3/5.4`, `qwen4`,
+  `muse-glimmer`), key check via `/v1/credits`, `ou-` secret redaction & env
+  scrubbing, `X-Title: Darling` header, uncensored image generation
+  (`z-image-turbo`), reference-based image editing (`qwen-image-3-edit` with
+  `qwen-edit-uncensored` fallback), and async image-to-video (`make_video`:
+  `minimax-h3-chili-image-to-video`, `ovi`, `wan-2.2`).
+- **JARVIS media stage upgrades**: season/episode query parsing and
+  folder-inferred season matching (`Game of Thrones/Season 8/06.mkv`),
+  spoken/colon/dot timestamps (`59:02`, `59.02`, `1:02:15`, `"59 minutes 2
+seconds"`), hands-free stage playback controls (`pause`, `play`, `go to
+59:02`, `skip forward 30 seconds`, `rewind`, `playback speed`, `close`),
+  and argv-safe local FFmpeg image/video editing (`edit_media`: trim, extract
+  frame/audio, resize, crop, rotate, flip, adjust, speed, mute, GIF, convert)
+  previewed straight on stage.
+- **Actionable terminal failure hints & semantic tool-result compaction**
+  (`safety::terminal_hint`, `llm::semantic_tool_stub`): attaches next-step
+  hints to failed `run_shell` calls and preserves exit codes plus trailing
+  error lines when earlier-turn tool results are compacted.
+- **Multilingual Whisper subtitle-credit stripping & CJK spacing cleanup**
+  (`voice::strip_trailing_credits`, `voice::tidy_cjk_spacing`): strips trailing
+  FR/DE/TR/RU/ZH credits (including Turkish `İ` normalization) and cleans
+  spurious Han/kana spacing while leaving Korean and Latin gaps intact.
 
 ### Changed
 

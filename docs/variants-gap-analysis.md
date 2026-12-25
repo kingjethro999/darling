@@ -110,6 +110,22 @@ keyboard/typing LM (`hex-typing`) and video/movie capture pipeline, `codex-main`
 SQLite server/CodeMode/LSP stack, and `hermes-agent-main`'s multi-channel messaging
 gateway and credential pools.
 
+### Fifth pass (2026-12-25): file-by-file core audit, OpenUncensored & JARVIS media
+
+Added full OpenUncensored support (chat, routing, vision, image generation/editing, and
+async image-to-video), upgraded Darling's built-in JARVIS media stage with season/episode
+search, hands-free playback control, and local FFmpeg editing, and ported three remaining
+file-level refinements from `~/Desktop/variants/core`:
+
+| Item                                                              | Source                                       | Status                                                                               |
+| ----------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------ |
+| OpenUncensored chat, leaderboard routing, image/edit/video APIs   | OpenUncensored docs                          | Done: `config.rs`, `keys.rs`, `specialists.rs`, `make_image`, `make_video`           |
+| Season/episode media search & live voice stage playback controls  | Darling JARVIS media stage                   | Done: `media::search_episode`, `parse_timestamp`, `MediaCmd`, `fastpath`, `media.ts` |
+| Argv-safe local FFmpeg image and video editing with stage preview | Darling JARVIS media stage                   | Done: `media::EditOp`, `build_ffmpeg_edit`, `edit_media` tool                        |
+| Actionable terminal failure hints                                 | Hermes `tools/terminal_hints.py`             | Done: `safety::terminal_hint` attached to failed `run_shell` results                 |
+| Semantic tool-result compaction stubs                             | Hermes `agent/context_compressor_prune.py`   | Done: `llm::semantic_tool_stub` in `fit_budget` preserving exit codes & error line   |
+| Multilingual subtitle-credit stripping & CJK spacing cleanup      | Hex `subtitle_credits.rs` & `cjk_spacing.rs` | Done: `voice::strip_trailing_credits` (FR/DE/TR/RU/ZH), `voice::tidy_cjk_spacing`    |
+
 ## The projects
 
 | #    | Repo                                          |   Stars | Issues (open/closed) | Stack                                   | Last push         | What it is                                                                                                                                                         |

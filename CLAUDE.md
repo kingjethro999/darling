@@ -59,7 +59,8 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   `local-model`; first with `DARLING_PREFER_LOCAL`). `Provider.deep` and
   `extra` (merged into the body). `Team::build`: NVIDIA's role chain
   (`nvidia::team`) first, then the OpenRouter team model, then the rest.
-  `Uncensored` (Venice's models, NoTrack, the keyless APIsFreeLLM unless
+  `Uncensored` (OpenUncensored's leaderboard quick/deep models with routing
+  strategy, Venice's models, NoTrack, the keyless APIsFreeLLM unless
   `DARLING_DISABLE_FREE_UNCENSORED`, then a local model): the only brains while
   `Prefs.uncensored` is on (the `set_uncensored` tool and the fast path switch
   it; `Uncensored::keyed` also joins the normal order). `Prefs` (name/voice/
@@ -85,20 +86,26 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   (`LANGUAGES`: only the 37 checked live; others answer in the wrong language
   without an error), the decision model (`safe_to_run_unasked`, the autopilot
   second look), Kumo predictions from CSV, FLUX images (`flux_aspect` maps to
-  the shapes it accepts) or Venice images, video (Super-VL), sound (Omni) and
+  the shapes it accepts), Venice images, OpenUncensored images/reference-based
+  editing/async image-to-video (`image_openuncensored`, `edit_image_openuncensored`,
+  `video_openuncensored`, `save_video`), video (Super-VL), sound (Omni) and
   quantum-calibration plots (Ising). 429s are retried once.
 - `dispatch.rs` — parallel sub-agents (max 4) for independent parts; code on
   the coder chain, the rest on the worker chain; a part sees only its brief,
   never gets `WITHHELD` tools (no agents within agents, no screen/keyboard,
   no memory writes); reports are joined. At most two dispatches a turn.
-- `media.rs` — `find_media` (media folders, Desktop, Documents, home,
-  plugged-in drives; episode numbers parsed, newest first) and `Shown`, the
-  file on the HUD's media stage.
+- `media.rs` — `find_media` / `search_episode` (media folders, Desktop,
+  Documents, home, plugged-in drives; parses season/episode from queries and
+  parent folders, newest first), `parse_timestamp` (`59:02`, `59.02`, spoken
+  durations), `MediaCmd` stage playback control (`pause`/`play`/`seek`/`skip`/
+  `rewind`/`speed`/`mute`/`fullscreen`), argv-safe `build_ffmpeg_edit` behind
+  `edit_media`, and `Shown`, the file on the HUD's media stage.
 - `llm.rs` — OpenAI-compatible streaming, provider fallback in `providers`
   order (only before any text was shown; offline, only local models run),
   cooldowns per provider _and model_ (`cool_key`, with `failure_cooldown`
   benching `content_filter`/refusals 60 s and deterministic zero-output empties
-  45 s), `nvidia::tune` and
+  45 s), `semantic_tool_stub` in `fit_budget` step 1 (preserving exit codes and
+  trailing error lines), `nvidia::tune` and
   `Provider.extra` merged into every request, context-budget fitting that
   preserves tool-call pairing, Gemini thought-signature adaptation,
   `vision()`. Uncensored mode swaps every chain for `Uncensored`.
@@ -176,8 +183,10 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   keep descriptions terse). Results from web, files, screen, apps, shell
   and MCP are wrapped in an UNTRUSTED DATA fence (`fence`). Every tool
   verifies by reading state back. `narration()` gives the spoken progress
-  phrase for slow tools. Specialist and media tools: `make_image` (shows the
-  picture via `Host::show_media`), `inspect_media`, `translate`, `predict`,
+  phrase for slow tools. Specialist and media tools: `make_image` (gen or
+  reference-based edit; shows via `Host::show_media`), `make_video`
+  (OpenUncensored image-to-video; plays on stage), `edit_media` (local FFmpeg
+  editing; previews on stage), `inspect_media`, `translate`, `predict`,
   `show`, `find_media`; `dispatch` is the loop's own (in `agent.rs`, like
   `delegate`), routed in by wording and for requests over 140 characters.
   `run_shell` on autopilot asks the decision model first (`second_look`): a
@@ -226,8 +235,8 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   (`LOCAL_STT_*`). `voice.rs` (from Hex) — capture with a dBFS VAD,
   `record_with_tail` for push-to-talk, silence trimming, the Whisper prompt
   (`whisper_prompt`: the wake word, then `Prefs.vocabulary`) and transcript
-  cleanup (wake word, prompt and vocabulary echoes, trailing credits, the
-  user's spelling via `with_vocabulary`). `autostart.rs` — start at login (XDG entry / Run key,
+  cleanup (wake word, prompt and vocabulary echoes, multilingual trailing
+  subtitle credits, `tidy_cjk_spacing`, the user's spelling via `with_vocabulary`). `autostart.rs` — start at login (XDG entry / Run key,
   `--background` starts in the tray).
 - `sys.rs` — verified wrappers: `wmctrl`/`xdotool` windows, `wpctl` volume,
   `AudioDuck` (lowers speakers during listening/dictation when `Prefs.duck_audio`
@@ -384,7 +393,8 @@ screenshots and asked about before `ui` reads them (`safety::is_sensitive_window
 secrets masked in tool results, spill files and the log (`safety::redact_secrets`:
 keys, PEM blocks, credentialed URLs, connstrs, auth headers, JWTs)
 -> secret env vars scrubbed from child processes (`safety::scrub_child_env` in
-`run_shell`, `procs` and `mcp`) -> background processes pass the same `shell_gate` and never get sudo -> audit log
+`run_shell`, `procs` and `mcp`) -> actionable failure hints (`safety::terminal_hint`
+on failed `run_shell`) -> background processes pass the same `shell_gate` and never get sudo -> audit log
 (`~/.local/share/darling/actions.log`). On autopilot, the decision model's
 second look can only add an approval, never remove one.
 
