@@ -462,6 +462,10 @@ pub enum Panels {
     Hover,
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// Preferences the user sets in the app. Never contains secrets.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -475,6 +479,9 @@ pub struct Prefs {
     pub autopilot: bool,
     /// After a spoken reply, keep listening briefly so the user can answer without the wake word.
     pub follow_up: bool,
+    /// Lower system output volume while listening or dictating, then restore it afterward.
+    #[serde(default = "yes")]
+    pub duck_audio: bool,
     pub spoken: bool,
     pub onboarded: bool,
     /// Learn from conversations in the background (memory and skills), like Hermes.
@@ -505,6 +512,7 @@ impl Default for Prefs {
             wake_sensitivity: WakeSensitivity::Medium,
             autopilot: true,
             follow_up: true,
+            duck_audio: true,
             spoken: true,
             onboarded: false,
             learning: true,

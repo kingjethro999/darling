@@ -333,6 +333,52 @@ pub async fn set_volume(percent: u32) -> Result<Volume, String> {
     }
 }
 
+/// Computes a ducked target volume while listening or dictating (Hex's `output_ducking.rs`).
+/// Returns `None` when muted or already quiet (<= 15%).
+pub fn duck_target(vol: &Volume, factor: f32) -> Option<u32> {
+    if vol.muted || vol.percent <= 15 {
+        return None;
+    }
+    let scaled = (vol.percent as f32 * factor.clamp(0.1, 0.8)).round() as u32;
+    Some(scaled.clamp(5, vol.percent.saturating_sub(5)))
+}
+
+/// Restores only if the output wasn't muted or manually adjusted by the user during capture.
+pub fn should_restore_duck(current: Option<&Volume>, lowered_to: u32) -> bool {
+    matches!(current, Some(v) if !v.muted && v.percent.abs_diff(lowered_to) <= 3)
+}
+
+/// Lowers system output volume during voice capture and restores it afterward.
+pub struct AudioDuck {
+    original: u32,
+    lowered_to: u32,
+    restored: bool,
+}
+
+impl AudioDuck {
+    pub async fn start(factor: f32) -> Option<Self> {
+        let vol = volume().await?;
+        let target = duck_target(&vol, factor)?;
+        set_volume(target).await.ok()?;
+        Some(Self {
+            original: vol.percent,
+            lowered_to: target,
+            restored: false,
+        })
+    }
+
+    pub async fn restore(&mut self) {
+        if self.restored {
+            return;
+        }
+        self.restored = true;
+        let current = volume().await;
+        if should_restore_duck(current.as_ref(), self.lowered_to) {
+            let _ = set_volume(self.original).await;
+        }
+    }
+}
+
 pub async fn set_mute(mute: bool) -> Result<Volume, String> {
     #[cfg(windows)]
     return match crate::win::set_mute(mute).await {
@@ -820,5 +866,68 @@ mod tests {
         let md = "({'xesam:title': <'Song Name'>, 'xesam:artist': <['Band']>},)";
         assert_eq!(quoted_after(md, "'xesam:title': <"), "Song Name");
         assert_eq!(quoted_after(md, "'xesam:artist': <["), "Band");
+    }
+
+    #[test]
+    fn audio_ducking_skips_quiet_or_muted_and_respects_user_changes() {
+        assert_eq!(
+            duck_target(
+                &Volume {
+                    percent: 80,
+                    muted: false
+                },
+                0.25
+            ),
+            Some(20)
+        );
+        assert_eq!(
+            duck_target(
+                &Volume {
+                    percent: 15,
+                    muted: false
+                },
+                0.25
+            ),
+            None
+        );
+        assert_eq!(
+            duck_target(
+                &Volume {
+                    percent: 60,
+                    muted: true
+                },
+                0.25
+            ),
+            None
+        );
+        assert!(should_restore_duck(
+            Some(&Volume {
+                percent: 20,
+                muted: false
+            }),
+            20
+        ));
+        assert!(should_restore_duck(
+            Some(&Volume {
+                percent: 22,
+                muted: false
+            }),
+            20
+        ));
+        assert!(!should_restore_duck(
+            Some(&Volume {
+                percent: 50,
+                muted: false
+            }),
+            20
+        ));
+        assert!(!should_restore_duck(
+            Some(&Volume {
+                percent: 20,
+                muted: true
+            }),
+            20
+        ));
+        assert!(!should_restore_duck(None, 20));
     }
 }

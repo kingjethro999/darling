@@ -85,6 +85,7 @@ interface Prefs {
   /** The user's own words on how Darling should be (SOUL.md). */
   persona?: string;
   follow_up: boolean;
+  duck_audio?: boolean;
   spoken: boolean;
   onboarded: boolean;
   admin: boolean;
@@ -1073,6 +1074,7 @@ async function savePrefs(
       | "learning"
       | "proactive"
       | "follow_up"
+      | "duck_audio"
       | "spoken"
       | "onboarded"
       | "mic"
@@ -1207,6 +1209,7 @@ function applyPrefs(p: Prefs) {
   $<HTMLInputElement>("#set-wake").disabled = !p.wake_ready;
   $<HTMLInputElement>("#set-spoken").checked = p.spoken;
   $<HTMLInputElement>("#set-follow").checked = p.follow_up;
+  $<HTMLInputElement>("#set-duck").checked = p.duck_audio ?? true;
   $<HTMLInputElement>("#set-autopilot").checked = p.autopilot;
   $<HTMLInputElement>("#set-learning").checked = p.learning;
   $<HTMLInputElement>("#set-proactive").checked = p.proactive;
@@ -1687,6 +1690,10 @@ $<HTMLInputElement>("#set-spoken").addEventListener(
 $<HTMLInputElement>("#set-follow").addEventListener(
   "change",
   (e) => void savePrefs({ follow_up: (e.target as HTMLInputElement).checked }),
+);
+$<HTMLInputElement>("#set-duck").addEventListener(
+  "change",
+  (e) => void savePrefs({ duck_audio: (e.target as HTMLInputElement).checked }),
 );
 $<HTMLInputElement>("#set-autopilot").addEventListener(
   "change",

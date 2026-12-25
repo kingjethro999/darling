@@ -771,6 +771,7 @@ struct PrefsView {
     wake_sensitivity: WakeSensitivity,
     autopilot: bool,
     follow_up: bool,
+    duck_audio: bool,
     spoken: bool,
     onboarded: bool,
     learning: bool,
@@ -807,6 +808,7 @@ fn view(st: &AppState, p: &Prefs) -> PrefsView {
         wake_sensitivity: p.wake_sensitivity,
         autopilot: p.autopilot,
         follow_up: p.follow_up,
+        duck_audio: p.duck_audio,
         spoken: p.spoken,
         onboarded: p.onboarded,
         learning: p.learning,
@@ -847,6 +849,7 @@ struct PrefsPatch {
     wake_sensitivity: Option<WakeSensitivity>,
     autopilot: Option<bool>,
     follow_up: Option<bool>,
+    duck_audio: Option<bool>,
     spoken: Option<bool>,
     onboarded: Option<bool>,
     learning: Option<bool>,
@@ -941,6 +944,9 @@ fn save_prefs(app: AppHandle, patch: PrefsPatch) -> Result<PrefsView, String> {
             }
             if let Some(f) = patch.follow_up {
                 p.follow_up = f;
+            }
+            if let Some(d) = patch.duck_audio {
+                p.duck_audio = d;
             }
             if let Some(s) = patch.spoken {
                 p.spoken = s;
@@ -1402,7 +1408,15 @@ fn start_dictation(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let st = app.state::<AppState>();
         let device = mic_device(&app).await;
+        let mut duck = if st.cfg.prefs().duck_audio {
+            sys::AudioDuck::start(0.25).await
+        } else {
+            None
+        };
         let cap = voice::record_with_tail(device.as_deref(), rx, |_| {}).await;
+        if let Some(ref mut d) = duck {
+            d.restore().await;
+        }
         let text = match cap {
             Ok(c) if c.mic_silent() => {
                 Err("Your microphone is sending silence; nothing was dictated.".to_string())
@@ -1520,6 +1534,11 @@ fn spawn_voice_session(
         );
         let level_app = app.clone();
         let last = Mutex::new(std::time::Instant::now());
+        let mut duck = if st.cfg.prefs().duck_audio {
+            sys::AudioDuck::start(0.25).await
+        } else {
+            None
+        };
         let cap = voice::capture(&mut mic, rx, vad, prefix, true, move |level| {
             let mut l = lock(&last);
             if l.elapsed() >= Duration::from_millis(33) {
@@ -1529,6 +1548,9 @@ fn spawn_voice_session(
         })
         .await;
         mic.close().await;
+        if let Some(ref mut d) = duck {
+            d.restore().await;
+        }
         lock(&st.recording).take();
         let result = match cap {
             Ok(cap) if cap.mic_silent() && source != Source::FollowUp => Err(

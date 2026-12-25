@@ -149,6 +149,7 @@ function preview(): Backend {
     learning: true,
     proactive: true,
     follow_up: true,
+    duck_audio: true,
     spoken: true,
     onboarded: false,
     admin: false,
