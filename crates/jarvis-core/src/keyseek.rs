@@ -396,7 +396,7 @@ impl Seeker<'_> {
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs());
         let source = match path.strip_prefix(self.home) {
-            Ok(rel) => format!("~/{}", rel.display()),
+            Ok(rel) => format!("~/{}", rel.to_string_lossy().replace('\\', "/")),
             Err(_) => path.display().to_string(),
         };
         let text = Zeroizing::new(text);

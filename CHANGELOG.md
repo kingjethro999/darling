@@ -8,7 +8,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.44.4] - 2026-12-25
+## [0.44.5] - 2026-12-26
 
 ### Added
 
@@ -130,6 +130,9 @@ seconds"`), hands-free stage playback controls (`pause`, `play`, `go to
 - Hardened `ui` and feed labels for background processes, questions, and
   patches, and ensured background processes are marked ended immediately on
   exit.
+- Normalized home-relative `keyseek` paths to `/` on Windows and explicitly
+  linked `clang_rt.osx` in `src-tauri/build.rs` on macOS so LTO release
+  builds link ONNX Runtime's CoreML objects cleanly.
 
 ## [0.33.3] - 2026-12-17
 
@@ -255,8 +258,8 @@ seconds"`), hands-free stage playback controls (`pause`, `play`, `go to
 
 - Initial import of the Darling desktop assistant codebase.
 
-[Unreleased]: https://github.com/kingjethro999/darling/compare/v0.44.4...HEAD
-[0.44.4]: https://github.com/kingjethro999/darling/compare/v0.33.3...v0.44.4
+[Unreleased]: https://github.com/kingjethro999/darling/compare/v0.44.5...HEAD
+[0.44.5]: https://github.com/kingjethro999/darling/compare/v0.33.3...v0.44.5
 [0.33.3]: https://github.com/kingjethro999/darling/compare/v0.29.3...v0.33.3
 [0.29.3]: https://github.com/kingjethro999/darling/compare/v0.27.0...v0.29.3
 [0.27.0]: https://github.com/kingjethro999/darling/compare/v0.26.7...v0.27.0
