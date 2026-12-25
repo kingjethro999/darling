@@ -469,6 +469,11 @@ pub fn schemas() -> Value {
             json!({"type":"object","properties":{"image":{"type":"string"},"prompt":{"type":"string"},"seconds":{"type":"number"},"resolution":{"type":"string"},"model":{"type":"string","enum":["minimax-h3-chili-image-to-video","ovi-image-to-video","wan-2.2-enhanced-image-to-video"]}},"required":["image","prompt"]})
         ),
         f(
+            "edit_media",
+            "Edit a local image/video with FFmpeg and open the result in Darling. path defaults to \"current\" (on stage). op: trim, extract_frame, extract_audio, resize, crop, rotate, flip, adjust, speed, mute, to_gif, convert.",
+            serde_json::from_str(r#"{"type":"object","properties":{"path":{"type":"string"},"op":{"type":"string","enum":["trim","extract_frame","extract_audio","resize","crop","rotate","flip","adjust","speed","mute","to_gif","convert"]},"start":{"type":["number","string"]},"end":{"type":["number","string"]},"duration":{"type":"number"},"at":{"type":["number","string"]},"width":{"type":"number"},"height":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"degrees":{"type":"number"},"direction":{"type":"string","enum":["horizontal","vertical"]},"brightness":{"type":"number"},"contrast":{"type":"number"},"saturation":{"type":"number"},"grayscale":{"type":"boolean"},"blur":{"type":"number"},"sharpen":{"type":"boolean"},"factor":{"type":"number"},"fps":{"type":"number"},"format":{"type":"string"},"reencode":{"type":"boolean"}},"required":["op"]}"#).expect("valid edit_media schema")
+        ),
+        f(
             "inspect_media",
             "Watch a video or listen to a sound file and answer about it: what happens, who says what, find a moment. Looks at 90 s of video (with its speech) or 10 min of audio from start (seconds). expert=quantum reads quantum-calibration plots (spectroscopy, Rabi, T1/T2).",
             json!({"type":"object","properties":{"path":{"type":"string"},"question":{"type":"string"},"start":{"type":"number"},"expert":{"type":"string","enum":["quantum"]}},"required":["path","question"]})
@@ -848,6 +853,34 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         ],
     ),
     (
+        &["edit_media"],
+        &[
+            "crop",
+            "resize",
+            "trim",
+            "cut the video",
+            "rotate",
+            "flip",
+            "grayscale",
+            "black and white",
+            "blur",
+            "sharpen",
+            "brightness",
+            "contrast",
+            "ffmpeg",
+            "to gif",
+            "make a gif",
+            "extract frame",
+            "screenshot from video",
+            "extract audio",
+            "convert",
+            "edit the photo",
+            "edit the image",
+            "edit the picture",
+            "edit the video",
+        ],
+    ),
+    (
         &["make_video"],
         &[
             "animate",
@@ -1162,6 +1195,7 @@ pub fn narration(name: &str, a: &Value) -> Option<String> {
         "web_search" => format!("Checking the web for {}", short("query")),
         "make_image" => "Making the picture".into(),
         "make_video" => "Animating your image into a video".into(),
+        "edit_media" => "Editing with FFmpeg".into(),
         "process" => match s(a, "action") {
             Some("start") => format!(
                 "Starting {}",
@@ -1484,6 +1518,7 @@ impl Tools {
             "undo" => self.undo_tool(a).await,
             "make_image" => self.make_image(a).await,
             "make_video" => self.make_video(a).await,
+            "edit_media" => self.edit_media(a).await,
             "show" => self.show(a),
             "find_media" => self.find_media(a).await,
             "inspect_media" => self.inspect_media(a).await,
@@ -3710,6 +3745,224 @@ impl Tools {
             return err("Darling's screen isn't available; open it with open_path instead.");
         }
         json!({ "ok": true, "on_screen": true, "kind": shown.kind, "title": shown.title, "start": start })
+    }
+
+    /// Edits a local image or video directly with FFmpeg (no shell) and displays the result
+    /// on Darling's media stage.
+    async fn edit_media(&self, a: &Value) -> Value {
+        use crate::media::{EditOp, FlipDir, build_ffmpeg_edit, parse_timestamp};
+        let raw_path = s(a, "path").unwrap_or("current");
+        let input = if raw_path.eq_ignore_ascii_case("current") {
+            match self.host.shown_media() {
+                Some(p) => p,
+                None => return err("Nothing is currently open on Darling's stage; pass path."),
+            }
+        } else {
+            expand_path(raw_path)
+        };
+        if !input.is_file() {
+            return err(format!("Media file not found: {}", input.display()));
+        }
+        let Some(in_kind) = crate::specialists::media_kind(&input) else {
+            return err("That isn't a supported image, video, or audio file.");
+        };
+        if !self.may_read(&input).await {
+            return denied();
+        }
+        let ts = |key: &str| n(a, key).or_else(|| s(a, key).and_then(parse_timestamp));
+        let op_name = s(a, "op").unwrap_or("");
+        let (op, default_ext, out_kind) = match op_name {
+            "trim" => (
+                EditOp::Trim {
+                    start: ts("start"),
+                    end: ts("end"),
+                    duration: n(a, "duration"),
+                    reencode: b(a, "reencode").unwrap_or(false),
+                },
+                input
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("mp4")
+                    .to_string(),
+                in_kind,
+            ),
+            "extract_frame" => (
+                EditOp::ExtractFrame {
+                    at: ts("at").or_else(|| ts("start")).unwrap_or(0.0),
+                },
+                "png".into(),
+                crate::specialists::MediaKind::Image,
+            ),
+            "extract_audio" => (
+                EditOp::ExtractAudio,
+                s(a, "format").unwrap_or("mp3").to_string(),
+                crate::specialists::MediaKind::Audio,
+            ),
+            "resize" => (
+                EditOp::Resize {
+                    width: n(a, "width").map(|v| v.round().max(1.0) as u32),
+                    height: n(a, "height").map(|v| v.round().max(1.0) as u32),
+                },
+                input
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("png")
+                    .to_string(),
+                in_kind,
+            ),
+            "crop" => (
+                EditOp::Crop {
+                    width: n(a, "width").unwrap_or(0.0).round().max(0.0) as u32,
+                    height: n(a, "height").unwrap_or(0.0).round().max(0.0) as u32,
+                    x: n(a, "x").unwrap_or(0.0).round().max(0.0) as u32,
+                    y: n(a, "y").unwrap_or(0.0).round().max(0.0) as u32,
+                },
+                input
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("png")
+                    .to_string(),
+                in_kind,
+            ),
+            "rotate" => (
+                EditOp::Rotate {
+                    degrees: n(a, "degrees").unwrap_or(90.0).round() as u16,
+                },
+                input
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("png")
+                    .to_string(),
+                in_kind,
+            ),
+            "flip" => {
+                let dir = if s(a, "direction").is_some_and(|d| d.eq_ignore_ascii_case("vertical")) {
+                    FlipDir::Vertical
+                } else {
+                    FlipDir::Horizontal
+                };
+                (
+                    EditOp::Flip { direction: dir },
+                    input
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("png")
+                        .to_string(),
+                    in_kind,
+                )
+            }
+            "adjust" => (
+                EditOp::Adjust {
+                    brightness: n(a, "brightness").map(|v| v as f32),
+                    contrast: n(a, "contrast").map(|v| v as f32),
+                    saturation: n(a, "saturation").map(|v| v as f32),
+                    grayscale: b(a, "grayscale").unwrap_or(false),
+                    blur: n(a, "blur").map(|v| v as f32),
+                    sharpen: b(a, "sharpen").unwrap_or(false),
+                },
+                input
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("png")
+                    .to_string(),
+                in_kind,
+            ),
+            "speed" => (
+                EditOp::Speed {
+                    factor: n(a, "factor").unwrap_or(1.5) as f32,
+                },
+                input
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("mp4")
+                    .to_string(),
+                in_kind,
+            ),
+            "mute" => (
+                EditOp::Mute,
+                input
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("mp4")
+                    .to_string(),
+                in_kind,
+            ),
+            "to_gif" => (
+                EditOp::ToGif {
+                    fps: n(a, "fps").unwrap_or(12.0).round() as u32,
+                    width: n(a, "width").unwrap_or(480.0).round() as u32,
+                },
+                "gif".into(),
+                crate::specialists::MediaKind::Image,
+            ),
+            "convert" => {
+                let fmt = s(a, "format")
+                    .unwrap_or("mp4")
+                    .trim_start_matches('.')
+                    .to_ascii_lowercase();
+                let k = crate::specialists::media_kind(Path::new(&format!("x.{fmt}")))
+                    .unwrap_or(in_kind);
+                (EditOp::Convert, fmt, k)
+            }
+            _ => return err("Unknown op for edit_media."),
+        };
+        let ext = s(a, "format")
+            .map(|f| f.trim_start_matches('.').to_ascii_lowercase())
+            .filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric()))
+            .unwrap_or(default_ext);
+        let dir = match out_kind {
+            crate::specialists::MediaKind::Image => dirs::picture_dir()
+                .or_else(|| dirs::home_dir().map(|h| h.join("Pictures")))
+                .map(|p| p.join("Darling")),
+            _ => dirs::video_dir()
+                .or_else(|| dirs::home_dir().map(|h| h.join("Videos")))
+                .map(|p| p.join("Darling")),
+        }
+        .unwrap_or_else(std::env::temp_dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return err(format!("Couldn't create output folder: {e}"));
+        }
+        let stem = input
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "media".into());
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let output = dir.join(format!("{stem}-{op_name}-{stamp}.{ext}"));
+        let args = match build_ffmpeg_edit(&input, &output, &op) {
+            Ok(a) => a,
+            Err(e) => return err(format!("{e:#}")),
+        };
+        let mut cmd = tokio::process::Command::new("ffmpeg");
+        cmd.args(&args);
+        safety::scrub_child_env(&mut cmd);
+        let res = run_cmd(cmd, Duration::from_secs(180), None, None).await;
+        if !res.ok {
+            let msg = if res.stderr.trim().is_empty() {
+                "FFmpeg failed."
+            } else {
+                res.stderr.trim()
+            };
+            return err(format!("FFmpeg error: {}", clip(msg, 400)));
+        }
+        let bytes = std::fs::metadata(&output).map(|m| m.len()).unwrap_or(0);
+        if bytes == 0 {
+            return err("FFmpeg produced an empty output file.");
+        }
+        let shown = self.host.show_media(&crate::media::Shown {
+            kind: crate::media::kind_name(out_kind),
+            title: crate::media::title_of(&output),
+            caption: Some(format!("Edited ({op_name})")),
+            path: output.clone(),
+            start: 0.0,
+        });
+        json!({
+            "ok": true,
+            "verified": true,
+            "op": op_name,
+            "path": output,
+            "bytes": bytes,
+            "on_screen": shown
+        })
     }
 
     /// Finds the user's media by name, newest episode first (or filtered by season/episode).

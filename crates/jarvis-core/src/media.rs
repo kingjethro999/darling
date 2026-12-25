@@ -26,6 +26,303 @@ pub enum MediaCmd {
     Fullscreen { on: bool },
 }
 
+/// Horizontal or vertical flip direction for FFmpeg edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlipDir {
+    Horizontal,
+    Vertical,
+}
+
+/// Supported argv-safe local FFmpeg image and video edit operations.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditOp {
+    Trim {
+        start: Option<f64>,
+        end: Option<f64>,
+        duration: Option<f64>,
+        reencode: bool,
+    },
+    ExtractFrame {
+        at: f64,
+    },
+    ExtractAudio,
+    Resize {
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    Crop {
+        width: u32,
+        height: u32,
+        x: u32,
+        y: u32,
+    },
+    Rotate {
+        degrees: u16,
+    },
+    Flip {
+        direction: FlipDir,
+    },
+    Adjust {
+        brightness: Option<f32>,
+        contrast: Option<f32>,
+        saturation: Option<f32>,
+        grayscale: bool,
+        blur: Option<f32>,
+        sharpen: bool,
+    },
+    Speed {
+        factor: f32,
+    },
+    Mute,
+    ToGif {
+        fps: u32,
+        width: u32,
+    },
+    Convert,
+}
+
+fn atempo_chain(factor: f32) -> String {
+    let mut rem = factor.clamp(0.25, 4.0) as f64;
+    let mut parts = Vec::new();
+    while rem > 2.0 + 1e-6 {
+        parts.push("atempo=2.0".to_string());
+        rem /= 2.0;
+    }
+    while rem < 0.5 - 1e-6 {
+        parts.push("atempo=0.5".to_string());
+        rem /= 0.5;
+    }
+    parts.push(format!("atempo={rem:.4}"));
+    parts.join(",")
+}
+
+/// Builds an argv vector for `ffmpeg` without any shell interpolation.
+pub fn build_ffmpeg_edit(input: &Path, output: &Path, op: &EditOp) -> anyhow::Result<Vec<String>> {
+    let in_s = input.to_string_lossy().into_owned();
+    let out_s = output.to_string_lossy().into_owned();
+    let is_image = media_kind(input) == Some(MediaKind::Image);
+    let mut args = vec![
+        "-y".into(),
+        "-nostdin".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+    ];
+    match op {
+        EditOp::Trim {
+            start,
+            end,
+            duration,
+            reencode,
+        } => {
+            if let Some(s) = start {
+                args.extend(["-ss".into(), format!("{:.3}", s.max(0.0))]);
+            }
+            args.extend(["-i".into(), in_s]);
+            if let Some(d) = duration {
+                args.extend(["-t".into(), format!("{:.3}", d.max(0.05))]);
+            } else if let Some(e) = end {
+                let s = start.unwrap_or(0.0).max(0.0);
+                if *e <= s {
+                    anyhow::bail!("Trim end must be greater than start.");
+                }
+                args.extend(["-t".into(), format!("{:.3}", e - s)]);
+            }
+            if *reencode {
+                args.extend([
+                    "-c:v".into(),
+                    "libx264".into(),
+                    "-pix_fmt".into(),
+                    "yuv420p".into(),
+                    "-c:a".into(),
+                    "aac".into(),
+                ]);
+            } else {
+                args.extend(["-c".into(), "copy".into()]);
+            }
+        }
+        EditOp::ExtractFrame { at } => {
+            args.extend([
+                "-ss".into(),
+                format!("{:.3}", at.max(0.0)),
+                "-i".into(),
+                in_s,
+                "-frames:v".into(),
+                "1".into(),
+            ]);
+        }
+        EditOp::ExtractAudio => {
+            args.extend(["-i".into(), in_s, "-vn".into()]);
+            match output
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("wav") => args.extend(["-c:a".into(), "pcm_s16le".into()]),
+                Some("m4a") => {
+                    args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()])
+                }
+                _ => args.extend([
+                    "-c:a".into(),
+                    "libmp3lame".into(),
+                    "-q:a".into(),
+                    "2".into(),
+                ]),
+            }
+        }
+        EditOp::Resize { width, height } => {
+            let (Some(w), h) = (*width, *height) else {
+                let Some(h) = *height else {
+                    anyhow::bail!("Resize needs width or height.");
+                };
+                let w_expr = if is_image { "-1" } else { "-2" };
+                args.extend([
+                    "-i".into(),
+                    in_s,
+                    "-vf".into(),
+                    format!("scale={w_expr}:{h}"),
+                ]);
+                if !is_image {
+                    args.extend(["-c:a".into(), "copy".into()]);
+                }
+                args.push(out_s);
+                return Ok(args);
+            };
+            let h_expr = match h {
+                Some(hv) => hv.to_string(),
+                None if is_image => "-1".into(),
+                None => "-2".into(),
+            };
+            args.extend([
+                "-i".into(),
+                in_s,
+                "-vf".into(),
+                format!("scale={w}:{h_expr}"),
+            ]);
+            if !is_image {
+                args.extend(["-c:a".into(), "copy".into()]);
+            }
+        }
+        EditOp::Crop {
+            width,
+            height,
+            x,
+            y,
+        } => {
+            if *width == 0 || *height == 0 {
+                anyhow::bail!("Crop width and height must be positive.");
+            }
+            args.extend([
+                "-i".into(),
+                in_s,
+                "-vf".into(),
+                format!("crop={width}:{height}:{x}:{y}"),
+            ]);
+            if !is_image {
+                args.extend(["-c:a".into(), "copy".into()]);
+            }
+        }
+        EditOp::Rotate { degrees } => {
+            let vf = match degrees {
+                90 => "transpose=1",
+                180 => "transpose=2,transpose=2",
+                270 => "transpose=2",
+                _ => anyhow::bail!("Rotate degrees must be 90, 180, or 270."),
+            };
+            args.extend(["-i".into(), in_s, "-vf".into(), vf.into()]);
+            if !is_image {
+                args.extend(["-c:a".into(), "copy".into()]);
+            }
+        }
+        EditOp::Flip { direction } => {
+            let vf = match direction {
+                FlipDir::Horizontal => "hflip",
+                FlipDir::Vertical => "vflip",
+            };
+            args.extend(["-i".into(), in_s, "-vf".into(), vf.into()]);
+            if !is_image {
+                args.extend(["-c:a".into(), "copy".into()]);
+            }
+        }
+        EditOp::Adjust {
+            brightness,
+            contrast,
+            saturation,
+            grayscale,
+            blur,
+            sharpen,
+        } => {
+            let mut filters = Vec::new();
+            if brightness.is_some() || contrast.is_some() || saturation.is_some() {
+                let mut eq = Vec::new();
+                if let Some(b) = brightness {
+                    eq.push(format!("brightness={:.3}", b.clamp(-1.0, 1.0)));
+                }
+                if let Some(c) = contrast {
+                    eq.push(format!("contrast={:.3}", c.clamp(0.1, 3.0)));
+                }
+                if let Some(s) = saturation {
+                    eq.push(format!("saturation={:.3}", s.clamp(0.0, 3.0)));
+                }
+                filters.push(format!("eq={}", eq.join(":")));
+            }
+            if *grayscale {
+                filters.push("hue=s=0".into());
+            }
+            if let Some(r) = blur {
+                let rad = r.clamp(0.5, 20.0).round() as u32;
+                filters.push(format!("boxblur={rad}:1"));
+            }
+            if *sharpen {
+                filters.push("unsharp=5:5:1.0:5:5:0.0".into());
+            }
+            if filters.is_empty() {
+                anyhow::bail!(
+                    "Adjust needs at least one of brightness, contrast, saturation, grayscale, blur, or sharpen."
+                );
+            }
+            args.extend(["-i".into(), in_s, "-vf".into(), filters.join(",")]);
+            if !is_image {
+                args.extend(["-c:a".into(), "copy".into()]);
+            }
+        }
+        EditOp::Speed { factor } => {
+            let f = factor.clamp(0.25, 4.0);
+            args.extend([
+                "-i".into(),
+                in_s,
+                "-filter:v".into(),
+                format!("setpts={:.4}*PTS", 1.0 / f),
+                "-filter:a".into(),
+                atempo_chain(f),
+            ]);
+        }
+        EditOp::Mute => {
+            args.extend([
+                "-i".into(),
+                in_s,
+                "-c:v".into(),
+                "copy".into(),
+                "-an".into(),
+            ]);
+        }
+        EditOp::ToGif { fps, width } => {
+            let fps = (*fps).clamp(1, 30);
+            let width = (*width).clamp(120, 1280);
+            let fc = format!(
+                "fps={fps},scale={width}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
+            );
+            args.extend(["-i".into(), in_s, "-vf".into(), fc]);
+        }
+        EditOp::Convert => {
+            args.extend(["-i".into(), in_s]);
+        }
+    }
+    args.push(out_s);
+    Ok(args)
+}
+
 /// Parses spoken or typed timestamps into seconds:
 /// `"59:02"` → 3542, `"1:02:15"` → 3735, `"59.02"` → 3542 (mm.ss when 2 digits < 60),
 /// `"59m 2s"` / `"59 minutes 2 seconds"` / `"1 hour 5 minutes"` / `"90s"` / `"120"`.
@@ -598,5 +895,114 @@ mod tests {
         assert_eq!(parse_timestamp("90s"), Some(90.0));
         assert_eq!(parse_timestamp("120"), Some(120.0));
         assert_eq!(parse_timestamp("not a time"), None);
+    }
+
+    #[test]
+    fn builds_safe_ffmpeg_edit_argv() {
+        let vid = Path::new("/tmp/in.mp4");
+        let img = Path::new("/tmp/in.png");
+
+        let trim = build_ffmpeg_edit(
+            vid,
+            Path::new("/tmp/out.mp4"),
+            &EditOp::Trim {
+                start: Some(10.0),
+                end: Some(25.0),
+                duration: None,
+                reencode: false,
+            },
+        )
+        .unwrap();
+        assert!(trim.contains(&"-ss".into()) && trim.contains(&"10.000".into()));
+        assert!(trim.contains(&"-t".into()) && trim.contains(&"15.000".into()));
+        assert!(trim.contains(&"copy".into()));
+
+        let frame = build_ffmpeg_edit(
+            vid,
+            Path::new("/tmp/frame.png"),
+            &EditOp::ExtractFrame { at: 59.5 },
+        )
+        .unwrap();
+        assert!(frame.contains(&"-frames:v".into()) && frame.contains(&"59.500".into()));
+
+        let resize = build_ffmpeg_edit(
+            vid,
+            Path::new("/tmp/r.mp4"),
+            &EditOp::Resize {
+                width: Some(1280),
+                height: None,
+            },
+        )
+        .unwrap();
+        assert!(resize.contains(&"scale=1280:-2".into()));
+
+        let crop = build_ffmpeg_edit(
+            img,
+            Path::new("/tmp/c.png"),
+            &EditOp::Crop {
+                width: 400,
+                height: 300,
+                x: 10,
+                y: 20,
+            },
+        )
+        .unwrap();
+        assert!(crop.contains(&"crop=400:300:10:20".into()));
+
+        let rot = build_ffmpeg_edit(
+            img,
+            Path::new("/tmp/rot.png"),
+            &EditOp::Rotate { degrees: 90 },
+        )
+        .unwrap();
+        assert!(rot.contains(&"transpose=1".into()));
+
+        let adj = build_ffmpeg_edit(
+            img,
+            Path::new("/tmp/adj.png"),
+            &EditOp::Adjust {
+                brightness: Some(0.1),
+                contrast: Some(1.2),
+                saturation: None,
+                grayscale: true,
+                blur: Some(2.0),
+                sharpen: true,
+            },
+        )
+        .unwrap();
+        let vf = adj.iter().find(|a| a.contains("eq=")).unwrap();
+        assert!(vf.contains("hue=s=0") && vf.contains("boxblur=2:1") && vf.contains("unsharp"));
+
+        let spd = build_ffmpeg_edit(vid, Path::new("/tmp/s.mp4"), &EditOp::Speed { factor: 4.0 })
+            .unwrap();
+        assert!(spd.iter().any(|a| a.contains("atempo=2.0,atempo=2.0000")));
+
+        let mute = build_ffmpeg_edit(vid, Path::new("/tmp/m.mp4"), &EditOp::Mute).unwrap();
+        assert!(mute.contains(&"-an".into()));
+
+        let gif = build_ffmpeg_edit(
+            vid,
+            Path::new("/tmp/g.gif"),
+            &EditOp::ToGif {
+                fps: 12,
+                width: 480,
+            },
+        )
+        .unwrap();
+        assert!(gif.iter().any(|a| a.contains("palettegen")));
+
+        assert!(
+            build_ffmpeg_edit(
+                vid,
+                Path::new("/tmp/bad.mp4"),
+                &EditOp::Trim {
+                    start: Some(10.0),
+                    end: Some(5.0),
+                    duration: None,
+                    reencode: false,
+                }
+            )
+            .is_err()
+        );
     }
 }
