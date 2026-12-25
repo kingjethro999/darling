@@ -12,6 +12,126 @@ use serde::Serialize;
 
 use crate::specialists::{MediaKind, media_kind};
 
+/// Commands sent to Darling's built-in media stage (`<video>` / `<audio>`).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum MediaCmd {
+    Pause,
+    Play,
+    Toggle,
+    Seek { seconds: f64 },
+    SeekBy { delta: f64 },
+    Rate { speed: f64 },
+    Mute { muted: bool },
+    Fullscreen { on: bool },
+}
+
+/// Parses spoken or typed timestamps into seconds:
+/// `"59:02"` → 3542, `"1:02:15"` → 3735, `"59.02"` → 3542 (mm.ss when 2 digits < 60),
+/// `"59m 2s"` / `"59 minutes 2 seconds"` / `"1 hour 5 minutes"` / `"90s"` / `"120"`.
+pub fn parse_timestamp(raw: &str) -> Option<f64> {
+    static HMS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(\d{1,2}):(\d{1,2}):(\d{2})$").unwrap());
+    static MS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,3}):(\d{2})$").unwrap());
+    static DOT_MS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,3})\.(\d{2})$").unwrap());
+    static WORDS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b")
+            .unwrap()
+    });
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(c) = HMS.captures(s) {
+        let h: u64 = c[1].parse().ok()?;
+        let m: u64 = c[2].parse().ok()?;
+        let sec: u64 = c[3].parse().ok()?;
+        return (m < 60 && sec < 60).then_some((h * 3600 + m * 60 + sec) as f64);
+    }
+    if let Some(c) = MS.captures(s) {
+        let m: u64 = c[1].parse().ok()?;
+        let sec: u64 = c[2].parse().ok()?;
+        return (sec < 60).then_some((m * 60 + sec) as f64);
+    }
+    if let Some(c) = DOT_MS.captures(s) {
+        let m: u64 = c[1].parse().ok()?;
+        let sec: u64 = c[2].parse().ok()?;
+        if sec < 60 {
+            return Some((m * 60 + sec) as f64);
+        }
+    }
+    let mut total = 0.0;
+    let mut matched = false;
+    for c in WORDS.captures_iter(s) {
+        let val: f64 = c[1].parse().ok()?;
+        let unit = c[2].to_ascii_lowercase();
+        let mult = if unit.starts_with('h') {
+            3600.0
+        } else if unit.starts_with('m') {
+            60.0
+        } else {
+            1.0
+        };
+        total += val * mult;
+        matched = true;
+    }
+    if matched {
+        return (total.is_finite() && total >= 0.0).then_some(total);
+    }
+    s.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0)
+}
+
+/// Extracts season and episode tokens from a natural search query, returning
+/// `(cleaned_show_query, season, episode)`. Example:
+/// `"game of thrones episode 6 season 8"` → `("game of thrones", Some(8), Some(6))`.
+pub fn parse_query_episode(query: &str) -> (String, Option<u32>, Option<u32>) {
+    static Q_SXE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\bs(\d{1,2})[\s._-]*e(\d{1,4})\b").unwrap());
+    static Q_NXN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(\d{1,2})x(\d{1,3})\b").unwrap());
+    static Q_SEASON: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(?:season|s)\s*(\d{1,2})\b").unwrap());
+    static Q_EP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(?:episodes?|eps?|e)\s*(\d{1,4})\b").unwrap());
+    let mut text = query.to_string();
+    let mut season = None;
+    let mut ep = None;
+    if let Some(c) = Q_SXE.captures(&text) {
+        season = c[1].parse().ok();
+        ep = episode_number(&c[2]);
+        text = Q_SXE.replace(&text, " ").into_owned();
+    } else if let Some(c) = Q_NXN.captures(&text) {
+        season = c[1].parse().ok();
+        ep = episode_number(&c[2]);
+        text = Q_NXN.replace(&text, " ").into_owned();
+    }
+    if season.is_none()
+        && let Some(c) = Q_SEASON.captures(&text)
+    {
+        season = c[1].parse().ok();
+        text = Q_SEASON.replace(&text, " ").into_owned();
+    }
+    if ep.is_none()
+        && let Some(c) = Q_EP.captures(&text)
+    {
+        ep = episode_number(&c[1]);
+        text = Q_EP.replace(&text, " ").into_owned();
+    }
+    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (clean, season, ep)
+}
+
+/// Infers a season number from parent folder names like `"Season 8"` or `"S08"`.
+fn folder_season(rel_parent: &str) -> Option<u32> {
+    static FOLDER_S: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:^|[/\\])(?:season[\s._-]*|s)(\d{1,2})(?:$|[/\\])").unwrap()
+    });
+    FOLDER_S
+        .captures_iter(rel_parent)
+        .last()
+        .and_then(|c| c[1].parse().ok())
+}
+
 /// A file on the media stage.
 #[derive(Clone, Debug, Serialize)]
 pub struct Shown {
@@ -193,7 +313,24 @@ const WALK_BUDGET: usize = 80_000;
 /// None), newest episode first. Bounded: hidden folders and build folders are skipped and
 /// at most [`WALK_BUDGET`] entries are looked at.
 pub fn search(roots: &[(PathBuf, usize)], query: &str, kind: Option<MediaKind>) -> Vec<Hit> {
-    let q = words(query);
+    search_episode(roots, query, kind, None, None)
+}
+
+/// Like [`search`], also parsing `"season 8 episode 6"` from `query` (or taking explicit
+/// `season`/`episode`), matching show words against parent folders too, and inferring
+/// season numbers from folders like `Game of Thrones/Season 8/06.mkv`.
+pub fn search_episode(
+    roots: &[(PathBuf, usize)],
+    query: &str,
+    kind: Option<MediaKind>,
+    season_arg: Option<u32>,
+    episode_arg: Option<u32>,
+) -> Vec<Hit> {
+    let (clean_q, parsed_s, parsed_e) = parse_query_episode(query);
+    let want_season = season_arg.or(parsed_s);
+    let want_episode = episode_arg.or(parsed_e);
+    let q_src = if clean_q.is_empty() { query } else { &clean_q };
+    let q = words(q_src);
     let mut hits: Vec<Hit> = vec![];
     let mut seen = std::collections::HashSet::new();
     let mut budget = WALK_BUDGET;
@@ -207,11 +344,24 @@ pub fn search(roots: &[(PathBuf, usize)], query: &str, kind: Option<MediaKind>) 
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if !matches(&name, &q) || !seen.insert(p.to_path_buf()) {
+            let rel = p
+                .strip_prefix(root)
+                .ok()
+                .map(|r| r.to_string_lossy().into_owned())
+                .unwrap_or_else(|| name.clone());
+            let rel_parent = p
+                .parent()
+                .and_then(|par| par.strip_prefix(root).ok())
+                .map(|r| r.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if !matches(&rel, &q) || !seen.insert(p.to_path_buf()) {
                 return;
             }
             let md = std::fs::metadata(p).ok();
-            let (season, episode) = episode(&name);
+            let (mut season, episode) = episode(&name);
+            if season.is_none() {
+                season = folder_season(&rel_parent);
+            }
             hits.push(Hit {
                 path: p.to_path_buf(),
                 name,
@@ -232,6 +382,19 @@ pub fn search(roots: &[(PathBuf, usize)], query: &str, kind: Option<MediaKind>) 
         }
     }
     order(&mut hits);
+    if want_season.is_some() || want_episode.is_some() {
+        let exact: Vec<Hit> = hits
+            .iter()
+            .filter(|h| {
+                want_season.is_none_or(|s| h.season == Some(s))
+                    && want_episode.is_none_or(|e| h.episode == Some(e))
+            })
+            .cloned()
+            .collect();
+        if !exact.is_empty() {
+            return exact;
+        }
+    }
     hits
 }
 
@@ -389,5 +552,51 @@ mod tests {
             "Black Clover S01E170 1080p"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parses_season_episode_queries_and_infers_season_from_folder() {
+        assert_eq!(
+            parse_query_episode("game of thrones episode 6 season 8"),
+            ("game of thrones".into(), Some(8), Some(6))
+        );
+        assert_eq!(
+            parse_query_episode("Game of Thrones S08E06"),
+            ("Game of Thrones".into(), Some(8), Some(6))
+        );
+        assert_eq!(
+            parse_query_episode("breaking bad 3x05"),
+            ("breaking bad".into(), Some(3), Some(5))
+        );
+        let dir = std::env::temp_dir().join(format!("darling-got-test-{}", std::process::id()));
+        let s7 = dir.join("Game of Thrones/Season 7");
+        let s8 = dir.join("Game of Thrones/Season 8");
+        std::fs::create_dir_all(&s7).unwrap();
+        std::fs::create_dir_all(&s8).unwrap();
+        std::fs::write(s7.join("06.mkv"), b"x").unwrap();
+        std::fs::write(s8.join("Episode 5.mkv"), b"x").unwrap();
+        std::fs::write(s8.join("06.mkv"), b"x").unwrap();
+        let hits = search(
+            &[(dir.clone(), 6)],
+            "game of thrones episode 6 season 8",
+            Some(MediaKind::Video),
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].season, hits[0].episode), (Some(8), Some(6)));
+        assert!(hits[0].path.ends_with("Season 8/06.mkv"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parses_spoken_and_colon_timestamps() {
+        assert_eq!(parse_timestamp("59:02"), Some(3542.0));
+        assert_eq!(parse_timestamp("59.02"), Some(3542.0));
+        assert_eq!(parse_timestamp("1:02:15"), Some(3735.0));
+        assert_eq!(parse_timestamp("59m 2s"), Some(3542.0));
+        assert_eq!(parse_timestamp("59 minutes 2 seconds"), Some(3542.0));
+        assert_eq!(parse_timestamp("1 hour 5 minutes"), Some(3900.0));
+        assert_eq!(parse_timestamp("90s"), Some(90.0));
+        assert_eq!(parse_timestamp("120"), Some(120.0));
+        assert_eq!(parse_timestamp("not a time"), None);
     }
 }

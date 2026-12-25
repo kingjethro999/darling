@@ -94,9 +94,101 @@ function stop() {
   });
 }
 
+export type MediaControl =
+  | { cmd: "pause" }
+  | { cmd: "play" }
+  | { cmd: "toggle" }
+  | { cmd: "seek"; seconds: number }
+  | { cmd: "seek_by"; delta: number }
+  | { cmd: "rate"; speed: number }
+  | { cmd: "mute"; muted: boolean }
+  | { cmd: "fullscreen"; on: boolean };
+
+function formatClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`
+    : `${m}:${String(r).padStart(2, "0")}`;
+}
+
+let noteTimer: number | undefined;
+function flashNote(msg: string) {
+  note.textContent = msg;
+  window.clearTimeout(noteTimer);
+  noteTimer = window.setTimeout(() => {
+    if (note.textContent === msg) note.textContent = "";
+  }, 2200);
+}
+
+function controlMedia(c: MediaControl) {
+  const el = frame.querySelector<HTMLMediaElement>("video, audio");
+  if (!el) return;
+  switch (c.cmd) {
+    case "pause":
+      el.pause();
+      flashNote("Paused");
+      break;
+    case "play":
+      void el.play().catch(() => {});
+      flashNote("Playing");
+      break;
+    case "toggle":
+      if (el.paused) {
+        void el.play().catch(() => {});
+        flashNote("Playing");
+      } else {
+        el.pause();
+        flashNote("Paused");
+      }
+      break;
+    case "seek": {
+      const target = Math.max(
+        0,
+        Number.isFinite(el.duration) && el.duration > 0
+          ? Math.min(c.seconds, el.duration)
+          : c.seconds,
+      );
+      el.currentTime = target;
+      flashNote(formatClock(target));
+      break;
+    }
+    case "seek_by": {
+      const target = Math.max(
+        0,
+        Number.isFinite(el.duration) && el.duration > 0
+          ? Math.min(el.currentTime + c.delta, el.duration)
+          : el.currentTime + c.delta,
+      );
+      el.currentTime = target;
+      const sign = c.delta >= 0 ? "+" : "";
+      flashNote(`${sign}${Math.round(c.delta)}s (${formatClock(target)})`);
+      break;
+    }
+    case "rate":
+      el.playbackRate = Math.min(4, Math.max(0.25, c.speed));
+      flashNote(`${el.playbackRate}×`);
+      break;
+    case "mute":
+      el.muted = c.muted;
+      flashNote(c.muted ? "Muted" : "Unmuted");
+      break;
+    case "fullscreen":
+      if (c.on && el instanceof HTMLVideoElement) {
+        void el.requestFullscreen?.().catch(() => {});
+      } else if (document.fullscreenElement) {
+        void document.exitFullscreen?.().catch(() => {});
+      }
+      break;
+  }
+}
+
 export function closeMedia() {
   if (stage.hidden) return;
   stop();
+  void backend.invoke("media_closed").catch(() => {});
   makeRoom(false);
   springTo(reactor, { opacity: 1, response: 0.4 });
   springTo(stage, {
@@ -123,3 +215,4 @@ external.addEventListener("click", async () => {
 
 backend.listen<Media>("media", showMedia);
 backend.listen("media_close", closeMedia);
+backend.listen<MediaControl>("media_control", controlMedia);

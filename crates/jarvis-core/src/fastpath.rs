@@ -45,6 +45,14 @@ static SCREEN_OFF: LazyLock<Regex> = re!(
 static UNCENSORED: LazyLock<Regex> = re!(
     r"^(?:(turn|switch) (on|off) uncensored(?: mode)?|(enable|disable|exit) uncensored(?: mode)?|switch to uncensored(?: mode)?|uncensored(?: mode)? (on|off))$"
 );
+static SEEK_TO: LazyLock<Regex> = re!(r"^(?:go|jump|skip|seek)(?: to)? (\d.+)$");
+static SKIP_BY: LazyLock<Regex> = re!(
+    r"^(?:(skip(?: forward)?|fast forward|forward)|(rewind|go back|skip back|back)) (\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)$"
+);
+static SPEED: LazyLock<Regex> =
+    re!(r"^(?:playback speed|play at|set speed to|speed) (\d(?:\.\d{1,2})?)x?$|^normal speed$");
+static CLOSE_MEDIA: LazyLock<Regex> =
+    re!(r"^close (?:the )?(?:video|movie|episode|picture|photo|image|media|player|it)$");
 
 fn normalize(text: &str) -> String {
     let t = text.trim().to_lowercase();
@@ -164,6 +172,42 @@ pub fn parse(text: &str) -> Option<Intent> {
             args: json!({ "action": "screen_off" }),
         });
     }
+    if CLOSE_MEDIA.is_match(&t) {
+        return Some(Intent {
+            tool: "show",
+            args: json!({ "action": "close" }),
+        });
+    }
+    if let Some(c) = SEEK_TO.captures(&t) {
+        let pos = c[1].trim();
+        if crate::media::parse_timestamp(pos).is_some() {
+            return Some(Intent {
+                tool: "show",
+                args: json!({ "action": "seek", "position": pos }),
+            });
+        }
+    }
+    if let Some(c) = SKIP_BY.captures(&t) {
+        let action = if c.get(1).is_some() { "skip" } else { "rewind" };
+        let span = format!("{} {}", &c[3], &c[4]);
+        if let Some(delta) = crate::media::parse_timestamp(&span) {
+            return Some(Intent {
+                tool: "show",
+                args: json!({ "action": action, "delta": delta }),
+            });
+        }
+    }
+    if let Some(c) = SPEED.captures(&t) {
+        let speed = c
+            .get(1)
+            .and_then(|m| m.as_str().parse::<f64>().ok())
+            .unwrap_or(1.0)
+            .clamp(0.25, 4.0);
+        return Some(Intent {
+            tool: "show",
+            args: json!({ "action": "speed", "speed": speed }),
+        });
+    }
     if let Some(c) = UNCENSORED.captures(&t) {
         let on = if let Some(state) = c.get(2).or(c.get(4)) {
             state.as_str() == "on"
@@ -252,6 +296,26 @@ pub fn reply(intent: &Intent, r: &Value, name: &str) -> String {
                 "Uncensored mode off.".into()
             }
         }
+        "show" => match intent.args["action"].as_str() {
+            Some("close") => "Closed.".into(),
+            Some("seek") => format!(
+                "Jumped to {}.",
+                intent.args["position"].as_str().unwrap_or("there")
+            ),
+            Some("skip") => format!(
+                "Skipped {} seconds.",
+                intent.args["delta"].as_f64().unwrap_or(15.0) as i64
+            ),
+            Some("rewind") => format!(
+                "Rewound {} seconds.",
+                intent.args["delta"].as_f64().unwrap_or(15.0) as i64
+            ),
+            Some("speed") => format!(
+                "Playback speed {}x.",
+                intent.args["speed"].as_f64().unwrap_or(1.0)
+            ),
+            _ => "Done.".into(),
+        },
         "take_screenshot" => "Screenshot saved to Pictures, in the Darling folder.".into(),
         _ => format!("Done{addr}."),
     }
@@ -354,6 +418,45 @@ mod tests {
                 "{say}"
             );
         }
+    }
+
+    #[test]
+    fn parses_media_stage_controls() {
+        assert_eq!(
+            tool("go to 59:02"),
+            Some(("show", json!({"action": "seek", "position": "59:02"})))
+        );
+        assert_eq!(
+            tool("Hey Darling, go to 59.02"),
+            Some(("show", json!({"action": "seek", "position": "59.02"})))
+        );
+        assert_eq!(
+            tool("seek to 59 minutes 2 seconds"),
+            Some((
+                "show",
+                json!({"action": "seek", "position": "59 minutes 2 seconds"})
+            ))
+        );
+        assert_eq!(
+            tool("skip forward 30 seconds"),
+            Some(("show", json!({"action": "skip", "delta": 30.0})))
+        );
+        assert_eq!(
+            tool("rewind 15 seconds"),
+            Some(("show", json!({"action": "rewind", "delta": 15.0})))
+        );
+        assert_eq!(
+            tool("playback speed 1.5x"),
+            Some(("show", json!({"action": "speed", "speed": 1.5})))
+        );
+        assert_eq!(
+            tool("normal speed"),
+            Some(("show", json!({"action": "speed", "speed": 1.0})))
+        );
+        assert_eq!(
+            tool("close the video"),
+            Some(("show", json!({"action": "close"})))
+        );
     }
 
     #[test]

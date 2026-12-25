@@ -171,7 +171,16 @@ impl Host for TauriHost {
     }
 
     fn close_media(&self) {
+        *lock(&self.app.state::<AppState>().shown) = None;
         let _ = self.app.emit("media_close", ());
+    }
+
+    fn shown_media(&self) -> Option<std::path::PathBuf> {
+        lock(&self.app.state::<AppState>().shown).clone()
+    }
+
+    fn control_media(&self, cmd: &jarvis_core::media::MediaCmd) -> bool {
+        self.app.emit("media_control", cmd).is_ok()
     }
 
     fn highlight(&self, rect: [i64; 4], label: &str) {
@@ -1065,6 +1074,11 @@ async fn open_shown(state: tauri::State<'_, AppState>) -> Result<(), String> {
     } else {
         Err(format!("Couldn't open it: {}", out.stderr.trim()))
     }
+}
+
+#[tauri::command]
+fn media_closed(state: tauri::State<'_, AppState>) {
+    *lock(&state.shown) = None;
 }
 
 /// Saves the found keys the user ticked (by id) to Darling's key file.
@@ -2161,6 +2175,7 @@ pub fn run() {
             seek_keys,
             import_keys,
             open_shown,
+            media_closed,
             voice_stop
         ])
         .build(tauri::generate_context!())

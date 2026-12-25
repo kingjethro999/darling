@@ -52,6 +52,14 @@ pub trait Host: Send + Sync {
     fn shown_media(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Whether Darling's own media stage is currently open.
+    fn media_open(&self) -> bool {
+        self.shown_media().is_some()
+    }
+    /// Controls playback on Darling's built-in media stage.
+    fn control_media(&self, _cmd: &crate::media::MediaCmd) -> bool {
+        false
+    }
     /// Ask the user a question (`ask_user`) and wait for the answer: a choice, or their own
     /// words. `None` when they skip it, stop the request or don't answer in two minutes.
     fn ask_user(&self, _q: crate::clarify::Question) -> BoxFut<Option<String>> {
@@ -442,13 +450,13 @@ pub fn schemas() -> Value {
         ),
         f(
             "show",
-            "Show a picture or play a video or song inside Darling (the side panels make room). Find files with find_media first. action close takes it away.",
-            json!({"type":"object","properties":{"path":{"type":"string"},"title":{"type":"string"},"caption":{"type":"string"},"start":{"type":"number","description":"seconds in"},"action":{"type":"string","enum":["show","close"]}}})
+            "Show/play media inside Darling (side panels collapse) or control it: pause, play, seek (position e.g. \"59:02\"), skip, rewind, mute, unmute, speed, fullscreen, close.",
+            json!({"type":"object","properties":{"path":{"type":"string"},"title":{"type":"string"},"caption":{"type":"string"},"start":{"type":["number","string"],"description":"seconds or \"59:02\""},"position":{"type":"string","description":"e.g. \"59:02\" or \"1:02:15\""},"delta":{"type":"number","description":"seconds to skip/rewind"},"speed":{"type":"number","description":"0.25–4.0"},"action":{"type":"string","enum":["show","close","pause","play","seek","skip","rewind","mute","unmute","speed","fullscreen"]}}})
         ),
         f(
             "find_media",
-            "Find the user's videos, music or pictures by name in their folders and drives. TV episodes come newest first, so the first hit is the latest episode.",
-            json!({"type":"object","properties":{"query":{"type":"string","description":"words of the name, e.g. black clover"},"kind":{"type":"string","enum":["video","audio","image"]}},"required":["query"]})
+            "Find the user's videos, music or pictures by name in folders and drives (supports season/episode). TV episodes come newest first unless filtered.",
+            json!({"type":"object","properties":{"query":{"type":"string","description":"words of the name, e.g. game of thrones"},"kind":{"type":"string","enum":["video","audio","image"]},"season":{"type":"number"},"episode":{"type":"number"}},"required":["query"]})
         ),
         f(
             "make_image",
@@ -826,6 +834,14 @@ const GROUPS: &[(&[&str], &[&str])] = &[
             "picture",
             "image",
             "music",
+            "season",
+            "seek",
+            "rewind",
+            "fast forward",
+            "go to",
+            "jump to",
+            "fullscreen",
+            "playback speed",
             "close the video",
             "close the picture",
             "stop the video",
@@ -1292,8 +1308,19 @@ impl Tools {
             "set_volume" => self.set_volume(a).await,
             "set_brightness" => self.set_brightness(a).await,
             "media" => {
-                self.media(s(a, "action").unwrap_or("status"), s(a, "player"))
-                    .await
+                let act = s(a, "action").unwrap_or("status");
+                if self.host.media_open() && matches!(act, "pause" | "play") {
+                    let cmd = if act == "pause" {
+                        crate::media::MediaCmd::Pause
+                    } else {
+                        crate::media::MediaCmd::Play
+                    };
+                    if self.host.control_media(&cmd) {
+                        let status = if act == "pause" { "Paused" } else { "Playing" };
+                        return json!({ "ok": true, "stage": true, "now": { "status": status } });
+                    }
+                }
+                self.media(act, s(a, "player")).await
             }
             "open_url" => self.open_url(s(a, "url").unwrap_or("")).await,
             "open_path" => {
@@ -3607,11 +3634,54 @@ impl Tools {
         })
     }
 
-    /// Puts a picture, video or song on Darling's media stage, or takes it away.
+    /// Puts a picture, video or song on Darling's media stage, controls playback, or closes it.
     fn show(&self, a: &Value) -> Value {
-        if s(a, "action") == Some("close") {
-            self.host.close_media();
-            return json!({ "ok": true });
+        use crate::media::{MediaCmd, parse_timestamp};
+        let action = s(a, "action").unwrap_or("show");
+        match action {
+            "close" => {
+                self.host.close_media();
+                return json!({ "ok": true });
+            }
+            "pause" | "play" | "mute" | "unmute" | "fullscreen" | "seek" | "skip" | "rewind"
+            | "speed" => {
+                if !self.host.media_open() {
+                    return err("Nothing is playing on Darling's stage.");
+                }
+                let cmd = match action {
+                    "pause" => MediaCmd::Pause,
+                    "play" => MediaCmd::Play,
+                    "mute" => MediaCmd::Mute { muted: true },
+                    "unmute" => MediaCmd::Mute { muted: false },
+                    "fullscreen" => MediaCmd::Fullscreen { on: true },
+                    "seek" => {
+                        let pos = s(a, "position")
+                            .and_then(parse_timestamp)
+                            .or_else(|| n(a, "position"))
+                            .or_else(|| n(a, "start"))
+                            .or_else(|| s(a, "start").and_then(parse_timestamp));
+                        let Some(seconds) = pos else {
+                            return err("position is required (e.g. \"59:02\" or seconds).");
+                        };
+                        MediaCmd::Seek { seconds }
+                    }
+                    "skip" => MediaCmd::SeekBy {
+                        delta: n(a, "delta").unwrap_or(15.0).abs(),
+                    },
+                    "rewind" => MediaCmd::SeekBy {
+                        delta: -n(a, "delta").unwrap_or(15.0).abs(),
+                    },
+                    "speed" => MediaCmd::Rate {
+                        speed: n(a, "speed").unwrap_or(1.0).clamp(0.25, 4.0),
+                    },
+                    _ => unreachable!(),
+                };
+                if !self.host.control_media(&cmd) {
+                    return err("Darling's media stage isn't available.");
+                }
+                return json!({ "ok": true, "stage": true, "action": action });
+            }
+            _ => {}
         }
         let Some(path) = s(a, "path").map(expand_path) else {
             return err("path is required (find it with find_media)");
@@ -3622,22 +3692,27 @@ impl Tools {
         let Some(kind) = crate::specialists::media_kind(&path) else {
             return err("That isn't a picture, video or sound file; open it with open_path.");
         };
+        let start = n(a, "start")
+            .or_else(|| s(a, "start").and_then(parse_timestamp))
+            .or_else(|| s(a, "position").and_then(parse_timestamp))
+            .unwrap_or(0.0)
+            .max(0.0);
         let shown = crate::media::Shown {
             kind: crate::media::kind_name(kind),
             title: s(a, "title")
                 .map(str::to_string)
                 .unwrap_or_else(|| crate::media::title_of(&path)),
             caption: s(a, "caption").map(str::to_string),
-            start: n(a, "start").unwrap_or(0.0).max(0.0),
+            start,
             path,
         };
         if !self.host.show_media(&shown) {
             return err("Darling's screen isn't available; open it with open_path instead.");
         }
-        json!({ "ok": true, "on_screen": true, "kind": shown.kind, "title": shown.title })
+        json!({ "ok": true, "on_screen": true, "kind": shown.kind, "title": shown.title, "start": start })
     }
 
-    /// Finds the user's media by name, newest episode first.
+    /// Finds the user's media by name, newest episode first (or filtered by season/episode).
     async fn find_media(&self, a: &Value) -> Value {
         let Some(query) = s(a, "query").map(str::to_string) else {
             return err("query is required");
@@ -3648,9 +3723,11 @@ impl Tools {
             Some("image") => Some(crate::specialists::MediaKind::Image),
             _ => None,
         };
+        let season = n(a, "season").map(|x| x.round().max(1.0) as u32);
+        let episode = n(a, "episode").map(|x| x.round().max(1.0) as u32);
         let q = query.clone();
         let hits = tokio::task::spawn_blocking(move || {
-            crate::media::search(&crate::media::roots(), &q, kind)
+            crate::media::search_episode(&crate::media::roots(), &q, kind, season, episode)
         })
         .await
         .unwrap_or_default();
