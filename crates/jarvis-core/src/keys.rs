@@ -49,6 +49,17 @@ pub struct KeySpec {
 /// recommended free brains (Groq, NVIDIA, OpenRouter, Gemini), paid brains, then AI tools.
 pub const CATALOG: &[KeySpec] = &[
     KeySpec {
+        env: "OPENUNCENSORED_API_KEY",
+        name: "OpenUncensored",
+        purpose: "70+ uncensored models (DeepSeek V4.1 Flash, Kimi K3.1 Pro, Ergo, GLM 5.3/5.4) plus uncensored image generation, image editing and image-to-video behind one key. Paid per use. Used while Uncensored mode is on.",
+        url: "https://openuncensored.com/credits",
+        kind: Kind::Provider,
+        tier: Tier::Uncensored,
+        prefixes: &["ou-"],
+        aliases: &["OU_API_KEY", "OPENUNCENSORED_KEY"],
+        len: (20, 200),
+    },
+    KeySpec {
         env: "VENICE_API_KEY",
         name: "Venice AI",
         purpose: "Uncensored and private: no content filter, models with up to 1M tokens, image and video generation. Paid per use. Used while Uncensored mode is on.",
@@ -507,6 +518,9 @@ pub async fn check(http: &reqwest::Client, env: &str, value: &str) -> Check {
         "NVIDIA_API_KEY" => http
             .get("https://api.nvcf.nvidia.com/v2/nvcf/functions?visibility=public")
             .bearer_auth(value),
+        "OPENUNCENSORED_API_KEY" => http
+            .get("https://api.openuncensored.com/v1/credits")
+            .bearer_auth(value),
         "VENICE_API_KEY" => http
             .get("https://api.venice.ai/api/v1/api_keys/rate_limits")
             .bearer_auth(value),
@@ -617,6 +631,10 @@ mod tests {
         let http = reqwest::Client::new();
         let e = verify(&http, "GROQ_API_KEY", "sk-wrong").await.unwrap_err();
         assert!(e.to_string().contains("gsk_"));
+        let e = verify(&http, "OPENUNCENSORED_API_KEY", "sk-wrong")
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("ou-"));
         let e = verify(&http, "GEMINI_API_KEY", "nope").await.unwrap_err();
         assert!(e.to_string().contains("\"AIza\" or \"AQ.\""), "{e}");
     }
@@ -633,7 +651,11 @@ mod tests {
         };
         assert_eq!(
             envs(Tier::Uncensored, Kind::Provider),
-            ["VENICE_API_KEY", "NOTRACK_API_KEY"]
+            [
+                "OPENUNCENSORED_API_KEY",
+                "VENICE_API_KEY",
+                "NOTRACK_API_KEY"
+            ]
         );
         assert_eq!(
             envs(Tier::Recommended, Kind::Provider),

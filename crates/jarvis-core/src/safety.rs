@@ -313,6 +313,8 @@ pub fn is_secret_env_name(name: &str) -> bool {
         "GOOGLE_API_KEY",
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
+        "OPENUNCENSORED_API_KEY",
+        "OU_API_KEY",
         "VENICE_API_KEY",
         "NOTRACK_API_KEY",
         "TAVILY_API_KEY",
@@ -401,7 +403,7 @@ pub fn redact_secrets(text: &str) -> String {
     });
     static PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         [
-            r"\b(gsk_|nvapi-|sk-or-|sk-ant-|sk-notrack-|sk-tinyfish-|sk-proj-|sk-|tvly-|fc-|jina_|ghp_|github_pat_|AKIA|hf_|xox[baprs]-)[A-Za-z0-9_\-]{12,}\b",
+            r"\b(gsk_|nvapi-|ou-|sk-or-|sk-ant-|sk-notrack-|sk-tinyfish-|sk-proj-|sk-|tvly-|fc-|jina_|ghp_|github_pat_|AKIA|hf_|xox[baprs]-)[A-Za-z0-9_\-]{12,}\b",
             r"\bAIza[A-Za-z0-9_\-]{20,}\b",
             r"\bAQ\.[A-Za-z0-9_\-]{16,}\b",
         ]
@@ -705,6 +707,8 @@ mod tests {
     #[test]
     fn identifies_secret_env_names_without_blocking_askpass() {
         assert!(is_secret_env_name("GROQ_API_KEY"));
+        assert!(is_secret_env_name("OU_API_KEY"));
+        assert!(is_secret_env_name("OPENUNCENSORED_API_KEY"));
         assert!(is_secret_env_name("database_url"));
         assert!(is_secret_env_name("MY_CUSTOM_TOKEN"));
         assert!(is_secret_env_name("SMTP_PASS"));
@@ -751,5 +755,10 @@ mod tests {
         let r_jwt = redact_secrets(jwt);
         assert!(!r_jwt.contains("zdWIiOiIxMjM0NTY3ODkwIn0"));
         assert!(r_jwt.contains("[REDACTED]"));
+
+        let ou = concat!("ou", "-0123456789abcdef9876");
+        let r_ou = redact_secrets(ou);
+        assert!(!r_ou.contains("0123456789abcdef"));
+        assert!(r_ou.contains("[REDACTED]"));
     }
 }

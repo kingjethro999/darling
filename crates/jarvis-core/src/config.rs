@@ -182,6 +182,17 @@ pub struct Uncensored {
     pub deep: Vec<Provider>,
 }
 
+/// OpenUncensored's OpenAI-compatible endpoint and leaderboard models.
+pub const OPENUNCENSORED_BASE: &str = "https://api.openuncensored.com/v1";
+pub const OPENUNCENSORED_FAST_MODEL: &str = "deepseek-v4.1-flash-1214-uncensored";
+pub const OPENUNCENSORED_GLM_FLASH_MODEL: &str = "glm-5.3-flash-uncensored";
+pub const OPENUNCENSORED_QWEN_MODEL: &str = "qwen4-35b-a3b-uncensored";
+pub const OPENUNCENSORED_MUSE_MODEL: &str = "muse-glimmer-1.5-30b-uncensored";
+pub const OPENUNCENSORED_DEEP_MODEL: &str = "kimi-k3.1-pro-uncensored";
+pub const OPENUNCENSORED_ERGO_MODEL: &str = "ergo-uncensored";
+pub const OPENUNCENSORED_THINK_MODEL: &str = "deepseek-v4.1-flash-1214-uncensored-thinking";
+pub const OPENUNCENSORED_GLM54_MODEL: &str = "glm-5.4-uncensored";
+
 /// Venice's uncensored models (checked in curl.txt): fast chat, 1M tool-calling default,
 /// 1M coding/agentic reasoning, 1M Qwen 3.6 Plus Uncensored, and 64K E2EE TEE.
 pub const VENICE_MODEL: &str = "venice-uncensored-1-2";
@@ -195,11 +206,11 @@ pub const APISFREELLM_BASE: &str = "https://api.apisfreellm.com/v1";
 pub const APISFREELLM_MODEL: &str = "free-ai";
 
 impl Uncensored {
-    /// True when the user has supplied at least one keyed uncensored provider (Venice or NoTrack).
+    /// True when the user has supplied at least one keyed uncensored provider.
     pub fn has_keyed(&self) -> bool {
         self.quick
             .iter()
-            .any(|p| p.name == "venice" || p.name == "notrack")
+            .any(|p| matches!(p.name, "openuncensored" | "venice" | "notrack"))
     }
 
     /// Human-readable provider names in order (deduped), for Settings and status text.
@@ -207,6 +218,7 @@ impl Uncensored {
         let mut out = Vec::new();
         for p in &self.quick {
             let label = match p.name {
+                "openuncensored" => "OpenUncensored",
                 "venice" => "Venice",
                 "notrack" => "NoTrack",
                 "apisfreellm" => "APIsFreeLLM (free)",
@@ -220,10 +232,53 @@ impl Uncensored {
         out
     }
 
-    /// Keyed uncensored providers only (Venice + NoTrack) — safe to append as a last resort
-    /// in the regular provider chain. Never includes keyless `apisfreellm` or `local-model`.
+    fn openuncensored_key(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        get("OPENUNCENSORED_API_KEY").or_else(|| get("OU_API_KEY"))
+    }
+
+    fn openuncensored_provider(
+        get: &dyn Fn(&str) -> Option<String>,
+        key: &str,
+        model: String,
+        budget: usize,
+        vision: Option<String>,
+        strategy: &str,
+        deep: bool,
+    ) -> Provider {
+        Provider {
+            name: "openuncensored",
+            base: get("OPENUNCENSORED_BASE_URL")
+                .unwrap_or_else(|| OPENUNCENSORED_BASE.into())
+                .trim_end_matches('/')
+                .to_string(),
+            key: key.to_string(),
+            vision,
+            model,
+            budget,
+            deep,
+            extra: serde_json::json!({ "routing": { "strategy": strategy } }),
+            ..Provider::default()
+        }
+    }
+
+    /// Keyed uncensored providers only (OpenUncensored + Venice + NoTrack) — safe to append
+    /// as a last resort in the regular provider chain. Never includes keyless `apisfreellm`
+    /// or `local-model`.
     pub fn keyed(get: &dyn Fn(&str) -> Option<String>) -> Vec<Provider> {
         let mut out = vec![];
+        if let Some(key) = Self::openuncensored_key(get) {
+            let fast =
+                get("OPENUNCENSORED_MODEL").unwrap_or_else(|| OPENUNCENSORED_FAST_MODEL.into());
+            out.push(Self::openuncensored_provider(
+                get,
+                &key,
+                fast.clone(),
+                TEAM_BUDGET,
+                Some(fast),
+                "speed",
+                false,
+            ));
+        }
         if let Some(fast) = Self::venice_fast(get) {
             out.push(fast);
         }
@@ -294,6 +349,112 @@ impl Uncensored {
     fn build(get: &dyn Fn(&str) -> Option<String>) -> Uncensored {
         let mut quick = vec![];
         let mut deep = vec![];
+        if let Some(key) = Self::openuncensored_key(get) {
+            let fast_model =
+                get("OPENUNCENSORED_MODEL").unwrap_or_else(|| OPENUNCENSORED_FAST_MODEL.into());
+            let deep_model = get("OPENUNCENSORED_DEEP_MODEL")
+                .unwrap_or_else(|| OPENUNCENSORED_DEEP_MODEL.into());
+            let ou_quick = [
+                Self::openuncensored_provider(
+                    get,
+                    &key,
+                    fast_model.clone(),
+                    TEAM_BUDGET,
+                    Some(fast_model.clone()),
+                    "speed",
+                    false,
+                ),
+                Self::openuncensored_provider(
+                    get,
+                    &key,
+                    OPENUNCENSORED_GLM_FLASH_MODEL.into(),
+                    TEAM_BUDGET,
+                    None,
+                    "speed",
+                    false,
+                ),
+                Self::openuncensored_provider(
+                    get,
+                    &key,
+                    OPENUNCENSORED_QWEN_MODEL.into(),
+                    TEAM_BUDGET,
+                    Some(OPENUNCENSORED_QWEN_MODEL.into()),
+                    "speed",
+                    false,
+                ),
+                Self::openuncensored_provider(
+                    get,
+                    &key,
+                    OPENUNCENSORED_MUSE_MODEL.into(),
+                    TEAM_BUDGET,
+                    None,
+                    "speed",
+                    false,
+                ),
+            ];
+            for p in ou_quick {
+                Self::push_unique(&mut quick, p);
+            }
+            let ou_deep = [
+                Self::openuncensored_provider(
+                    get,
+                    &key,
+                    deep_model,
+                    TEAM_BUDGET,
+                    None,
+                    "default",
+                    true,
+                ),
+                Self::openuncensored_provider(
+                    get,
+                    &key,
+                    OPENUNCENSORED_ERGO_MODEL.into(),
+                    TEAM_BUDGET,
+                    None,
+                    "default",
+                    true,
+                ),
+                Self::openuncensored_provider(
+                    get,
+                    &key,
+                    OPENUNCENSORED_THINK_MODEL.into(),
+                    TEAM_BUDGET,
+                    Some(OPENUNCENSORED_THINK_MODEL.into()),
+                    "default",
+                    true,
+                ),
+                Self::openuncensored_provider(
+                    get,
+                    &key,
+                    fast_model.clone(),
+                    TEAM_BUDGET,
+                    Some(fast_model),
+                    "default",
+                    true,
+                ),
+                Self::openuncensored_provider(
+                    get,
+                    &key,
+                    OPENUNCENSORED_GLM54_MODEL.into(),
+                    96_000,
+                    None,
+                    "default",
+                    true,
+                ),
+                Self::openuncensored_provider(
+                    get,
+                    &key,
+                    OPENUNCENSORED_GLM_FLASH_MODEL.into(),
+                    TEAM_BUDGET,
+                    None,
+                    "default",
+                    true,
+                ),
+            ];
+            for p in ou_deep {
+                Self::push_unique(&mut deep, p);
+            }
+        }
         if get("VENICE_API_KEY").is_some() {
             let venice_extra = serde_json::json!({
                 "venice_parameters": { "include_venice_system_prompt": false }
@@ -594,6 +755,8 @@ pub struct Config {
     pub gemini_key: Option<String>,
     /// For NVIDIA's specialist models (translation, predictions, images, video, decisions).
     pub nvidia_key: Option<String>,
+    /// For OpenUncensored chat, images, image editing and image-to-video.
+    pub openuncensored_key: Option<String>,
     /// For Venice images in Uncensored mode.
     pub venice_key: Option<String>,
     /// Gemini native-audio model used as a fallback voice.
@@ -842,6 +1005,7 @@ impl Config {
             tts_mode,
             gemini_key: get("GEMINI_API_KEY"),
             nvidia_key: get("NVIDIA_API_KEY"),
+            openuncensored_key: Uncensored::openuncensored_key(&get),
             venice_key: get("VENICE_API_KEY"),
             gemini_tts_model: get("DARLING_GEMINI_TTS_MODEL")
                 .unwrap_or_else(|| "gemini-2.5-flash-preview-tts".into()),
@@ -1085,6 +1249,24 @@ mod tests {
                 .quick
                 .is_empty()
         );
+
+        // OpenUncensored leads both quick and deep chains when keyed (also via OU_API_KEY alias).
+        let ou = Uncensored::build(&env(&[("OU_API_KEY", "k"), ("VENICE_API_KEY", "v")]));
+        assert_eq!(ou.quick[0].name, "openuncensored");
+        assert_eq!(ou.quick[0].model, OPENUNCENSORED_FAST_MODEL);
+        assert_eq!(ou.quick[0].extra["routing"]["strategy"], "speed");
+        assert_eq!(ou.deep[0].name, "openuncensored");
+        assert_eq!(ou.deep[0].model, OPENUNCENSORED_DEEP_MODEL);
+        assert_eq!(ou.deep[1].model, OPENUNCENSORED_ERGO_MODEL);
+        assert_eq!(ou.deep[0].extra["routing"]["strategy"], "default");
+        assert!(
+            ou.labels()
+                .starts_with(&["OpenUncensored".to_string(), "Venice".to_string()])
+        );
+        assert!(ou.has_keyed());
+        let keyed = Uncensored::keyed(&env(&[("OU_API_KEY", "k")]));
+        assert_eq!(keyed.len(), 1);
+        assert_eq!(keyed[0].name, "openuncensored");
     }
 
     #[test]

@@ -567,6 +567,9 @@ impl Llm {
             if p.name != "apisfreellm" {
                 req = req.bearer_auth(&p.key);
             }
+            if p.name == "openuncensored" {
+                req = req.header("X-Title", "Darling");
+            }
             let res = req.send().await.context("request failed")?;
             let status = res.status();
             if status.is_success() {
