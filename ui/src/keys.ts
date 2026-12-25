@@ -98,7 +98,7 @@ export async function openKeys(mode: "setup" | "manage"): Promise<void> {
     mode === "setup" ? "Connect your AI" : "AI Providers";
   $("#keys-sub").textContent =
     mode === "setup"
-      ? "Darling thinks with your own keys or a model on this computer. Groq alone gets me talking — each extra provider makes me sharper and harder to rate-limit."
+      ? "Darling thinks with your own keys or a model on this computer. Groq gets me thinking and hearing fast — add OpenRouter for Fish Audio voices, and NVIDIA or Gemini for the deep team."
       : "Add, replace or remove the AI providers Darling uses, in the cloud or on this computer.";
   laterBtn.textContent = mode === "setup" ? "Later" : "Done";
   sheetMode = mode;

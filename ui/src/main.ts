@@ -1196,7 +1196,7 @@ function applyPrefs(p: Prefs) {
   micBtn.disabled = !p.voice_input;
   if (!p.voice_input)
     micBtn.title =
-      "Voice input needs a Groq key. Add one in Settings › AI Providers.";
+      "Voice input needs speech-to-text: a Groq or OpenAI key, or a local Whisper server (Settings › AI Providers).";
   // settings popover mirrors
   const nameEl = $<HTMLInputElement>("#set-name");
   if (document.activeElement !== nameEl) nameEl.value = p.name;
