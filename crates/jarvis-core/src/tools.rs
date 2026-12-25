@@ -303,8 +303,8 @@ pub fn schemas() -> Value {
         ),
         f(
             "ui",
-            "Operate an app. read: the window's controls as [id] role \"name\". click/type(text,enter)/focus/scroll by id; key; click_at x,y (0-1000 grid from look_at_screen) + what; steps: several in a row. Returns the window afresh.",
-            json!({"type":"object","properties":{"action":{"type":"string","enum":["read","click","type","focus","scroll","key","click_at","steps"]},"window":{"type":"string"},"id":{"type":"number"},"text":{"type":"string"},"enter":{"type":"boolean"},"keys":{"type":"string"},"down":{"type":"boolean"},"x":{"type":"number"},"y":{"type":"number"},"what":{"type":"string"},"steps":{"type":"array","items":{"type":"object"}}},"required":["action"]})
+            "Operate an app. read: controls as [id] role \"name\". click/type(text,enter)/focus/scroll by id; key; click_at x,y (0-1000 grid) + what; wait(ms); steps: several in a row.",
+            json!({"type":"object","properties":{"action":{"type":"string","enum":["read","click","type","focus","scroll","key","click_at","wait","steps"]},"window":{"type":"string"},"id":{"type":"number"},"text":{"type":"string"},"enter":{"type":"boolean"},"keys":{"type":"string"},"down":{"type":"boolean"},"x":{"type":"number"},"y":{"type":"number"},"what":{"type":"string"},"ms":{"type":"number"},"steps":{"type":"array","items":{"type":"object"}}},"required":["action"]})
         ),
         f(
             "type_text",
@@ -601,6 +601,10 @@ const GROUPS: &[(&[&str], &[&str])] = &[
             "brightness",
             "bright",
             "dim",
+            "screen",
+            "display",
+            "monitor",
+            "blank",
         ],
     ),
     (
@@ -1522,33 +1526,48 @@ impl Tools {
     /// The `ui` tool: one action, or `steps` (up to 8, stopping at the first failure).
     async fn ui_tool(&self, a: &Value) -> Value {
         if s(a, "action") != Some("steps") {
-            return self.ui_one(a, true).await;
+            return self.ui_one(a, true, true).await;
         }
         let steps: Vec<Value> = a["steps"].as_array().cloned().unwrap_or_default();
         if steps.is_empty() {
             return err("steps needs a list of actions, e.g. [{\"action\":\"click\",\"id\":3}]");
         }
+        let batch: Vec<Value> = steps.into_iter().take(8).collect();
+        let has_click_at = batch.iter().any(|st| s(st, "action") == Some("click_at"));
+        if has_click_at {
+            self.host.set_hud_visible(false);
+        }
         let mut done = vec![];
-        for (i, step) in steps.iter().take(8).enumerate() {
-            let mut step = step.clone();
+        for (i, mut step) in batch.into_iter().enumerate() {
             if step.get("window").is_none()
                 && let Some(w) = a.get("window")
             {
                 step["window"] = w.clone();
             }
             if s(&step, "action") == Some("steps") {
+                if has_click_at {
+                    self.host.set_hud_visible(true);
+                }
                 return err("steps can't contain steps");
             }
-            let r = self.ui_one(&step, false).await;
+            let r = self.ui_one(&step, false, !has_click_at).await;
             if r["user_took_over"] == json!(true) {
+                if has_click_at {
+                    self.host.set_hud_visible(true);
+                }
                 return r;
             }
             let ok = r["ok"] == json!(true);
-            done.push(json!({ "step": i + 1, "action": step["action"], "ok": ok, "result": r.get("did").or(r.get("error")).or(r.get("note")).cloned() }));
+            done.push(json!({ "step": i + 1, "action": step["action"], "ok": ok, "result": r.get("did").or(r.get("error")).or(r.get("note")).or(r.get("waited_ms")).cloned() }));
             if !ok {
                 break;
             }
-            sleep(Duration::from_millis(250)).await;
+            if s(&step, "action") != Some("wait") {
+                sleep(Duration::from_millis(250)).await;
+            }
+        }
+        if has_click_at {
+            self.host.set_hud_visible(true);
         }
         let all_ok = done.iter().all(|d| d["ok"] == json!(true));
         let window = self.ui_reread().await;
@@ -1646,9 +1665,14 @@ impl Tools {
             .is_some_and(|now| crate::ui::took_over(expected, now))
     }
 
-    async fn ui_one(&self, a: &Value, reread: bool) -> Value {
+    async fn ui_one(&self, a: &Value, reread: bool, manage_hud: bool) -> Value {
         use crate::ui;
         let action = s(a, "action").unwrap_or("read");
+        if action == "wait" {
+            let ms = n(a, "ms").unwrap_or(400.0).clamp(50.0, 5_000.0) as u64;
+            sleep(Duration::from_millis(ms)).await;
+            return json!({ "ok": true, "waited_ms": ms });
+        }
         if action != "read" && self.ui_user_took_over().await {
             *self.ui_pointer.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return json!({ "ok": false, "user_took_over": true, "error": "The user moved the mouse, so Darling stopped and handed control back. Don't continue; say in a few words where you got to." });
@@ -1819,11 +1843,15 @@ impl Tools {
                         ui::grid_to_screen(x, y, w, h)
                     }
                 };
-                self.host.set_hud_visible(false);
+                if manage_hud {
+                    self.host.set_hud_visible(false);
+                }
                 self.host.highlight([px - 24, py - 24, 48, 48], what);
                 sleep(Duration::from_millis(HIGHLIGHT_MS)).await;
                 let r = ui::click_point(px, py).await;
-                self.host.set_hud_visible(true);
+                if manage_hud {
+                    self.host.set_hud_visible(true);
+                }
                 r
             }
             other => return err(format!("Unknown ui action {other}.")),
@@ -4350,6 +4378,12 @@ mod tests {
         assert!(c.starts_with("START\n"));
         assert!(c.contains("chars omitted"));
         assert!(c.ends_with("ERROR: compile failed"));
+    }
+
+    #[test]
+    fn power_routes_on_screen_off_phrasing() {
+        assert!(route("please blank my monitor", &[]).contains(&"power".to_string()));
+        assert!(route("turn the display off for a bit", &[]).contains(&"power".to_string()));
     }
 
     #[test]
