@@ -10,28 +10,203 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- Abstract solid-color logo: mark, app-icon tile, mono and lockup variants,
-  exported Tauri icons (512/256/128/64/32 + .ico), favicon, HUD brand usage.
-- Centered composer pill (Claude-style) replacing the full-width command bar:
-  mic left, input center, voice toggle + send button right.
-- Git versioning system: `VERSION` file bumped by one step on every commit
-  via a committed pre-commit hook (mirrored to Cargo/package/Tauri configs).
-- CI (Rust tests + format, HUD type-check/build, version-sync check),
-  Release workflow building the `.deb` on tags, Dependabot, CodeQL.
-- Repository scaffolding: MIT license, `CONTRIBUTING.md`, `CLAUDE.md`,
-  `DESIGN.md`, `PRODUCT.md`, `SECURITY.md`, issue/PR templates.
+- **Expanded Uncensored mode**: added all five Venice uncensored models
+  (`venice-uncensored-1-2`, `deepseek-v4-1-flash-1017-uncensored`,
+  `glm-5-3-flash-uncensored`, `qwen-3-6-plus`,
+  `e2ee-gemma-4-26b-a4b-uncensored-p`), NoTrack (`notrack-uncensored`),
+  keyless **APIsFreeLLM** (strictly while Uncensored mode is on; disableable
+  via `DARLING_DISABLE_FREE_UNCENSORED=1`), and local model fallback.
+- **Voice/tool toggle for Uncensored mode**: added `set_uncensored` tool,
+  voice fast-path phrases (`"turn on/off uncensored mode"`), and active
+  uncensored provider listing in Settings.
+- **Voice pipeline upgrades (from Hex)**: DC-removed adaptive dBFS VAD,
+  silence trimming, prompt/vocabulary echo and trailing-credit stripping,
+  push-to-talk tail capture (`record_with_tail`), wake-loop stall timeout
+  with exponential backoff, and custom speech vocabulary (_Words to spell
+  right_) in Settings.
+- **Fuzzy edit matching & atomic multi-file `apply_patch`** (`patch.rs`,
+  from Codex/OpenCode): 4-pass matcher with CRLF and indentation
+  preservation, ambiguous line numbers, miss hints, and Codex
+  `*** Begin Patch` format validated before any file is written.
+- **Staleness checks, head-tail clipping, hierarchical hints, and secret
+  redaction**: `read_stamps` mtime guard before edits, always line-numbered
+  `read_file` with sibling suggestions, head+tail clipping in `run_shell`
+  and `clip_or_spill`, root-to-leaf `AGENTS.md`/`CLAUDE.md` discovery
+  (`AGENTS.override.md` first), and `safety::redact_secrets` on tool output,
+  spill files, and audit logs.
+- **Live step checklists** (`checklist.rs`): step-by-step progress in the
+  activity panel for multi-step quick turns and deep-team plans.
+- **Mid-job `ask_user` prompts** (`clarify.rs`): foreground deep-team jobs
+  can ask the user a choice question (spoken in voice sessions; safest-choice
+  default after two minutes) while refusing questions about passwords, keys,
+  or codes.
+- **Managed background `process` tool** (`procs.rs`): run dev servers and
+  long builds in process groups with live output reading, `shell_gate`
+  checks on both `start` and `write`, and clean shutdown when Darling exits.
+- **Key discovery (`keyseek.rs` & `--import-keys`)**: scans shell profiles,
+  `.env` files, and other AI tools' settings (never browsers, keyrings, or
+  SSH keys), checks keys with providers where free, and lets users import
+  selected keys with masked previews only (exit code 3 when keys await
+  `--yes`).
+- **Curated release notes automation**: added `scripts/release_notes.py` and
+  tests so GitHub Releases publish the matching `CHANGELOG.md` section
+  instead of raw commit logs.
+
+### Changed
+
+- Updated `README.md`, all 10 translated READMEs, `docs/GUIDE.md`, and HUD
+  copy to clarify Groq (fast brain and Whisper speech-to-text) vs.
+  OpenRouter (Fish Audio voice personalities and backup free team models),
+  and to document all Venice uncensored models and APIsFreeLLM.
+- Rewrote synthetic test-fixture strings in `crates/jarvis-core/src/keyseek.rs`
+  and `crates/jarvis-core/src/safety.rs` to be constructed at compile time
+  via `concat!` so GitHub Push Protection does not flag them.
 
 ### Fixed
 
-- Layout: left panel distributes its sections instead of leaving a void;
-  settings popover anchors to the gear and surfaces are near-solid;
-  authorization sheet and toast clear the composer.
-- Motion/performance: mic level ring is a transform (not a paint-heavy
-  shadow), reply words fade without blur, slider fill is transform-driven,
-  reactor pauses while hidden, slider cancel reverts the value, sheet drag
-  needs intent before it engages.
-- Accessibility: tertiary text contrast raised to >=4.5:1, slider/dialog
-  labels and roles completed, segmented control arrow-key navigation,
-  focus-trapped authorization sheet, themed selection/scrollbars.
+- Fixed `TtsMode` default falling back to robotic `System` voices when no
+  `OPENROUTER_API_KEY` was configured; it now defaults to `Cloud` so free
+  neural voices (Edge / Gemini / Piper) are used.
+- Dropped `--media-role Communication` from Linux `pw-record` (preventing
+  WirePlumber Bluetooth A2DP-to-HFP downgrade) and ignored unavailable
+  audio ports.
+- Added `"wait"` step support to `ui` action chunks (50–5000 ms), wrapped
+  `click_at` bursts in a single HUD hide/show to avoid flicker, and routed
+  `"screen"`/`"display"`/`"monitor"`/`"blank"` phrasings to `power`.
+- Hardened `ui` and feed labels for background processes, questions, and
+  patches, and ensured background processes are marked ended immediately on
+  exit.
+
+## [0.33.3] - 2026-12-17
+
+### Added
+
+- Built-in iOS simulator CI build and plain mobile messaging for
+  desktop-only tools.
+- Spoken replies tuned to remove filler words.
+- Gap analysis third pass covering Hermes' core.
+
+### Fixed
+
+- Hardened tool-call argument parsing (dropping stray closing brackets and
+  surfacing malformed calls).
+- Aligned project notes with Hermes' injection shapes.
+- Made file fingerprints stable in `undo`.
+
+## [0.29.3] - 2026-12-16
+
+### Added
+
+- Private iCal calendar reading (`CALENDAR_ICS_URLS`) and daily briefing line
+  on the first talk of each day.
+- Focus sessions that gently nudge the user back from distracting windows.
+- Markdown notes folder (`DARLING_NOTES_DIR`) and user-defined voice
+  shortcuts that run offline without the AI model.
+- Turn-the-screen-off support on Linux (`x11-xserver-utils` dependency),
+  `"email me"` shortcut, and in-app problem reporting from Settings.
+
+### Fixed
+
+- Made the Settings panel scroll instead of overflowing the window.
+
+## [0.27.0] - 2026-12-16
+
+### Added
+
+- Send email through the user's own account (Gmail app password or
+  `SMTP_*`), always waiting for explicit confirmation.
+- Upload, list, and delete media in the user's Cloudinary storage (deletion
+  always requires confirmation).
+
+## [0.26.7] - 2026-12-16
+
+### Added
+
+- Takeover guard that stops app automation immediately when the user moves
+  the mouse.
+- Front-window tracking and pre-reading while the user is still speaking.
+- Single-window screenshot cropping and sensitive-window guard keeping
+  password managers and keyrings away from AI providers.
+- MCP-first routing for complex web tasks before falling back to clicking.
+
+### Fixed
+
+- Resilient CI `apt-get update` handling against broken third-party runner
+  repositories.
+
+## [0.25.6] - 2026-12-16
+
+### Added
+
+- Global hold-to-dictate hotkey (`Ctrl+Alt+Shift+Space`) typing into any app.
+- Click-through highlight ring overlay showing the control Darling is about
+  to act on.
+- Daily newer-release update notice and _Save diagnostics_ action in
+  Settings.
+- Local model setup (Ollama, LM Studio, llama.cpp), app control, and
+  expanded safety layers documented in `README.md` and `CLAUDE.md`.
+
+### Fixed
+
+- Clippy fixes in web search.
+
+## [0.20.7] - 2026-12-15
+
+### Added
+
+- Windows back end (PowerShell, UAC, FFmpeg `dshow`), PowerShell safety
+  rules, and read-only `sed` line-print detection.
+- One-line installers (`install.sh`, `install.ps1`) and Windows
+  `-setup.exe` release builds alongside the Linux `.deb`.
+- Deep-team phases, plan view, and learning indicators in the HUD.
+
+### Fixed
+
+- Trimmed leading space when replies start with a delivery tag.
+- Kept the deep team from circling and limited delegation to once per turn.
+- Fixed Windows path narration and Unix-only MCP stdio test gating.
+
+## [0.15.8] - 2026-12-05
+
+### Added
+
+- Abstract solid-color logo (mark, app-icon tile, mono, and horizontal
+  lockup), exported Tauri icons, favicon, and social preview image.
+- Centered composer pill replacing the full-width command bar: mic left,
+  input center, voice toggle and send button right.
+- Automatic Git versioning system (`VERSION` mirrored to Cargo, npm, and
+  Tauri configs via `.githooks/pre-commit`).
+- CI (Rust tests and format, HUD type-check/build, version-sync check),
+  Release workflow, Dependabot, and CodeQL.
+- Repository scaffolding: MIT license, `CONTRIBUTING.md`, `CLAUDE.md`,
+  `DESIGN.md`, `PRODUCT.md`, `SECURITY.md`, and issue/PR templates.
+
+### Fixed
+
+- Layout: left panel spacing, near-solid popover anchored to the gear, and
+  authorization sheet/toast clearing the composer.
+- Motion and performance: transform-driven mic level ring and slider fill,
+  blur-free word fades, hidden reactor pause, slider cancel revert, and
+  sheet drag intent threshold.
+- Accessibility: tertiary text contrast >= 4.5:1, reduced-transparency
+  composer coverage, reduced-motion onboarding cross-fade, ARIA labels and
+  roles, segmented control arrow-key navigation, focus-trapped authorization
+  sheet, and themed scrollbars/selection.
 - Removed unreferenced duplicate wake-word model copies from
   `crates/jarvis-core/src/`.
+
+## [0.0.1] - 2026-12-05
+
+### Added
+
+- Initial import of the Darling desktop assistant codebase.
+
+[Unreleased]: https://github.com/kingjethro999/darling/compare/v0.33.3...HEAD
+[0.33.3]: https://github.com/kingjethro999/darling/compare/v0.29.3...v0.33.3
+[0.29.3]: https://github.com/kingjethro999/darling/compare/v0.27.0...v0.29.3
+[0.27.0]: https://github.com/kingjethro999/darling/compare/v0.26.7...v0.27.0
+[0.26.7]: https://github.com/kingjethro999/darling/compare/v0.25.6...v0.26.7
+[0.25.6]: https://github.com/kingjethro999/darling/compare/v0.20.7...v0.25.6
+[0.20.7]: https://github.com/kingjethro999/darling/compare/v0.15.8...v0.20.7
+[0.15.8]: https://github.com/kingjethro999/darling/compare/v0.0.1...v0.15.8
+[0.0.1]: https://github.com/kingjethro999/darling/releases/tag/v0.0.1

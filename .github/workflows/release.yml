@@ -62,15 +62,19 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
       # The installers refuse a download whose hash isn't listed here.
       - name: Checksums
         run: sha256sum *.deb *-setup.exe *.dmg > SHA256SUMS && cat SHA256SUMS
+      - name: Extract release notes
+        run: python3 scripts/release_notes.py "${GITHUB_REF_NAME}" > release-notes.md
       - uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: release-notes.md
+          generate_release_notes: false
           files: |
             *.deb
             *-setup.exe

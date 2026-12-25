@@ -25,6 +25,7 @@ Hermes-style learning loop grows its memory and skills over time.
 | Look for keys (no import) | `cargo run -p jarvis -- --import-keys < /dev/null`                                              |
 | Version-sync check        | `python3 scripts/version_bump.py --check`                                                       |
 | Bump-logic tests          | `python3 scripts/test_version_bump.py`                                                          |
+| Release-notes tests       | `python3 scripts/test_release_notes.py`                                                         |
 | Activate hooks (once)     | `./scripts/setup-hooks.sh`                                                                      |
 
 ## Layout
@@ -39,7 +40,7 @@ ui/                 HUD (TypeScript, no framework): canvas reactor,
                      spring system, panels, composer, sheets.
 assets/             Wake-word ONNX models (used) + legacy .tflite variants,
                      logo SVGs + exported app icons.
-scripts/            version_bump.py (commit hook logic) + its tests.
+scripts/            version_bump.py, release_notes.py + their tests.
 .githooks/          Committed git hooks (pre-commit version bumper).
 .github/workflows/  CI (Rust + frontend + version sync) and Release (.deb).
 ```
