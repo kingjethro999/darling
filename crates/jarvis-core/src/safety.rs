@@ -475,6 +475,88 @@ pub fn redact_secrets(text: &str) -> String {
     out
 }
 
+/// Actionable next-step hint for common failed shell commands (Hermes' `terminal_hints.py`).
+/// Scans the first and last 4,000 chars so error headers and trailing lines both match.
+pub fn terminal_hint(_command: &str, output: &str) -> Option<String> {
+    let chars: Vec<char> = output.chars().collect();
+    let sample = if chars.len() <= 8_000 {
+        output.to_string()
+    } else {
+        let head: String = chars[..4_000].iter().collect();
+        let tail: String = chars[chars.len() - 4_000..].iter().collect();
+        format!("{head}\n{tail}")
+    };
+    static MISSING_CMD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)(?:^|:\s*)([A-Za-z0-9_.\-]+):\s*command not found\b")
+            .expect("valid missing cmd regex")
+    });
+    static GH_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"Unknown JSON field:\s*"?(\w+)"?"#).expect("valid gh field regex")
+    });
+    static MOD_NOT_FOUND: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"No module named ['"]?([A-Za-z0-9_.\-]+)"#).expect("valid module regex")
+    });
+
+    if let Some(c) = GH_FIELD.captures(&sample) {
+        return Some(format!(
+            "The installed gh CLI does not support the JSON field '{}'. Retry using only the valid fields printed above.",
+            &c[1]
+        ));
+    }
+    if sample.contains("CONFLICT ") || sample.contains("Automatic merge failed") {
+        return Some(
+            "Git merge conflict. Do not retry this command; resolve the conflicted files, `git add` them, then continue."
+                .into(),
+        );
+    }
+    if sample.to_ascii_lowercase().contains("not a git repository") {
+        return Some(
+            "Not inside a git repository. Pass the repository folder via `cwd` instead of retrying here."
+                .into(),
+        );
+    }
+    if sample.contains("externally-managed-environment") {
+        return Some(
+            "This Python is externally managed (PEP 668). Use a project venv (`.venv/bin/pip`) or `pipx` instead of system pip."
+                .into(),
+        );
+    }
+    if sample.contains("Address already in use") || sample.contains("EADDRINUSE") {
+        return Some(
+            "The port is already in use. Find and stop the existing listener (e.g. `ss -ltnp` or `lsof -i`) or pick another port."
+                .into(),
+        );
+    }
+    if sample.contains("Permission denied") {
+        return Some(
+            "Permission denied. Check file permissions, or unlock admin access in Darling if elevated privileges are needed."
+                .into(),
+        );
+    }
+    if let Some(c) = MOD_NOT_FOUND.captures(&sample) {
+        return Some(format!(
+            "Python module '{}' is missing in this environment. Activate or call the project venv interpreter (`.venv/bin/python`), or install it.",
+            &c[1]
+        ));
+    }
+    if let Some(c) = MISSING_CMD.captures(&sample) {
+        let missing = &c[1];
+        return Some(match missing {
+            "python" => {
+                "No bare `python` command here — use `python3` or `.venv/bin/python`.".into()
+            }
+            "pip" => {
+                "No bare `pip` command here — use `pip3`, `python3 -m pip`, or `.venv/bin/pip`."
+                    .into()
+            }
+            other => format!(
+                "`{other}` is not installed or not on PATH. Check with `which {other}` before retrying."
+            ),
+        });
+    }
+    None
+}
+
 pub fn audit(data_dir: &std::path::Path, entry: serde_json::Value) {
     let line = serde_json::json!({ "t": chrono::Local::now().to_rfc3339(), "e": entry });
     let redacted = redact_secrets(&line.to_string());
@@ -760,5 +842,46 @@ mod tests {
         let r_ou = redact_secrets(ou);
         assert!(!r_ou.contains("0123456789abcdef"));
         assert!(r_ou.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn generates_actionable_terminal_hints() {
+        assert!(
+            terminal_hint("python app.py", "bash: python: command not found")
+                .unwrap()
+                .contains("python3")
+        );
+        assert!(
+            terminal_hint("pip install x", "error: externally-managed-environment")
+                .unwrap()
+                .contains("PEP 668")
+        );
+        assert!(
+            terminal_hint("git merge b", "CONFLICT (content): Merge conflict in a.rs")
+                .unwrap()
+                .contains("Do not retry")
+        );
+        assert!(
+            terminal_hint(
+                "npm start",
+                "Error: listen EADDRINUSE: address already in use :::3000"
+            )
+            .unwrap()
+            .contains("port")
+        );
+        assert!(
+            terminal_hint(
+                "python3 a.py",
+                "ModuleNotFoundError: No module named 'yaml'"
+            )
+            .unwrap()
+            .contains("yaml")
+        );
+        assert!(
+            terminal_hint("gh pr list", "Unknown JSON field: \"bogus\"")
+                .unwrap()
+                .contains("bogus")
+        );
+        assert_eq!(terminal_hint("echo hi", "hi"), None);
     }
 }

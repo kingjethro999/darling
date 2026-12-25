@@ -61,6 +61,65 @@ fn clip_content(m: &mut Value, max: usize) {
     }
 }
 
+/// Replaces oversized earlier-turn JSON tool results with a compact semantic stub that
+/// preserves status, exit code, target path/url/name, error, and the last non-empty error
+/// line (Hermes' `context_compressor_prune.py`). Falls back to head-clipping for plain text.
+fn semantic_tool_stub(m: &mut Value, max: usize) {
+    let Some(raw) = m.get("content").and_then(Value::as_str) else {
+        return;
+    };
+    if raw.chars().count() <= max {
+        return;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        clip_content(m, max);
+        return;
+    };
+    let Some(obj) = v.as_object() else {
+        clip_content(m, max);
+        return;
+    };
+    let ok = obj.get("ok").and_then(Value::as_bool);
+    let mut head = String::from("[tool");
+    if let Some(ok) = ok {
+        head.push_str(&format!(" ok={ok}"));
+    }
+    if let Some(code) = obj.get("exit_code").and_then(Value::as_i64) {
+        head.push_str(&format!(" exit={code}"));
+    }
+    for key in ["path", "url", "name", "app"] {
+        if let Some(val) = obj.get(key).and_then(Value::as_str) {
+            let short: String = val.chars().take(60).collect();
+            head.push_str(&format!(" {key}={short}"));
+            break;
+        }
+    }
+    let mut parts = vec![head];
+    if let Some(err) = obj.get("error").and_then(Value::as_str) {
+        let short: String = err.lines().next().unwrap_or("").chars().take(100).collect();
+        if !short.is_empty() {
+            parts.push(format!("error: {short}"));
+        }
+    }
+    if ok == Some(false) {
+        let tail_src = obj
+            .get("stderr")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| obj.get("stdout").and_then(Value::as_str));
+        if let Some(last) = tail_src
+            .and_then(|s| s.lines().rev().find(|l| !l.trim().is_empty()))
+            .map(|l| l.trim().chars().take(100).collect::<String>())
+        {
+            parts.push(format!("last: {last}"));
+        }
+    } else if let Some(stdout) = obj.get("stdout").and_then(Value::as_str) {
+        parts.push(format!("{} lines output", stdout.lines().count()));
+    }
+    let stub = format!("{}]", parts.join(" | "));
+    m["content"] = json!(stub);
+}
+
 /// Shrinks a conversation to fit `budget` tokens without breaking tool-call pairing:
 /// 1) compact tool results from earlier turns, 2) drop the oldest whole turns,
 /// 3) progressively trim tool results in the current turn.
@@ -73,7 +132,7 @@ pub fn fit_budget(msgs: &mut Vec<Value>, tools_chars: usize, budget: usize) {
     }
     let last_user = msgs.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
     for m in msgs[..last_user].iter_mut().filter(|m| m["role"] == "tool") {
-        clip_content(m, 240);
+        semantic_tool_stub(m, 240);
     }
     let start = usize::from(msgs.first().is_some_and(|m| m["role"] == "system"));
     while size(msgs) > budget {
@@ -990,5 +1049,33 @@ mod tests {
         );
         assert_eq!(failure_cooldown("empty response"), 10);
         assert_eq!(failure_cooldown("HTTP 429: Please try again in 12s"), 13);
+    }
+
+    #[test]
+    fn semantic_stub_preserves_failure_exit_and_last_error_line() {
+        let noisy = "info line\n".repeat(40);
+        let payload = json!({
+            "ok": false,
+            "exit_code": 2,
+            "stderr": format!("{noisy}fatal: build exploded at main.rs:42\n")
+        })
+        .to_string();
+        let mut msgs = vec![
+            json!({"role":"user","content":"build"}),
+            json!({"role":"assistant","content":"","tool_calls":[{"id":"1","type":"function","function":{"name":"run_shell","arguments":"{}"}}]}),
+            json!({"role":"tool","tool_call_id":"1","content": payload}),
+            json!({"role":"assistant","content":"failed"}),
+            json!({"role":"user","content":"why?"}),
+        ];
+        fit_budget(&mut msgs, 0, 120);
+        let stub = msgs[2]["content"].as_str().unwrap();
+        assert!(
+            stub.contains("ok=false") && stub.contains("exit=2"),
+            "{stub}"
+        );
+        assert!(
+            stub.contains("fatal: build exploded at main.rs:42"),
+            "{stub}"
+        );
     }
 }

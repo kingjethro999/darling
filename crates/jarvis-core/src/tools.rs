@@ -4247,7 +4247,14 @@ impl Tools {
                 "\n[Darling: the stored sudo password was rejected; admin access is now locked.]",
             );
         }
-        json!({ "ok": o.ok, "admin": admin, "exit_code": o.code, "timed_out": o.timed_out, "stdout": clip_head_tail(&o.stdout, 6000), "stderr": clip_head_tail(&stderr, 2000) })
+        let mut out = json!({ "ok": o.ok, "admin": admin, "exit_code": o.code, "timed_out": o.timed_out, "stdout": clip_head_tail(&o.stdout, 6000), "stderr": clip_head_tail(&stderr, 2000) });
+        if !o.ok {
+            let combined = format!("{stderr}\n{}", o.stdout);
+            if let Some(hint) = safety::terminal_hint(command, &combined) {
+                out["hint"] = json!(hint);
+            }
+        }
+        out
     }
 
     /// The `process` tool: `start` passes the same safety gate as `run_shell` (no sudo:
