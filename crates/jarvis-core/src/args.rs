@@ -167,6 +167,131 @@ fn ends_inside_string(t: &str) -> bool {
     in_str
 }
 
+const MAX_COERCE_DEPTH: usize = 6;
+
+/// Repairs string-typed or lightly misshapen arguments against a tool's JSON Schema
+/// (Hermes' `arg_coercion.py` / OpenCode's `tool-input-repair.ts`). Conservative:
+/// leaves ambiguous or unparseable values untouched.
+pub fn coerce(args: Value, schema: &Value) -> Value {
+    let params = schema
+        .pointer("/function/parameters")
+        .or_else(|| schema.get("parameters"))
+        .unwrap_or(schema);
+    coerce_value(args, params, 0)
+}
+
+fn coerce_value(value: Value, schema: &Value, depth: usize) -> Value {
+    if depth >= MAX_COERCE_DEPTH {
+        return value;
+    }
+    let expected = schema_type(schema);
+    match value {
+        Value::Object(mut map) => {
+            let props = schema.get("properties").and_then(Value::as_object);
+            let required: Vec<&str> = schema
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            if let Some(props) = props {
+                let keys: Vec<String> = map.keys().cloned().collect();
+                for k in keys {
+                    let Some(val) = map.remove(&k) else { continue };
+                    let is_req = required.contains(&k.as_str());
+                    if val.is_null() && !is_req {
+                        continue;
+                    }
+                    let next = match props.get(&k) {
+                        Some(ps) => coerce_value(val, ps, depth + 1),
+                        None => val,
+                    };
+                    map.insert(k, next);
+                }
+            }
+            Value::Object(map)
+        }
+        Value::Array(items) => {
+            let item_schema = schema.get("items");
+            Value::Array(
+                items
+                    .into_iter()
+                    .map(|el| match item_schema {
+                        Some(is) => coerce_value(el, is, depth + 1),
+                        None => el,
+                    })
+                    .collect(),
+            )
+        }
+        Value::String(ref s) => {
+            let t = s.trim();
+            match expected {
+                Some("integer") => t.parse::<i64>().map(|n| Value::from(n)).unwrap_or(value),
+                Some("number") => t
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .and_then(serde_json::Number::from_f64)
+                    .map(|n| {
+                        // Prefer exact integer representation when the string parses cleanly as i64.
+                        if let Ok(i) = t.parse::<i64>() {
+                            Value::from(i)
+                        } else {
+                            Value::Number(n)
+                        }
+                    })
+                    .unwrap_or(value),
+                Some("boolean") => match t.to_ascii_lowercase().as_str() {
+                    "true" => Value::Bool(true),
+                    "false" => Value::Bool(false),
+                    _ => value,
+                },
+                Some("array") => {
+                    if let Ok(parsed @ Value::Array(_)) = serde_json::from_str::<Value>(t) {
+                        coerce_value(parsed, schema, depth + 1)
+                    } else if t.eq_ignore_ascii_case("null") {
+                        Value::Null
+                    } else if t.starts_with('[') {
+                        // Malformed JSON array string: keep original rather than wrapping garbage.
+                        value
+                    } else {
+                        let inner = match schema.get("items") {
+                            Some(is) => coerce_value(value, is, depth + 1),
+                            None => value,
+                        };
+                        Value::Array(vec![inner])
+                    }
+                }
+                Some("object") => {
+                    if let Ok(parsed @ Value::Object(_)) = serde_json::from_str::<Value>(t) {
+                        coerce_value(parsed, schema, depth + 1)
+                    } else {
+                        value
+                    }
+                }
+                _ => value,
+            }
+        }
+        other if expected == Some("array") && !other.is_null() => {
+            let inner = match schema.get("items") {
+                Some(is) => coerce_value(other, is, depth + 1),
+                None => other,
+            };
+            Value::Array(vec![inner])
+        }
+        other => other,
+    }
+}
+
+fn schema_type(schema: &Value) -> Option<&str> {
+    if let Some(t) = schema.get("type").and_then(Value::as_str) {
+        return Some(t);
+    }
+    schema
+        .get("type")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().filter_map(Value::as_str).find(|t| *t != "null"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,5 +358,66 @@ mod tests {
     fn other_shapes_are_invalid() {
         assert_eq!(parse("[1,2]"), Err(ArgsError::Invalid));
         assert_eq!(parse("open firefox please"), Err(ArgsError::Invalid));
+    }
+
+    #[test]
+    fn coerces_string_typed_values_conservatively() {
+        let schema = json!({
+            "type": "function",
+            "function": {
+                "name": "demo",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "count": { "type": "integer" },
+                        "ratio": { "type": "number" },
+                        "flag": { "type": "boolean" },
+                        "tags": { "type": "array", "items": { "type": "string" } },
+                        "nums": { "type": "array", "items": { "type": "integer" } },
+                        "nested": {
+                            "type": "object",
+                            "properties": { "limit": { "type": "integer" } }
+                        },
+                        "opt": { "type": "string" },
+                        "req": { "type": "string" }
+                    },
+                    "required": ["req"]
+                }
+            }
+        });
+        let got = coerce(
+            json!({
+                "count": "42",
+                "ratio": "-3.5",
+                "flag": "True",
+                "tags": r#"["a","b"]"#,
+                "nums": "7",
+                "nested": r#"{"limit":"12"}"#,
+                "opt": null,
+                "req": null
+            }),
+            &schema,
+        );
+        assert_eq!(
+            got,
+            json!({
+                "count": 42,
+                "ratio": -3.5,
+                "flag": true,
+                "tags": ["a", "b"],
+                "nums": [7],
+                "nested": { "limit": 12 },
+                "req": null
+            })
+        );
+        // Ambiguous or invalid strings are left unchanged.
+        let keep = coerce(
+            json!({ "count": "3.5", "ratio": "NaN", "flag": "maybe", "tags": "[broken" }),
+            &schema,
+        );
+        assert_eq!(
+            keep,
+            json!({ "count": "3.5", "ratio": "NaN", "flag": "maybe", "tags": "[broken" })
+        );
     }
 }

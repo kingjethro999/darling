@@ -557,14 +557,41 @@ fn fold(name: &str) -> String {
     name.trim().to_lowercase().replace(['-', ' ', '.'], "_")
 }
 
-/// A tool name as the catalogue spells it: "Web-Search" and "web search" are web_search.
+/// A tool name as the catalogue spells it: "Web-Search" and "web search" are web_search,
+/// and common cross-harness names ("bash", "grep", "todo") map when the target exists.
 pub fn normalize_tool_name(name: &str, catalog: &[String]) -> String {
     let folded = fold(name);
-    catalog
-        .iter()
-        .find(|t| **t == folded)
-        .cloned()
-        .unwrap_or_else(|| name.to_string())
+    if let Some(exact) = catalog.iter().find(|t| **t == folded) {
+        return exact.clone();
+    }
+    let alias = match folded.as_str() {
+        "bash" | "shell" | "exec" | "terminal" | "sh" | "cmd" | "powershell" => Some("run_shell"),
+        "grep" | "ripgrep" | "rg" => Some("search_files"),
+        "glob" | "find" => Some("find_files"),
+        "todo" | "todowrite" | "todo_write" | "update_plan" => Some("checklist"),
+        "clarify" | "request_user_input" => Some("ask_user"),
+        "read" => Some("read_file"),
+        "write" => Some("write_file"),
+        "edit" => Some("edit_file"),
+        "ls" => Some("list_dir"),
+        "patch" => Some("apply_patch"),
+        _ => None,
+    };
+    if let Some(target) = alias
+        && let Some(found) = catalog.iter().find(|t| t.as_str() == target)
+    {
+        return found.clone();
+    }
+    name.to_string()
+}
+
+fn find_schema<'a>(name: &str, schemas: &'a Value, fallback: &'a Value) -> Option<&'a Value> {
+    schemas
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(fallback.as_array().into_iter().flatten())
+        .find(|t| t.pointer("/function/name").and_then(Value::as_str) == Some(name))
 }
 
 /// Edit distance, for "did you mean".
@@ -838,12 +865,24 @@ pub async fn run_loop(
         if cfg.stream && !reply.content.trim().is_empty() {
             emit(Event::Retract { turn });
         }
-        // Arguments are parsed (and repaired) once; the history keeps only valid JSON, so a
-        // malformed call can't make a provider reject every later request.
+        // Arguments are parsed (and repaired/coerced against schema) once; the history keeps
+        // only valid JSON, so a malformed call can't make a provider reject every later request.
+        let quick_fallback = if cfg.role == Role::Quick && !cfg.learning {
+            tools::quick_schemas()
+        } else {
+            json!([])
+        };
         let parsed: Vec<Result<Value, crate::args::ArgsError>> = reply
             .tool_calls
             .iter()
-            .map(|c| crate::args::parse(&c.arguments))
+            .map(|c| {
+                crate::args::parse(&c.arguments).map(|v| {
+                    match find_schema(&c.name, &schemas, &quick_fallback) {
+                        Some(schema) => crate::args::coerce(v, schema),
+                        None => v,
+                    }
+                })
+            })
             .collect();
         let calls: Vec<Value> = reply
             .tool_calls
@@ -1513,12 +1552,26 @@ mod tests {
 
     #[test]
     fn tool_names_are_normalized_and_misspellings_get_a_hint() {
-        let cat: Vec<String> = ["web_search", "read_file", "write_file", "list_dir"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let cat: Vec<String> = [
+            "web_search",
+            "read_file",
+            "write_file",
+            "list_dir",
+            "run_shell",
+            "search_files",
+            "checklist",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         assert_eq!(normalize_tool_name("Web-Search", &cat), "web_search");
         assert_eq!(normalize_tool_name("web search", &cat), "web_search");
+        assert_eq!(normalize_tool_name("bash", &cat), "run_shell");
+        assert_eq!(normalize_tool_name("grep", &cat), "search_files");
+        assert_eq!(normalize_tool_name("todo", &cat), "checklist");
+        // Alias ignored when its target is absent from this catalog.
+        let small: Vec<String> = vec!["web_search".into()];
+        assert_eq!(normalize_tool_name("bash", &small), "bash");
         assert_eq!(normalize_tool_name("browse", &cat), "browse");
         assert_eq!(suggest("search_web", &cat).as_deref(), Some("web_search"));
         assert_eq!(suggest("read_fil", &cat).as_deref(), Some("read_file"));
