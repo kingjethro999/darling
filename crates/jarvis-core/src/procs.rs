@@ -209,6 +209,7 @@ impl Procs {
             c.args(["-c", command]);
             c
         };
+        crate::safety::scrub_child_env(&mut cmd);
         cmd.current_dir(cwd)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

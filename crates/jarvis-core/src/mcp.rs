@@ -471,6 +471,7 @@ impl Mcp {
         let conn = match &server.transport {
             Transport::Stdio { command, args, env } => {
                 let mut cmd = tokio::process::Command::new(command);
+                crate::safety::scrub_child_env(&mut cmd);
                 cmd.args(args)
                     .envs(env.iter().cloned())
                     .stdin(Stdio::piped())

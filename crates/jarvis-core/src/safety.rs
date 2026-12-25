@@ -300,14 +300,110 @@ pub fn expand_path(p: &str) -> PathBuf {
     if pb.is_absolute() { pb } else { home.join(pb) }
 }
 
-/// Masks API keys, bearer tokens, and `KEY=value` secret assignments before text reaches
-/// a cloud provider, spill file, or audit log (Hermes' `agent/redact.py`). Keeps a short
-/// prefix and last 4 characters on long tokens so debugging remains practical.
+/// True when an environment variable name holds a credential that child processes
+/// (shell commands, background processes, MCP servers) must not inherit from Darling.
+/// `SUDO_ASKPASS` is intentionally excluded because it holds a helper script path.
+pub fn is_secret_env_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    const EXPLICIT: &[&str] = &[
+        "GROQ_API_KEY",
+        "NVIDIA_API_KEY",
+        "OPENROUTER_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "VENICE_API_KEY",
+        "NOTRACK_API_KEY",
+        "TAVILY_API_KEY",
+        "EXA_API_KEY",
+        "YOU_API_KEY",
+        "TINYFISH_API_KEY",
+        "FIRECRAWL_API_KEY",
+        "JINA_API_KEY",
+        "SMTP_PASSWORD",
+        "SMTP_PASS",
+        "GMAIL_APP_PASSWORD",
+        "CLOUDINARY_URL",
+        "CLOUDINARY_API_SECRET",
+        "CALENDAR_ICS_URLS",
+        "DATABASE_URL",
+    ];
+    if EXPLICIT.contains(&upper.as_str()) {
+        return true;
+    }
+    const SUFFIXES: &[&str] = &[
+        "_API_KEY",
+        "_SECRET",
+        "_SECRET_KEY",
+        "_ACCESS_KEY",
+        "_PRIVATE_KEY",
+        "_TOKEN",
+        "_PASSWORD",
+        "_APP_PASSWORD",
+        "_AUTH_TOKEN",
+        "_BEARER",
+    ];
+    SUFFIXES.iter().any(|s| upper.ends_with(s))
+}
+
+/// Removes secret-bearing environment variables from a child command before spawning
+/// (Codex's `scrub_non_inheritable_env_vars`).
+pub fn scrub_child_env(cmd: &mut tokio::process::Command) {
+    for (k, _) in std::env::vars_os() {
+        if let Some(name) = k.to_str()
+            && is_secret_env_name(name)
+        {
+            cmd.env_remove(&k);
+        }
+    }
+}
+
+/// Masks API keys, bearer tokens, PEM blocks, credentialed URLs, connection-string
+/// passwords, HTTP auth/cookie headers, JWTs, and `KEY=value` secret assignments before
+/// text reaches a cloud provider, spill file, or audit log (Hermes' `agent/redact*.py`).
+/// Keeps a short prefix and last 4 characters on long tokens so debugging remains practical.
 pub fn redact_secrets(text: &str) -> String {
+    static PEM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+        )
+        .expect("valid PEM regex")
+    });
+    static CRED_URL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|https?)://[^:@\s/]+:)([^@\s/]{4,})(@)",
+        )
+        .expect("valid cred url regex")
+    });
+    static CONN_COMPANION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)\b(?:server|host|dbname|data\s+source|initial\s+catalog|user\s+id|uid)\s*=",
+        )
+        .expect("valid connstr companion regex")
+    });
+    static CONN_PWD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)\b(password|pwd)\s*=\s*([^;\s'"]{4,})"#).expect("valid connstr pwd regex")
+    });
+    static HTTP_HEADER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?i)\b(Authorization|Proxy-Authorization|X-Api-Key|Api-Key|Cookie|Set-Cookie)\s*:\s*((?:Bearer|Basic|Token)\s+)?([^\r\n'"]{8,})"#,
+        )
+        .expect("valid header regex")
+    });
+    static REF_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]+\}|\{\{[^}]+\}\}|<[^>]+>)$"#)
+            .expect("valid ref regex")
+    });
+    static JWT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")
+            .expect("valid jwt regex")
+    });
     static PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         [
-            r"\b(gsk_|nvapi-|sk-or-|sk-ant-|sk-notrack-|sk-proj-|sk-|tvly-|fc-|ghp_|github_pat_|AKIA|hf_|xox[baprs]-)[A-Za-z0-9_\-]{12,}\b",
+            r"\b(gsk_|nvapi-|sk-or-|sk-ant-|sk-notrack-|sk-tinyfish-|sk-proj-|sk-|tvly-|fc-|jina_|ghp_|github_pat_|AKIA|hf_|xox[baprs]-)[A-Za-z0-9_\-]{12,}\b",
             r"\bAIza[A-Za-z0-9_\-]{20,}\b",
+            r"\bAQ\.[A-Za-z0-9_\-]{16,}\b",
         ]
         .iter()
         .map(|p| Regex::new(p).expect("valid secret regex"))
@@ -329,8 +425,43 @@ pub fn redact_secrets(text: &str) -> String {
             format!("{head}…[REDACTED]…{tail}")
         }
     };
-    let mut out = ASSIGN
-        .replace_all(text, |c: &regex::Captures| {
+    let mut out = PEM.replace_all(text, "[REDACTED PRIVATE KEY]").into_owned();
+    out = CRED_URL
+        .replace_all(&out, |c: &regex::Captures| {
+            format!("{}{}{}", &c[1], "[REDACTED]", &c[3])
+        })
+        .into_owned();
+    // Line-scoped so companion keywords only match connection-string passwords on the same line.
+    if CONN_COMPANION.is_match(&out) {
+        out = out
+            .split('\n')
+            .map(|line| {
+                if CONN_COMPANION.is_match(line) {
+                    CONN_PWD
+                        .replace_all(line, |c: &regex::Captures| format!("{}=[REDACTED]", &c[1]))
+                        .into_owned()
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    out = HTTP_HEADER
+        .replace_all(&out, |c: &regex::Captures| {
+            let val = c[3].trim();
+            if REF_VALUE.is_match(val) {
+                return c[0].to_string();
+            }
+            let scheme = c.get(2).map(|m| m.as_str()).unwrap_or("");
+            format!("{}: {}{}", &c[1], scheme, mask_val(val))
+        })
+        .into_owned();
+    out = JWT
+        .replace_all(&out, |c: &regex::Captures| mask_val(&c[0]))
+        .into_owned();
+    out = ASSIGN
+        .replace_all(&out, |c: &regex::Captures| {
             format!("{}={}{}{}", &c[1], &c[2], mask_val(&c[3]), &c[4])
         })
         .into_owned();
@@ -569,5 +700,56 @@ mod tests {
         assert!(r.contains("[REDACTED]"));
         assert!(r.contains("1234") && r.contains("mnop"));
         assert_eq!(redact_secrets("hello world"), "hello world");
+    }
+
+    #[test]
+    fn identifies_secret_env_names_without_blocking_askpass() {
+        assert!(is_secret_env_name("GROQ_API_KEY"));
+        assert!(is_secret_env_name("database_url"));
+        assert!(is_secret_env_name("MY_CUSTOM_TOKEN"));
+        assert!(is_secret_env_name("SMTP_PASS"));
+        assert!(!is_secret_env_name("SUDO_ASKPASS"));
+        assert!(!is_secret_env_name("HOME"));
+        assert!(!is_secret_env_name("PATH"));
+    }
+
+    #[test]
+    fn redacts_pem_urls_connstrs_headers_and_jwts() {
+        let pem = concat!(
+            "-----BEGIN RSA ",
+            "PRIVATE KEY-----\nMIIEowIBAAK\n-----END RSA ",
+            "PRIVATE KEY-----"
+        );
+        assert_eq!(redact_secrets(pem), "[REDACTED PRIVATE KEY]");
+
+        let url = "postgres://admin:s3cr3tPass@db.internal:5432/app";
+        let r_url = redact_secrets(url);
+        assert!(r_url.contains("postgres://admin:[REDACTED]@db.internal:5432/app"));
+        assert!(!r_url.contains("s3cr3tPass"));
+
+        let conn = "Server=localhost;User Id=sa;Password=MyDbPassword123;Database=prod";
+        let r_conn = redact_secrets(conn);
+        assert!(!r_conn.contains("MyDbPassword123"));
+        assert!(r_conn.contains("Password=[REDACTED]"));
+
+        let hdr = "Authorization: Bearer abcdef1234567890xyz\nX-Api-Key: secretHeaderVal99";
+        let r_hdr = redact_secrets(hdr);
+        assert!(!r_hdr.contains("abcdef1234567890xyz"));
+        assert!(!r_hdr.contains("secretHeaderVal99"));
+        assert!(r_hdr.contains("Authorization: Bearer ") && r_hdr.contains("[REDACTED]"));
+
+        let hdr_ref = "Authorization: Bearer $API_KEY";
+        assert_eq!(redact_secrets(hdr_ref), hdr_ref);
+
+        let jwt = concat!(
+            "eyJ",
+            "hbGciOiJIUzI1NiJ9.",
+            "eyJ",
+            "zdWIiOiIxMjM0NTY3ODkwIn0.",
+            "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        );
+        let r_jwt = redact_secrets(jwt);
+        assert!(!r_jwt.contains("zdWIiOiIxMjM0NTY3ODkwIn0"));
+        assert!(r_jwt.contains("[REDACTED]"));
     }
 }

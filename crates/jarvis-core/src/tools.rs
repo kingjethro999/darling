@@ -11,7 +11,7 @@ use crate::{
     screen,
     skills::Skills,
     sudo::{self, Sudo},
-    sys::{self, SHORT, run, run_cmd, run_opts},
+    sys::{self, SHORT, run, run_cmd},
 };
 use serde_json::{Value, json};
 use std::{future::Future, path::Path, pin::Pin, sync::Arc, time::Duration};
@@ -3707,29 +3707,31 @@ impl Tools {
         let timeout = Duration::from_secs(timeout.unwrap_or(120.0).clamp(5.0, 600.0) as u64);
         let o = if admin {
             match self.sudo.command(command) {
-                Some(cmd) => run_cmd(cmd, timeout, dir.as_deref(), None).await,
+                Some(mut cmd) => {
+                    safety::scrub_child_env(&mut cmd);
+                    run_cmd(cmd, timeout, dir.as_deref(), None).await
+                }
                 None => return err("Admin access was locked before the command ran."),
             }
         } else {
-            if cfg!(windows) {
-                run_opts(
-                    "powershell",
-                    &[
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-Command",
-                        command,
-                    ],
-                    timeout,
-                    dir.as_deref(),
-                    None,
-                )
-                .await
+            let mut cmd = if cfg!(windows) {
+                let mut c = tokio::process::Command::new("powershell");
+                c.args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    command,
+                ]);
+                c
             } else {
-                run_opts("/bin/bash", &["-c", command], timeout, dir.as_deref(), None).await
-            }
+                let mut c = tokio::process::Command::new("/bin/bash");
+                c.args(["-c", command]);
+                c
+            };
+            safety::scrub_child_env(&mut cmd);
+            run_cmd(cmd, timeout, dir.as_deref(), None).await
         };
         let mut stderr = o.stderr.clone();
         if admin && cfg!(windows) && o.code == 1223 {
