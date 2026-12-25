@@ -48,6 +48,10 @@ pub trait Host: Send + Sync {
     }
     /// Take whatever is on the media stage away.
     fn close_media(&self) {}
+    /// Path of the media file currently open on Darling's stage, if any.
+    fn shown_media(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Ask the user a question (`ask_user`) and wait for the answer: a choice, or their own
     /// words. `None` when they skip it, stop the request or don't answer in two minutes.
     fn ask_user(&self, _q: crate::clarify::Question) -> BoxFut<Option<String>> {
@@ -448,8 +452,13 @@ pub fn schemas() -> Value {
         ),
         f(
             "make_image",
-            "Create a picture from a description (logo, poster, illustration, wallpaper); it opens inside Darling, so then ask if they like it. Describe subject, style, colours and any text exactly. Saved in Pictures/Darling.",
-            json!({"type":"object","properties":{"prompt":{"type":"string"},"aspect":{"type":"string","description":"width:height, e.g. 1:1, 16:9, 9:16"}},"required":["prompt"]})
+            "Create or edit a picture (opens inside Darling). Pass reference_images (paths or \"current\") to edit/keep characters via OpenUncensored. Saved in Pictures/Darling.",
+            json!({"type":"object","properties":{"prompt":{"type":"string"},"aspect":{"type":"string","description":"e.g. 1:1, 16:9, 9:16"},"reference_images":{"type":"array","items":{"type":"string"},"description":"paths or \"current\""},"model":{"type":"string"}},"required":["prompt"]})
+        ),
+        f(
+            "make_video",
+            "Animate a first-frame image into a short MP4 clip via OpenUncensored and play it inside Darling (takes ~1–4 min). image: file path, \"current\", or https URL.",
+            json!({"type":"object","properties":{"image":{"type":"string"},"prompt":{"type":"string"},"seconds":{"type":"number"},"resolution":{"type":"string"},"model":{"type":"string","enum":["minimax-h3-chili-image-to-video","ovi-image-to-video","wan-2.2-enhanced-image-to-video"]}},"required":["image","prompt"]})
         ),
         f(
             "inspect_media",
@@ -823,6 +832,19 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         ],
     ),
     (
+        &["make_video"],
+        &[
+            "animate",
+            "make a video",
+            "image to video",
+            "generate a video",
+            "turn this image into a video",
+            "turn this picture into a video",
+            "make it move",
+            "video from",
+        ],
+    ),
+    (
         &["make_image"],
         &[
             "image",
@@ -1123,6 +1145,7 @@ pub fn narration(name: &str, a: &Value) -> Option<String> {
         },
         "web_search" => format!("Checking the web for {}", short("query")),
         "make_image" => "Making the picture".into(),
+        "make_video" => "Animating your image into a video".into(),
         "process" => match s(a, "action") {
             Some("start") => format!(
                 "Starting {}",
@@ -1433,6 +1456,7 @@ impl Tools {
             "memory" => self.memory_tool(a),
             "undo" => self.undo_tool(a).await,
             "make_image" => self.make_image(a).await,
+            "make_video" => self.make_video(a).await,
             "show" => self.show(a),
             "find_media" => self.find_media(a).await,
             "inspect_media" => self.inspect_media(a).await,
@@ -3387,34 +3411,111 @@ impl Tools {
                 .await
     }
 
-    /// Makes a picture (NVIDIA FLUX, or Venice in Uncensored mode), saves it and checks it
-    /// opens as a picture.
+    /// Makes or edits a picture (OpenUncensored, Venice, or NVIDIA FLUX), saves it and
+    /// checks it opens as a picture.
     async fn make_image(&self, a: &Value) -> Value {
         let Some(prompt) = s(a, "prompt") else {
             return err("prompt is required");
         };
         let aspect = s(a, "aspect");
+        let model = s(a, "model");
         let http = self.llm.http();
+        let ou = self.cfg.openuncensored_key.as_deref();
         let venice = self.cfg.venice_key.as_deref();
         let nvidia = self.cfg.nvidia_key.as_deref();
-        let (made, by) = match (self.llm.is_uncensored(), venice, nvidia) {
-            (true, Some(v), _) | (false, Some(v), None) => (
-                crate::specialists::image_venice(http, v, prompt, aspect).await,
-                "Venice",
-            ),
-            (_, _, Some(n)) => (
-                crate::specialists::image_nvidia(http, n, prompt, aspect).await,
-                "NVIDIA FLUX.3 Klein",
-            ),
-            _ => {
+
+        // Editing mode when reference_images are supplied.
+        let refs: Vec<String> = a
+            .get("reference_images")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|x| !x.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (bytes, by) = if !refs.is_empty() {
+            let Some(key) = ou else {
                 return err(
-                    "Making pictures needs a free NVIDIA key: tell the user to add one in Settings › AI Providers.",
+                    "Editing images with references needs an OpenUncensored key: tell the user to add OPENUNCENSORED_API_KEY in Settings › AI Providers.",
                 );
+            };
+            let mut paths = Vec::with_capacity(refs.len());
+            for r in &refs {
+                let p = if r.eq_ignore_ascii_case("current") {
+                    match self.host.shown_media() {
+                        Some(p) => p,
+                        None => return err("No picture is currently open on Darling's stage."),
+                    }
+                } else {
+                    expand_path(r)
+                };
+                if !p.is_file() {
+                    return err(format!("Reference image not found: {}", p.display()));
+                }
+                if !self.may_read(&p).await {
+                    return denied();
+                }
+                paths.push(p);
             }
-        };
-        let bytes = match made {
-            Ok(b) => b,
-            Err(e) => return err(format!("{e:#}")),
+            match crate::specialists::edit_image_openuncensored(
+                http, key, prompt, &paths, aspect, model,
+            )
+            .await
+            {
+                Ok(ok) => ok,
+                Err(e) => return err(format!("{e:#}")),
+            }
+        } else {
+            let (made, label) = if self.llm.is_uncensored() {
+                if let Some(k) = ou {
+                    (
+                        crate::specialists::image_openuncensored(http, k, prompt, aspect, model)
+                            .await,
+                        format!("OpenUncensored ({})", model.unwrap_or("z-image-turbo")),
+                    )
+                } else if let Some(v) = venice {
+                    (
+                        crate::specialists::image_venice(http, v, prompt, aspect).await,
+                        "Venice".into(),
+                    )
+                } else if let Some(n) = nvidia {
+                    (
+                        crate::specialists::image_nvidia(http, n, prompt, aspect).await,
+                        "NVIDIA FLUX.3 Klein".into(),
+                    )
+                } else {
+                    return err(
+                        "Making pictures needs an OpenUncensored, Venice, or free NVIDIA key in Settings › AI Providers.",
+                    );
+                }
+            } else if let Some(n) = nvidia {
+                (
+                    crate::specialists::image_nvidia(http, n, prompt, aspect).await,
+                    "NVIDIA FLUX.3 Klein".into(),
+                )
+            } else if let Some(k) = ou {
+                (
+                    crate::specialists::image_openuncensored(http, k, prompt, aspect, model).await,
+                    format!("OpenUncensored ({})", model.unwrap_or("z-image-turbo")),
+                )
+            } else if let Some(v) = venice {
+                (
+                    crate::specialists::image_venice(http, v, prompt, aspect).await,
+                    "Venice".into(),
+                )
+            } else {
+                return err(
+                    "Making pictures needs a free NVIDIA (or OpenUncensored) key: tell the user to add one in Settings › AI Providers.",
+                );
+            };
+            match made {
+                Ok(b) => (b, label),
+                Err(e) => return err(format!("{e:#}")),
+            }
         };
         let path = match crate::specialists::save_image(&bytes, prompt) {
             Ok(p) => p,
@@ -3435,6 +3536,75 @@ impl Tools {
             start: 0.0,
         });
         json!({ "ok": true, "verified": true, "path": path, "width": w, "height": h, "made_by": by, "on_screen": shown })
+    }
+
+    /// Animates a first-frame image into a short MP4 video via OpenUncensored and opens it on
+    /// Darling's media stage.
+    async fn make_video(&self, a: &Value) -> Value {
+        let Some(key) = self.cfg.openuncensored_key.as_deref() else {
+            return err(
+                "Making videos needs an OpenUncensored key: tell the user to add OPENUNCENSORED_API_KEY in Settings › AI Providers.",
+            );
+        };
+        let Some(prompt) = s(a, "prompt") else {
+            return err("prompt is required");
+        };
+        let Some(raw_img) = s(a, "image") else {
+            return err("image is required (local path, \"current\", or https URL)");
+        };
+        let resolved = if raw_img.eq_ignore_ascii_case("current") {
+            match self.host.shown_media() {
+                Some(p) => p.to_string_lossy().into_owned(),
+                None => return err("No picture is currently open on Darling's stage."),
+            }
+        } else if raw_img.starts_with("https://") || raw_img.starts_with("http://") {
+            raw_img.to_string()
+        } else {
+            let p = expand_path(raw_img);
+            if !p.is_file() {
+                return err(format!("First-frame image not found: {}", p.display()));
+            }
+            if !self.may_read(&p).await {
+                return denied();
+            }
+            p.to_string_lossy().into_owned()
+        };
+        let seconds = n(a, "seconds").map(|x| x.round().clamp(4.0, 15.0) as u32);
+        let resolution = s(a, "resolution");
+        let model = s(a, "model");
+        let bytes = match crate::specialists::video_openuncensored(
+            self.llm.http(),
+            key,
+            prompt,
+            &resolved,
+            seconds,
+            resolution,
+            model,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(e) => return err(format!("{e:#}")),
+        };
+        let path = match crate::specialists::save_video(&bytes, prompt) {
+            Ok(p) => p,
+            Err(e) => return err(format!("Couldn't save the video: {e:#}")),
+        };
+        let shown = self.host.show_media(&crate::media::Shown {
+            kind: "video",
+            title: crate::specialists::slug(prompt).replace('-', " "),
+            caption: Some(prompt.to_string()),
+            path: path.clone(),
+            start: 0.0,
+        });
+        json!({
+            "ok": true,
+            "verified": true,
+            "path": path,
+            "bytes": bytes.len(),
+            "made_by": format!("OpenUncensored ({})", model.unwrap_or("minimax-h3-chili-image-to-video")),
+            "on_screen": shown
+        })
     }
 
     /// Puts a picture, video or song on Darling's media stage, or takes it away.

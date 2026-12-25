@@ -763,6 +763,316 @@ pub fn save_image(bytes: &[u8], prompt: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Maps an aspect ratio like `"16:9"` to the closest size OpenUncensored accepts.
+pub fn openuncensored_image_size(aspect: Option<&str>) -> &'static str {
+    let Some(raw) = aspect.map(str::trim) else {
+        return "1024x1024";
+    };
+    if raw == "512" || raw == "512x512" {
+        return "512x512";
+    }
+    let Some((w, h)) = raw.split_once([':', 'x', '/']) else {
+        return "1024x1024";
+    };
+    let (Ok(w), Ok(h)) = (w.trim().parse::<f64>(), h.trim().parse::<f64>()) else {
+        return "1024x1024";
+    };
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return "1024x1024";
+    }
+    let ratio = w / h;
+    const SIZES: &[(&str, f64)] = &[
+        ("1024x1024", 1.0),
+        ("1536x1024", 1.5),
+        ("1024x1536", 2.0 / 3.0),
+        ("1792x1024", 1.75),
+        ("1024x1792", 1.0 / 1.75),
+    ];
+    SIZES
+        .iter()
+        .min_by(|a, b| {
+            (a.1.ln() - ratio.ln())
+                .abs()
+                .total_cmp(&(b.1.ln() - ratio.ln()).abs())
+        })
+        .map(|(s, _)| *s)
+        .unwrap_or("1024x1024")
+}
+
+fn image_data_url_bytes(path: &Path) -> Result<String> {
+    const MAX_BYTES: u64 = 20 * 1024 * 1024;
+    let md = std::fs::metadata(path).with_context(|| format!("Reading {}", path.display()))?;
+    if md.len() > MAX_BYTES {
+        bail!(
+            "{} exceeds OpenUncensored's 20 MB image limit.",
+            path.display()
+        );
+    }
+    let bytes = std::fs::read(path).with_context(|| format!("Reading {}", path.display()))?;
+    let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("png") => "image/png",
+            Some("webp") => "image/webp",
+            Some("gif") => "image/gif",
+            _ => "image/jpeg",
+        }
+    };
+    Ok(format!("data:{mime};base64,{}", B64.encode(&bytes)))
+}
+
+async fn post_openuncensored(
+    http: &reqwest::Client,
+    key: &str,
+    url: &str,
+    body: &Value,
+    timeout_secs: u64,
+) -> Result<Value> {
+    let res = http
+        .post(url)
+        .bearer_auth(key)
+        .header("X-Title", "Darling")
+        .json(body)
+        .timeout(Duration::from_secs(timeout_secs))
+        .send()
+        .await
+        .context("OpenUncensored request failed")?;
+    let status = res.status();
+    if !status.is_success() {
+        let text = res.text().await.unwrap_or_default();
+        bail!("OpenUncensored HTTP {status}: {}", clip(&text, 300));
+    }
+    res.json().await.context("Invalid OpenUncensored JSON")
+}
+
+/// Generates an image via OpenUncensored (`z-image-turbo` by default).
+pub async fn image_openuncensored(
+    http: &reqwest::Client,
+    key: &str,
+    prompt: &str,
+    aspect: Option<&str>,
+    model: Option<&str>,
+) -> Result<Vec<u8>> {
+    let chosen = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or("z-image-turbo");
+    let body = json!({
+        "model": chosen,
+        "prompt": prompt,
+        "size": openuncensored_image_size(aspect),
+        "response_format": "b64_json",
+    });
+    let v = post_openuncensored(
+        http,
+        key,
+        &format!("{}/images/generations", crate::config::OPENUNCENSORED_BASE),
+        &body,
+        240,
+    )
+    .await?;
+    let b64 = v["data"][0]["b64_json"]
+        .as_str()
+        .context("OpenUncensored sent no image data")?;
+    B64.decode(b64)
+        .context("OpenUncensored image data didn't decode")
+}
+
+/// Edits an image using 1–10 reference pictures via OpenUncensored. Falls back from
+/// `qwen-image-3-edit` to `qwen-edit-uncensored` once when the default model fails.
+pub async fn edit_image_openuncensored(
+    http: &reqwest::Client,
+    key: &str,
+    prompt: &str,
+    reference_images: &[PathBuf],
+    aspect: Option<&str>,
+    model: Option<&str>,
+) -> Result<(Vec<u8>, String)> {
+    if reference_images.is_empty() || reference_images.len() > 10 {
+        bail!("Image editing needs between 1 and 10 reference images.");
+    }
+    let mut images = Vec::with_capacity(reference_images.len());
+    for p in reference_images {
+        images.push(image_data_url_bytes(p)?);
+    }
+    let requested = model.map(str::trim).filter(|m| !m.is_empty());
+    let primary = requested.unwrap_or("qwen-image-3-edit");
+    let candidates: Vec<&str> = if requested.is_none() {
+        vec![primary, "qwen-edit-uncensored"]
+    } else {
+        vec![primary]
+    };
+    let size = openuncensored_image_size(aspect);
+    let mut last_err = None;
+    for m in candidates {
+        let body = json!({
+            "model": m,
+            "prompt": prompt,
+            "images": images,
+            "size": size,
+            "response_format": "b64_json",
+        });
+        match post_openuncensored(
+            http,
+            key,
+            &format!("{}/images/edits", crate::config::OPENUNCENSORED_BASE),
+            &body,
+            240,
+        )
+        .await
+        {
+            Ok(v) => {
+                let b64 = v["data"][0]["b64_json"]
+                    .as_str()
+                    .context("OpenUncensored edit sent no image data")?;
+                let bytes = B64
+                    .decode(b64)
+                    .context("OpenUncensored edited image didn't decode")?;
+                return Ok((bytes, format!("OpenUncensored ({m})")));
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Image edit failed")))
+}
+
+/// Animates a first-frame image (local path or public `https://` URL) into an MP4 clip via
+/// OpenUncensored's asynchronous Videos API (create → poll → download).
+pub async fn video_openuncensored(
+    http: &reqwest::Client,
+    key: &str,
+    prompt: &str,
+    image: &str,
+    seconds: Option<u32>,
+    resolution: Option<&str>,
+    model: Option<&str>,
+) -> Result<Vec<u8>> {
+    let img = if image.starts_with("https://") || image.starts_with("http://") {
+        image.to_string()
+    } else {
+        image_data_url_bytes(&crate::safety::expand_path(image))?
+    };
+    let chosen = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or("minimax-h3-chili-image-to-video");
+    let mut body = json!({
+        "model": chosen,
+        "prompt": prompt,
+        "image": img,
+    });
+    if let Some(secs) = seconds {
+        body["seconds"] = json!(secs.clamp(4, 15));
+    }
+    if let Some(res) = resolution.map(str::trim).filter(|r| !r.is_empty()) {
+        body["resolution"] = json!(res);
+    }
+    let created = post_openuncensored(
+        http,
+        key,
+        &format!("{}/videos", crate::config::OPENUNCENSORED_BASE),
+        &body,
+        90,
+    )
+    .await?;
+    let id = created["id"]
+        .as_str()
+        .context("OpenUncensored video job returned no id")?
+        .to_string();
+    let poll_url = format!("{}/videos/{id}", crate::config::OPENUNCENSORED_BASE);
+    let mut completed = false;
+    for _ in 0..72 {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let res = http
+            .get(&poll_url)
+            .bearer_auth(key)
+            .header("X-Title", "Darling")
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .context("Video status poll failed")?;
+        if !res.status().is_success() {
+            let st = res.status();
+            let text = res.text().await.unwrap_or_default();
+            bail!("Video poll HTTP {st}: {}", clip(&text, 200));
+        }
+        let v: Value = res.json().await.context("Invalid video status JSON")?;
+        match v["status"].as_str() {
+            Some("completed") => {
+                completed = true;
+                break;
+            }
+            Some("failed") => {
+                let err_msg = v["error"]
+                    .as_str()
+                    .or_else(|| v.pointer("/error/message").and_then(Value::as_str))
+                    .unwrap_or("video generation failed");
+                bail!("OpenUncensored video job failed: {err_msg}");
+            }
+            _ => {}
+        }
+    }
+    if !completed {
+        bail!("OpenUncensored video job {id} did not finish within 6 minutes.");
+    }
+    let content_url = format!("{}/videos/{id}/content", crate::config::OPENUNCENSORED_BASE);
+    let res = http
+        .get(&content_url)
+        .bearer_auth(key)
+        .header("X-Title", "Darling")
+        .timeout(Duration::from_secs(120))
+        .send()
+        .await
+        .context("Video download failed")?;
+    if !res.status().is_success() {
+        let st = res.status();
+        let text = res.text().await.unwrap_or_default();
+        bail!("Video download HTTP {st}: {}", clip(&text, 200));
+    }
+    let bytes = res.bytes().await.context("Reading MP4 bytes")?.to_vec();
+    if bytes.is_empty() {
+        bail!("OpenUncensored returned an empty video file.");
+    }
+    Ok(bytes)
+}
+
+/// Saves generated video bytes under `Videos/Darling/<slug>-<timestamp>.mp4`.
+pub fn save_video(bytes: &[u8], prompt: &str) -> Result<PathBuf> {
+    let dir = dirs::video_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Videos")))
+        .context("No Videos folder")?
+        .join("Darling");
+    save_video_in(&dir, bytes, prompt)
+}
+
+fn save_video_in(dir: &Path, bytes: &[u8], prompt: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let base = format!("{}-{stamp}", slug(prompt));
+    let mut path = dir.join(format!("{base}.mp4"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{base}-{n}.mp4"));
+        n += 1;
+    }
+    std::fs::write(&path, bytes)?;
+    Ok(path)
+}
+
 // ---------------------------------------------------------------- video, audio, plots
 
 /// What kind of media a file is, by extension.
@@ -1171,6 +1481,20 @@ mod tests {
         assert_eq!(media_kind(Path::new("notes.txt")), None);
         assert_eq!(clock(65.4), "1:05");
         assert_eq!(clock(3909.0), "1:05:09");
+        assert_eq!(openuncensored_image_size(Some("1:1")), "1024x1024");
+        assert_eq!(openuncensored_image_size(Some("16:9")), "1792x1024");
+        assert_eq!(openuncensored_image_size(Some("9:16")), "1024x1792");
+        assert_eq!(openuncensored_image_size(Some("3:2")), "1536x1024");
+        assert_eq!(openuncensored_image_size(Some("2:3")), "1024x1536");
+        assert_eq!(openuncensored_image_size(Some("512")), "512x512");
+        assert_eq!(openuncensored_image_size(None), "1024x1024");
+        let tmp = std::env::temp_dir().join(format!("darling-video-test-{}", std::process::id()));
+        let p1 = save_video_in(&tmp, b"mp4", "Slow push in!").unwrap();
+        let p2 = save_video_in(&tmp, b"mp4", "Slow push in!").unwrap();
+        assert_ne!(p1, p2);
+        assert!(p1.to_string_lossy().contains("slow-push-in"));
+        assert_eq!(p1.extension().and_then(|e| e.to_str()), Some("mp4"));
+        let _ = std::fs::remove_dir_all(tmp);
     }
     /// Every specialist against the live endpoints. Needs NVIDIA_API_KEY in the environment:
     /// `set -a; . ./.env; set +a; cargo test -p jarvis-core specialists_live -- --ignored --nocapture`
