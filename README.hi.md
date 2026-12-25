@@ -44,11 +44,11 @@ Darling **आपकी अपनी AI कुंजियों** पर चल�
 
 | प्रदाता                                                          | किस काम आता है                                                                                                              | श्रेणी           |
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| [Venice AI](https://venice.ai/settings/api)                     | अनसेंसर्ड मोड: चालू रहते Darling सिर्फ़ Venice (और NoTrack) से सोचता है                                                             | अनसेंसर्ड         |
+| [Venice AI](https://venice.ai/settings/api)                     | अनसेंसर्ड मोड: चालू रहते Venice के सभी अनसेंसर्ड मॉडल (और इमेज बनाना)                                                                | अनसेंसर्ड         |
 | [NoTrack](https://notrack.ai/api-keys)                          | अनसेंसर्ड मोड का दूसरा विकल्प                                                                                                   | अनसेंसर्ड         |
-| [Groq](https://console.groq.com/keys)                           | तेज़ आवाज़ वाला दिमाग और बोली से लिखाई                                                                                         | सुझाया गया, मुफ़्त |
+| [Groq](https://console.groq.com/keys)                           | तेज़ दिमाग और बोली से लिखाई (Whisper)                                                                                         | सुझाया गया, मुफ़्त |
 | [NVIDIA](https://build.nvidia.com/settings/api-keys)            | टीम के लिए 1M टोकन तक के संदर्भ वाले बड़े मुफ़्त मॉडल, साथ में चित्र बनाना, वीडियो और ध्वनि समझना, अनुवाद, अनुमान और ऑटोपायलट की सुरक्षा जाँच | सुझाया गया, मुफ़्त |
-| [OpenRouter](https://openrouter.ai/settings/keys)               | टीम के लिए और मुफ़्त मॉडल और Fish Audio की आवाज़                                                                                | सुझाया गया, मुफ़्त |
+| [OpenRouter](https://openrouter.ai/settings/keys)               | Fish Audio आवाज़ व्यक्तित्व और टीम के लिए बैकअप मुफ़्त मॉडल                                                                         | सुझाया गया, मुफ़्त |
 | [Google Gemini](https://aistudio.google.com/apikey)             | लंबे संदर्भ वाला दिमाग, स्क्रीन पढ़ना, एक बैकअप आवाज़                                                                               | सुझाया गया, मुफ़्त |
 | [OpenAI](https://platform.openai.com/api-keys)                  | ChatGPT के मॉडल दिमाग के रूप में और स्क्रीन पढ़ने के लिए                                                                             | वैकल्पिक, सशुल्क   |
 | [Anthropic Claude](https://console.anthropic.com/settings/keys) | Claude दिमाग के रूप में और स्क्रीन पढ़ने के लिए                                                                                     | वैकल्पिक, सशुल्क   |

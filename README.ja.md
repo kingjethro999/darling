@@ -44,11 +44,11 @@ Darling は **あなた自身の AI キー** で動きます。アプリにキ�
 
 | プロバイダー                                                    | できること                                                                                                                               | 区分           |
 | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| [Venice AI](https://venice.ai/settings/api)                     | 無検閲モード: オンの間、Darling は Venice(と NoTrack)だけで考えます                                                                      | 無検閲         |
+| [Venice AI](https://venice.ai/settings/api)                     | 無検閲モード: オンの間、Venice の全無検閲モデル(と画像生成)                                                                              | 無検閲         |
 | [NoTrack](https://notrack.ai/api-keys)                          | 無検閲モードの第二候補                                                                                                                   | 無検閲         |
-| [Groq](https://console.groq.com/keys)                           | 高速な音声用の頭脳と音声認識                                                                                                             | おすすめ・無料 |
+| [Groq](https://console.groq.com/keys)                           | 高速な頭脳と音声認識(Whisper)                                                                                                            | おすすめ・無料 |
 | [NVIDIA](https://build.nvidia.com/settings/api-keys)            | チーム用の最大 1M トークンのコンテキストを持つ無料の大型モデル、さらに画像生成、動画と音声の理解、翻訳、予測、オートパイロットの安全確認 | おすすめ・無料 |
-| [OpenRouter](https://openrouter.ai/settings/keys)               | チーム用の無料モデルの追加と Fish Audio の声                                                                                             | おすすめ・無料 |
+| [OpenRouter](https://openrouter.ai/settings/keys)               | Fish Audio の声のバリエーションとチーム用の予備無料モデル                                                                                | おすすめ・無料 |
 | [Google Gemini](https://aistudio.google.com/apikey)             | 長いコンテキストの頭脳、画面の読み取り、予備の声                                                                                         | おすすめ・無料 |
 | [OpenAI](https://platform.openai.com/api-keys)                  | ChatGPT のモデルを頭脳と画面の読み取りに                                                                                                 | 任意・有料     |
 | [Anthropic Claude](https://console.anthropic.com/settings/keys) | Claude を頭脳と画面の読み取りに                                                                                                          | 任意・有料     |

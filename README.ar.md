@@ -44,11 +44,11 @@ irm https://raw.githubusercontent.com/kingjethro999/darling/main/install.ps1 | i
 
 | المزوّد                                                          | ما يقدّمه                                                                                                                           | الفئة          |
 | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| [Venice AI](https://venice.ai/settings/api)                     | الوضع غير المقيَّد: ما دام مفعّلًا يفكّر Darling بـ Venice (وNoTrack) وحدهما                                                            | غير مقيَّد       |
+| [Venice AI](https://venice.ai/settings/api)                     | الوضع غير المقيَّد: جميع نماذج Venice غير المقيَّدة (وتوليد الصور) ما دام مفعّلًا                                                        | غير مقيَّد       |
 | [NoTrack](https://notrack.ai/api-keys)                          | الخيار الثاني للوضع غير المقيَّد                                                                                                     | غير مقيَّد       |
-| [Groq](https://console.groq.com/keys)                           | العقل الصوتي السريع وتحويل الكلام إلى نص                                                                                           | موصى به، مجاني |
+| [Groq](https://console.groq.com/keys)                           | العقل السريع وتحويل الكلام إلى نص (Whisper)                                                                                        | موصى به، مجاني |
 | [NVIDIA](https://build.nvidia.com/settings/api-keys)            | نماذج كبيرة مجانية بسياق يصل إلى مليون رمز للفريق، إضافة إلى الصور وفهم الفيديو والصوت والترجمة والتنبؤات وفحص الأمان للطيار الآلي | موصى به، مجاني |
-| [OpenRouter](https://openrouter.ai/settings/keys)               | مزيد من النماذج المجانية للفريق وصوت Fish Audio                                                                                    | موصى به، مجاني |
+| [OpenRouter](https://openrouter.ai/settings/keys)               | شخصيات أصوات Fish Audio والنماذج الاحتياطية المجانية للفريق                                                                        | موصى به، مجاني |
 | [Google Gemini](https://aistudio.google.com/apikey)             | عقل بسياق طويل، وقراءة الشاشة، وصوت احتياطي                                                                                        | موصى به، مجاني |
 | [OpenAI](https://platform.openai.com/api-keys)                  | نماذج ChatGPT عقلًا ولقراءة الشاشة                                                                                                  | اختياري، مدفوع |
 | [Anthropic Claude](https://console.anthropic.com/settings/keys) | Claude عقلًا ولقراءة الشاشة                                                                                                         | اختياري، مدفوع |

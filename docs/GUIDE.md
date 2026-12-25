@@ -67,7 +67,7 @@ a window with a glowing core in the middle and an icon in the system tray.
 3. **AI Providers.** If Darling still has no AI to think with, the AI Providers sheet
    opens. Each provider has a **Get free key** link; paste a key and Darling checks it
    with the provider before saving it. You need at least one brain: a free **Groq**
-   key gives the fast voice brain and speech-to-text, and free **NVIDIA**, **OpenRouter**
+   key gives the fast brain and speech-to-text (Whisper), and free **NVIDIA**, **OpenRouter** (for Fish Audio voices)
    and **Google Gemini** keys make it much stronger.
 4. **Say "Hey Darling".** Wait for the chime, then speak.
 
@@ -80,11 +80,11 @@ Want to run setup again later? Say "run setup again", or open **Settings** and c
 
 | Provider                                    | Gives Darling                                                                                               | Tier              |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------- |
-| Venice AI (venice.ai/settings/api)          | Uncensored mode (see Settings)                                                                              | Uncensored        |
+| Venice AI (venice.ai/settings/api)          | Uncensored mode: all Venice uncensored models (and image generation)                                        | Uncensored        |
 | NoTrack (notrack.ai/api-keys)               | Uncensored mode's second choice                                                                             | Uncensored        |
-| Groq (console.groq.com/keys)                | The fast brain and speech-to-text                                                                           | Recommended, free |
+| Groq (console.groq.com/keys)                | The fast brain and speech-to-text (Whisper)                                                                 | Recommended, free |
 | NVIDIA (build.nvidia.com/settings/api-keys) | The deep team's large free models, pictures, video and sound, translation, predictions, the autopilot check | Recommended, free |
-| OpenRouter (openrouter.ai/settings/keys)    | More free team models, the Fish Audio voice                                                                 | Recommended, free |
+| OpenRouter (openrouter.ai/settings/keys)    | Fish Audio voice personalities and backup free team models                                                  | Recommended, free |
 | Google Gemini (aistudio.google.com/apikey)  | Long-context brain, reading the screen, backup voice                                                        | Recommended, free |
 | OpenAI, Anthropic Claude                    | Their models as a brain                                                                                     | Optional, paid    |
 
@@ -359,8 +359,8 @@ calendar.
 distance. Raise **Wake sensitivity**. On Linux, open the sound settings and make sure the
 right input device is selected and not muted. The hotkey Ctrl+Alt+Space always works.
 
-**It hears me but nothing happens, or says it needs a key.** Voice needs a Groq key:
-**Settings → AI Providers**. If keys are set, the provider may be rate-limited for a
+**It hears me but nothing happens, or says it needs a key.** Voice needs speech-to-text:
+a Groq or OpenAI key, or a local Whisper server (**Settings → AI Providers**). If keys are set, the provider may be rate-limited for a
 minute; Darling moves to the next provider by itself when it can.
 
 **"Offline" in the status.** No internet. Darling keeps working if you set up a local

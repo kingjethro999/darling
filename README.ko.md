@@ -44,11 +44,11 @@ Darling은 **당신의 AI 키**로 동작합니다. 앱 안에는 어떤 키도 
 
 | 제공업체                                                        | 하는 일                                                                                                                   | 등급       |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| [Venice AI](https://venice.ai/settings/api)                     | 무검열 모드: 켜져 있는 동안 Darling은 Venice(와 NoTrack)로만 생각합니다                                                   | 무검열     |
+| [Venice AI](https://venice.ai/settings/api)                     | 무검열 모드: 켜져 있는 동안 Venice의 모든 무검열 모델(과 이미지 생성)                                                     | 무검열     |
 | [NoTrack](https://notrack.ai/api-keys)                          | 무검열 모드의 두 번째 선택                                                                                                | 무검열     |
-| [Groq](https://console.groq.com/keys)                           | 빠른 음성 두뇌와 음성 인식                                                                                                | 추천, 무료 |
+| [Groq](https://console.groq.com/keys)                           | 빠른 두뇌와 음성 인식(Whisper)                                                                                            | 추천, 무료 |
 | [NVIDIA](https://build.nvidia.com/settings/api-keys)            | 팀을 위한 최대 1M 토큰 컨텍스트의 무료 대형 모델, 그리고 이미지 생성, 영상과 소리 이해, 번역, 예측, 자동 조종의 안전 확인 | 추천, 무료 |
-| [OpenRouter](https://openrouter.ai/settings/keys)               | 팀을 위한 추가 무료 모델과 Fish Audio 음성                                                                                | 추천, 무료 |
+| [OpenRouter](https://openrouter.ai/settings/keys)               | Fish Audio 음성 캐릭터와 팀용 보조 무료 모델                                                                              | 추천, 무료 |
 | [Google Gemini](https://aistudio.google.com/apikey)             | 긴 컨텍스트 두뇌, 화면 읽기, 예비 음성                                                                                    | 추천, 무료 |
 | [OpenAI](https://platform.openai.com/api-keys)                  | ChatGPT의 모델을 두뇌와 화면 읽기에                                                                                       | 선택, 유료 |
 | [Anthropic Claude](https://console.anthropic.com/settings/keys) | Claude를 두뇌와 화면 읽기에                                                                                               | 선택, 유료 |

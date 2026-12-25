@@ -44,11 +44,11 @@ Darling 使用 **你自己的 AI 密钥**；应用里不带任何密钥。
 
 | 提供方                                                          | 用途                                                                                                           | 级别       |
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ---------- |
-| [Venice AI](https://venice.ai/settings/api)                     | 无审查模式：开启时 Darling 只用 Venice（和 NoTrack）思考                                                       | 无审查     |
+| [Venice AI](https://venice.ai/settings/api)                     | 无审查模式：开启时使用 Venice 的所有无审查模型（及图片生成）                                                   | 无审查     |
 | [NoTrack](https://notrack.ai/api-keys)                          | 无审查模式的第二选择                                                                                           | 无审查     |
-| [Groq](https://console.groq.com/keys)                           | 快速的语音大脑和语音转文字                                                                                     | 推荐，免费 |
+| [Groq](https://console.groq.com/keys)                           | 快速大脑和语音转文字（Whisper）                                                                                | 推荐，免费 |
 | [NVIDIA](https://build.nvidia.com/settings/api-keys)            | 供团队使用、上下文最长 1M token 的免费大模型，以及图片生成、视频和声音理解、翻译、预测和自动驾驶模式的安全检查 | 推荐，免费 |
-| [OpenRouter](https://openrouter.ai/settings/keys)               | 更多免费团队模型和 Fish Audio 语音                                                                             | 推荐，免费 |
+| [OpenRouter](https://openrouter.ai/settings/keys)               | Fish Audio 音色以及团队的备用免费模型                                                                          | 推荐，免费 |
 | [Google Gemini](https://aistudio.google.com/apikey)             | 长上下文大脑、读取屏幕、备用语音                                                                               | 推荐，免费 |
 | [OpenAI](https://platform.openai.com/api-keys)                  | 以 ChatGPT 的模型作为大脑并读取屏幕                                                                            | 可选，付费 |
 | [Anthropic Claude](https://console.anthropic.com/settings/keys) | 以 Claude 作为大脑并读取屏幕                                                                                   | 可选，付费 |

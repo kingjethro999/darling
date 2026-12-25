@@ -190,7 +190,8 @@ Python 3.10+ is needed for the hook scripts (stdlib only).
   Linux, UI Automation (`win::uia_script`) on Windows; indexed controls,
   act by id, re-read after each action, risky-click approval, no password
   fields; `click_at` on a 0–1000 grid (of the screen, or of one window) as
-  the vision fallback. If the pointer moves between actions the user has
+  the vision fallback (a single HUD hide/show wraps `click_at` bursts, and
+  `wait` pauses 50–5000 ms between steps). If the pointer moves between actions the user has
   taken over: the tool returns `user_took_over` and `run_loop` stops the
   turn. `Tools::note_front_window` keeps the app in front when Darling was
   summoned and pre-reads it during the utterance.
