@@ -273,26 +273,165 @@ pub fn title_of(html: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Readable text from HTML: scripts, styles and page chrome (nav, header, footer, forms)
-/// removed, block tags turned into line breaks, entities decoded, whitespace folded.
+/// Readable Markdown text from HTML (OpenCode's `html-markdown.ts`): strips scripts,
+/// styles, comments and page chrome, preserves fenced `<pre>` code blocks verbatim, and
+/// maps headings, safe `http(s)` links, inline code, lists, blockquotes and tables.
 pub fn html_to_text(html: &str) -> String {
-    let drop = regex::Regex::new(
-        r"(?is)<(script|style|noscript|svg|template|head|nav|footer|header|form|iframe|aside)\b[^>]*>.*?</(script|style|noscript|svg|template|head|nav|footer|header|form|iframe|aside)\s*>|<!--.*?-->",
-    )
-    .expect("regex");
-    let blocks = regex::Regex::new(
-        r"(?i)</?(p|div|br|li|ul|ol|h[1-6]|tr|table|section|article|blockquote|pre|dt|dd)\b[^>]*>",
-    )
-    .expect("regex");
-    let tags = regex::Regex::new(r"(?s)<[^>]*>").expect("regex");
-    let t = drop.replace_all(html, " ");
-    let t = blocks.replace_all(&t, "\n");
-    let t = tags.replace_all(&t, " ");
+    use std::sync::LazyLock;
+    static DROP: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?is)<(script|style|noscript|svg|template|head|nav|footer|header|form|iframe|aside)\b[^>]*>.*?</(script|style|noscript|svg|template|head|nav|footer|header|form|iframe|aside)\s*>|<!--.*?-->",
+        )
+        .expect("drop regex")
+    });
+    static PRE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<pre\b[^>]*>(?:\s*<code\b[^>]*>)?(.*?)(?:</code>\s*)?</pre>")
+            .expect("pre regex")
+    });
+    static HEADING: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<h([1-6])\b[^>]*>(.*?)</h[1-6]\s*>").expect("heading regex")
+    });
+    static LINK: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?is)<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>(.*?)</a>"#,
+        )
+        .expect("link regex")
+    });
+    static INLINE_CODE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<code\b[^>]*>(.*?)</code>").expect("inline code regex")
+    });
+    static TABLE_ROW: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?is)<tr\b[^>]*>(.*?)</tr>").expect("tr regex"));
+    static TABLE_CELL: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<t[hd]\b[^>]*>(.*?)</t[hd]\s*>").expect("td regex")
+    });
+    static LI_OPEN: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)<li\b[^>]*>").expect("li regex"));
+    static BQ_OPEN: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)<blockquote\b[^>]*>").expect("bq regex"));
+    static BLOCKS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)</?(p|div|br|li|ul|ol|h[1-6]|tr|table|section|article|blockquote|pre|dt|dd)\b[^>]*>",
+        )
+        .expect("blocks regex")
+    });
+    static TAGS: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?s)<[^>]*>").expect("tags regex"));
+
+    let t = DROP.replace_all(html, " ").into_owned();
+
+    // Extract `<pre>` blocks before any whitespace folding so indentation survives verbatim.
+    let mut code_blocks: Vec<String> = Vec::new();
+    let t = PRE
+        .replace_all(&t, |c: &regex::Captures| {
+            let inner = TAGS.replace_all(&c[1], "");
+            let decoded = decode_entities(&inner);
+            let trimmed = decoded.trim_matches('\n');
+            let idx = code_blocks.len();
+            code_blocks.push(format!("```\n{trimmed}\n```"));
+            format!("\n__DARLING_CODE_BLOCK_{idx}__\n")
+        })
+        .into_owned();
+
+    let t = HEADING
+        .replace_all(&t, |c: &regex::Captures| {
+            let level = c[1].parse::<usize>().unwrap_or(1).clamp(1, 6);
+            let inner = TAGS.replace_all(&c[2], " ");
+            let text = decode_entities(&inner)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if text.is_empty() {
+                "\n".to_string()
+            } else {
+                format!("\n{} {text}\n", "#".repeat(level))
+            }
+        })
+        .into_owned();
+
+    let t = INLINE_CODE
+        .replace_all(&t, |c: &regex::Captures| {
+            let inner = TAGS.replace_all(&c[1], "");
+            let text = decode_entities(&inner)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if text.is_empty() {
+                String::new()
+            } else {
+                format!("`{text}`")
+            }
+        })
+        .into_owned();
+
+    let t = LINK
+        .replace_all(&t, |c: &regex::Captures| {
+            let raw_url = c
+                .get(1)
+                .or_else(|| c.get(2))
+                .or_else(|| c.get(3))
+                .map(|m| m.as_str().trim())
+                .unwrap_or("");
+            let inner = TAGS.replace_all(&c[4], " ");
+            let label = decode_entities(&inner)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let url = decode_entities(raw_url);
+            let lower = url.to_ascii_lowercase();
+            let safe = lower.starts_with("https://") || lower.starts_with("http://");
+            if !safe || label.is_empty() || label == url {
+                label
+            } else {
+                format!("[{label}]({url})")
+            }
+        })
+        .into_owned();
+
+    let t = TABLE_ROW
+        .replace_all(&t, |c: &regex::Captures| {
+            let cells: Vec<String> = TABLE_CELL
+                .captures_iter(&c[1])
+                .map(|m| {
+                    let inner = TAGS.replace_all(&m[1], " ");
+                    decode_entities(&inner)
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            if cells.is_empty() {
+                "\n".to_string()
+            } else {
+                format!("\n| {} |\n", cells.join(" | "))
+            }
+        })
+        .into_owned();
+
+    let t = LI_OPEN.replace_all(&t, "\n- ").into_owned();
+    let t = BQ_OPEN.replace_all(&t, "\n> ").into_owned();
+    let t = BLOCKS.replace_all(&t, "\n");
+    let t = TAGS.replace_all(&t, " ");
     let t = decode_entities(&t);
+
     let mut out = String::new();
     let mut blank = false;
     for line in t.lines() {
-        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("__DARLING_CODE_BLOCK_")
+            && let Some(idx_str) = rest.strip_suffix("__")
+            && let Ok(idx) = idx_str.parse::<usize>()
+            && let Some(block) = code_blocks.get(idx)
+        {
+            if !out.is_empty() && !blank {
+                out.push('\n');
+            }
+            out.push_str(block);
+            out.push('\n');
+            blank = false;
+            continue;
+        }
+        let line = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
         if line.is_empty() {
             if !blank && !out.is_empty() {
                 out.push('\n');
@@ -1118,6 +1257,37 @@ mod tests {
                 && !t.contains("Menu")
                 && !t.contains("Cookies")
                 && !t.contains("x{}")
+        );
+    }
+
+    #[test]
+    fn html_preserves_markdown_structure_and_drops_unsafe_links() {
+        let html = concat!(
+            "<h2>Install</h2>",
+            "<p>Use <code>cargo test</code> and see ",
+            "<a href=\"https://example.com/docs\">Docs</a>, ",
+            "<a href=\"javascript:alert(1)\">Bad</a>, ",
+            "<a href=\"#top\">Top</a>.</p>",
+            "<ul><li>First</li><li>Second</li></ul>",
+            "<blockquote>Quoted note</blockquote>",
+            "<pre><code>fn main() {\n    println!(\"hi\");\n}</code></pre>",
+            "<table><tr><th>Name</th><th>Role</th></tr><tr><td>Groq</td><td>Fast</td></tr></table>"
+        );
+        let md = html_to_text(html);
+        assert!(md.contains("## Install"), "{md}");
+        assert!(md.contains("`cargo test`"), "{md}");
+        assert!(md.contains("[Docs](https://example.com/docs)"), "{md}");
+        assert!(md.contains("Bad") && !md.contains("javascript:"), "{md}");
+        assert!(md.contains("Top") && !md.contains("(#top)"), "{md}");
+        assert!(md.contains("- First") && md.contains("- Second"), "{md}");
+        assert!(md.contains("> Quoted note"), "{md}");
+        assert!(
+            md.contains("```\nfn main() {\n    println!(\"hi\");\n}\n```"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| Name | Role |") && md.contains("| Groq | Fast |"),
+            "{md}"
         );
     }
 
