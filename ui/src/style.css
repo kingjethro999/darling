@@ -24,7 +24,9 @@
     "JetBrains Mono", "Ubuntu Mono", ui-monospace, "DejaVu Sans Mono", monospace;
   /* The platform font ships optical sizing and tracking tables — prefer it over named faces. */
   --sans: system-ui, -apple-system, "Segoe UI", "Inter", "Ubuntu", sans-serif;
-  --ease-out: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   color-scheme: dark;
 }
 
@@ -138,6 +140,7 @@ svg {
   background: rgba(4, 7, 10, 0.55);
   backdrop-filter: blur(16px) saturate(140%);
   border-bottom: 1px solid var(--line);
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.03);
 }
 .brand {
   display: flex;
@@ -169,8 +172,8 @@ svg {
   text-transform: uppercase;
   color: var(--text-2);
   transition:
-    color 200ms,
-    border-color 200ms;
+    color 200ms var(--ease-out),
+    border-color 200ms var(--ease-out);
 }
 .status-dot {
   width: 6px;
@@ -178,8 +181,8 @@ svg {
   border-radius: 50%;
   background: var(--text-3);
   transition:
-    background 200ms,
-    box-shadow 200ms;
+    background 200ms var(--ease-out),
+    box-shadow 200ms var(--ease-out);
 }
 .status[data-state="online"] .status-dot {
   background: var(--accent);
@@ -231,24 +234,26 @@ svg {
   border-radius: 10px;
   color: var(--text-2);
   transition:
-    background 120ms,
-    color 120ms,
-    transform 100ms;
+    background 120ms var(--ease-out),
+    color 120ms var(--ease-out),
+    transform 100ms var(--ease-out);
 }
 .icon-btn svg {
   width: 16px;
   height: 16px;
 }
-.icon-btn:hover {
-  background: var(--accent-soft);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .icon-btn:hover {
+    background: var(--accent-soft);
+    color: var(--text);
+  }
+  .icon-btn.danger:hover {
+    background: rgba(255, 95, 102, 0.16);
+    color: var(--red);
+  }
 }
 .icon-btn:active {
   transform: scale(0.94);
-}
-.icon-btn.danger:hover {
-  background: rgba(255, 95, 102, 0.16);
-  color: var(--red);
 }
 
 /* ------------------------------------------------------------- panels */
@@ -264,9 +269,10 @@ svg {
   backdrop-filter: blur(18px) saturate(140%);
   border: 1px solid var(--line);
   border-radius: var(--radius);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   position: relative;
   z-index: 1;
-  animation: rise 620ms var(--ease-out) both;
+  animation: rise 340ms var(--ease-out) both;
 }
 .panel.left {
   grid-area: left;
@@ -274,7 +280,7 @@ svg {
 }
 .panel.right {
   grid-area: right;
-  animation-delay: 60ms;
+  animation-delay: 40ms;
 }
 /* corner brackets: the HUD signature */
 .panel::before,
@@ -332,12 +338,15 @@ svg {
   margin: -4px -6px;
   border-radius: 6px;
   transition:
-    color 120ms,
-    background 120ms;
+    color 120ms var(--ease-out),
+    background 120ms var(--ease-out),
+    transform 100ms var(--ease-out);
 }
-.text-btn:hover {
-  color: var(--accent);
-  background: var(--accent-soft);
+@media (hover: hover) and (pointer: fine) {
+  .text-btn:hover {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
 }
 .text-btn:active {
   transform: scale(0.96);
@@ -450,7 +459,7 @@ svg {
   border-radius: inherit;
   transform: scaleX(0);
   transform-origin: left center;
-  transition: transform 600ms var(--ease-out);
+  transition: transform 360ms var(--ease-out);
 }
 .battery.low .bar i {
   background: var(--amber);
@@ -605,6 +614,7 @@ svg {
   letter-spacing: -0.012em;
   font-weight: 400;
   color: var(--text);
+  text-wrap: pretty;
   user-select: text;
   -webkit-user-select: text;
   cursor: text;
@@ -627,7 +637,7 @@ svg {
   font-size: 16px;
 }
 .reply .word {
-  animation: word-in 260ms var(--ease-out) both;
+  animation: word-in 180ms var(--ease-out) both;
 }
 
 /* ------------------------------------------------------------- activity */
@@ -644,6 +654,24 @@ svg {
   padding: 0 6px;
   scrollbar-width: thin;
   scrollbar-color: var(--line-strong) transparent;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 10px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 10px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
+}
+.feed:empty {
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 .feed:empty::after {
   content: "Actions Darling takes appear here.";
@@ -659,7 +687,7 @@ svg {
   align-items: start;
   padding: 9px 4px;
   border-bottom: 1px solid var(--line);
-  animation: slide-in 360ms var(--ease-out) both;
+  animation: slide-in 220ms var(--ease-out) both;
 }
 .feed .dot {
   width: 7px;
@@ -719,6 +747,7 @@ svg {
 }
 .feed time {
   font: 10.5px var(--mono);
+  font-variant-numeric: tabular-nums;
   color: var(--text-3);
   padding-top: 2px;
 }
@@ -789,6 +818,7 @@ svg {
   display: flex;
   justify-content: space-between;
   font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
   padding: 7px 10px;
   border-radius: 9px;
   background: rgba(130, 220, 255, 0.06);
@@ -826,8 +856,8 @@ svg {
     inset 0 1px 0 rgba(255, 255, 255, 0.05),
     0 18px 50px rgba(0, 0, 0, 0.45);
   transition:
-    border-color 180ms,
-    box-shadow 220ms;
+    border-color 180ms var(--ease-out),
+    box-shadow 220ms var(--ease-out);
 }
 .composer:focus-within {
   border-color: rgba(116, 226, 255, 0.45);
@@ -848,17 +878,19 @@ svg {
   background: transparent;
   transition:
     transform 120ms var(--ease-out),
-    background 160ms,
-    color 160ms,
-    box-shadow 200ms;
+    background 160ms var(--ease-out),
+    color 160ms var(--ease-out),
+    box-shadow 200ms var(--ease-out);
 }
 .mic svg {
   width: 20px;
   height: 20px;
 }
-.mic:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .mic:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
 }
 .mic:active {
   transform: scale(0.93);
@@ -942,9 +974,9 @@ kbd {
   color: var(--accent-ink);
   transition:
     transform 100ms var(--ease-out),
-    background 160ms,
-    color 160ms,
-    opacity 160ms;
+    background 160ms var(--ease-out),
+    color 160ms var(--ease-out),
+    opacity 160ms var(--ease-out);
 }
 .btn-send svg {
   width: 18px;
@@ -1030,6 +1062,7 @@ kbd {
   font-weight: 500;
   letter-spacing: -0.015em;
   line-height: 1.3;
+  text-wrap: balance;
   overflow-wrap: anywhere;
 }
 .sheet pre {
@@ -1080,11 +1113,16 @@ kbd {
   font-size: 13.5px;
   font-weight: 500;
   transition:
-    background 120ms,
-    transform 100ms;
+    background 120ms var(--ease-out),
+    transform 100ms var(--ease-out);
 }
-.btn:hover {
-  background: rgba(255, 255, 255, 0.05);
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover {
+    background: rgba(255, 255, 255, 0.05);
+  }
+  .btn.primary:hover {
+    background: #ffc66e;
+  }
 }
 .btn:active {
   transform: scale(0.97);
@@ -1093,9 +1131,6 @@ kbd {
   background: var(--amber);
   color: #241500;
   border-color: var(--amber);
-}
-.btn.primary:hover {
-  background: #ffc66e;
 }
 .btn.primary kbd {
   color: rgba(36, 21, 0, 0.6);
@@ -1141,11 +1176,17 @@ kbd {
   line-height: 1.35;
   overflow-wrap: anywhere;
   transition:
-    background 120ms,
-    border-color 120ms,
-    transform 100ms;
+    background 120ms var(--ease-out),
+    border-color 120ms var(--ease-out),
+    transform 100ms var(--ease-out);
 }
-.choice:hover,
+@media (hover: hover) and (pointer: fine) {
+  .choice:hover {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    outline: none;
+  }
+}
 .choice:focus-visible {
   background: var(--accent-soft);
   border-color: var(--accent);
@@ -1205,7 +1246,11 @@ kbd {
   border-radius: 10px;
   font-size: 13px;
   background: var(--raised);
+  backdrop-filter: blur(20px) saturate(150%);
   border: 1px solid var(--line-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 16px 40px rgba(0, 0, 0, 0.55);
   color: var(--text);
 }
 .toast.error {
@@ -1224,7 +1269,7 @@ kbd {
 @keyframes slide-in {
   from {
     opacity: 0;
-    transform: translateX(10px);
+    transform: translateY(6px);
   }
 }
 @keyframes word-in {
@@ -1291,6 +1336,7 @@ kbd {
   .sheet,
   .popover,
   .onboard,
+  .toast,
   .topbar,
   .command,
   .composer {
@@ -1453,6 +1499,9 @@ kbd {
   color: var(--text);
   font: 400 14px var(--sans);
   outline: none;
+  transition:
+    border-color 140ms var(--ease-out),
+    box-shadow 180ms var(--ease-out);
 }
 .field select:focus {
   border-color: var(--line-strong);
@@ -1501,11 +1550,13 @@ kbd {
   font-size: 13.5px;
   color: var(--text-2);
   transition:
-    color 160ms,
-    transform 100ms;
+    color 160ms var(--ease-out),
+    transform 100ms var(--ease-out);
 }
-.segmented button:hover {
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .segmented button:hover {
+    color: var(--text);
+  }
 }
 .segmented button:active {
   transform: scale(0.97);
@@ -1519,15 +1570,17 @@ kbd {
   border-color: var(--accent);
   color: var(--accent-ink);
 }
-.btn.accent:hover {
-  background: #9aeaff;
-}
 .btn.ghost {
   border-color: transparent;
   color: var(--text-2);
 }
-.btn.ghost:hover {
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .btn.accent:hover {
+    background: #9aeaff;
+  }
+  .btn.ghost:hover {
+    color: var(--text);
+  }
 }
 .btn[disabled] {
   opacity: 0.55;
@@ -1553,7 +1606,7 @@ kbd {
   border-radius: 11px;
   background: rgba(130, 220, 255, 0.14);
   position: relative;
-  transition: background 200ms;
+  transition: background 200ms var(--ease-out);
   flex: none;
 }
 .switch i::after {
@@ -1567,7 +1620,7 @@ kbd {
   background: var(--text-2);
   transition:
     transform 260ms var(--ease-out),
-    background 200ms;
+    background 200ms var(--ease-out);
 }
 .switch input:checked + i {
   background: var(--accent);
@@ -1623,6 +1676,7 @@ kbd {
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.15;
+  text-wrap: balance;
   margin-top: -6px;
 }
 .ob-sub {
@@ -1698,11 +1752,17 @@ kbd {
   cursor: pointer;
   transition:
     border-color 160ms var(--ease-out),
-    background-color 160ms var(--ease-out);
+    background-color 160ms var(--ease-out),
+    transform 100ms var(--ease-out);
 }
-.try-chip:hover {
-  border-color: var(--accent);
-  background: color-mix(in oklab, var(--accent) 10%, transparent);
+@media (hover: hover) and (pointer: fine) {
+  .try-chip:hover {
+    border-color: var(--accent);
+    background: color-mix(in oklab, var(--accent) 10%, transparent);
+  }
+}
+.try-chip:active {
+  transform: scale(0.97);
 }
 .try-chip:focus-visible {
   outline: 1.5px solid var(--accent);
@@ -1865,6 +1925,7 @@ kbd {
 }
 .key-status {
   font: 500 11.5px var(--mono);
+  font-variant-numeric: tabular-nums;
   color: var(--text-3);
 }
 .key-status[data-on="true"] {
@@ -1896,9 +1957,14 @@ kbd {
   height: 32px;
   padding: 0 14px;
 }
-.key-remove:hover {
-  color: var(--red);
-  background: rgba(255, 95, 102, 0.12);
+@media (hover: hover) and (pointer: fine) {
+  .key-remove:hover {
+    color: var(--red);
+    background: rgba(255, 95, 102, 0.12);
+  }
+}
+.key-remove:active {
+  transform: scale(0.96);
 }
 .key-form {
   grid-column: 1 / -1;
@@ -2018,6 +2084,7 @@ kbd {
 .found-tail {
   grid-area: tail;
   font: 500 12px var(--mono);
+  font-variant-numeric: tabular-nums;
   color: var(--text-2);
   white-space: nowrap;
 }
@@ -2069,8 +2136,10 @@ kbd {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.found-label:hover input[type="checkbox"]:not(:disabled):not(:checked) {
-  border-color: var(--text-2);
+@media (hover: hover) and (pointer: fine) {
+  .found-label:hover input[type="checkbox"]:not(:disabled):not(:checked) {
+    border-color: var(--text-2);
+  }
 }
 #ob-seek-status[data-tone="error"] {
   color: var(--amber);
@@ -2166,8 +2235,9 @@ kbd {
   border: 1px solid var(--line-strong);
   backdrop-filter: blur(18px);
   transition:
-    color 120ms,
-    background 120ms;
+    color 120ms var(--ease-out),
+    background 120ms var(--ease-out),
+    transform 100ms var(--ease-out);
 }
 .edge-tab.left {
   left: 0;
@@ -2179,9 +2249,14 @@ kbd {
   border-right: 0;
   border-radius: 9px 0 0 9px;
 }
-.edge-tab:hover {
-  color: var(--text);
-  background: var(--accent-soft);
+@media (hover: hover) and (pointer: fine) {
+  .edge-tab:hover {
+    color: var(--text);
+    background: var(--accent-soft);
+  }
+}
+.edge-tab:active {
+  transform: scale(0.96);
 }
 /* Hover mode: the tab stays out of sight unless a keyboard reaches it. */
 .edge-tab.quiet:not(:focus-visible) {
@@ -2240,6 +2315,7 @@ kbd {
   font-size: 15px;
   font-weight: 600;
   letter-spacing: -0.005em;
+  text-wrap: balance;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2274,6 +2350,9 @@ kbd {
   border-radius: var(--radius);
   border: 1px solid var(--line);
   background: rgba(0, 0, 0, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 16px 44px rgba(0, 0, 0, 0.45);
   overflow: hidden;
 }
 .media-frame img,
