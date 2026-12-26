@@ -830,6 +830,18 @@ pub(crate) fn disk_usage(p: &str) -> Option<(f32, f32)> {
     })
 }
 
+/// Reads plain text from the system clipboard, if available.
+pub fn clipboard_get_text() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok()
+}
+
+/// Writes plain text to the system clipboard.
+pub fn clipboard_set_text(text: &str) -> bool {
+    arboard::Clipboard::new()
+        .ok()
+        .is_some_and(|mut cb| cb.set_text(text.to_string()).is_ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1752,8 +1752,130 @@ async fn save_diagnostics(state: tauri::State<'_, AppState>) -> Result<String, S
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// Dictation (isair): while Ctrl+Alt+Shift+Space is held, record; on release, transcribe
-/// and type the words into the app that has focus. Darling doesn't answer or show itself.
+fn is_terminal_window(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    [
+        "terminal",
+        "konsole",
+        "alacritty",
+        "kitty",
+        "wezterm",
+        "ghostty",
+        "tilix",
+        "foot",
+        "hyper",
+        "tmux",
+        "xterm",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+}
+
+/// Pastes dictation through the clipboard (safe for Unicode, newlines, and Wayland) and
+/// restores the prior clipboard text after 500 ms unless a newer paste or user copy happened.
+#[cfg(desktop)]
+async fn paste_dictation(text: &str, front_title: &str) -> bool {
+    static PASTE_RESTORE_GEN: AtomicU64 = AtomicU64::new(0);
+    let token = PASTE_RESTORE_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    let prev = sys::clipboard_get_text();
+    if !sys::clipboard_set_text(text) {
+        return false;
+    }
+    let terminal = is_terminal_window(front_title);
+    let ok = {
+        #[cfg(windows)]
+        {
+            let _ = terminal;
+            jarvis_core::win::send_keys("^v").await.ok
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = terminal;
+            sys::run(
+                "osascript",
+                &[
+                    "-e",
+                    r#"tell application "System Events" to keystroke "v" using command down"#,
+                ],
+                Duration::from_secs(5),
+            )
+            .await
+            .ok
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let x11_combo = if terminal { "ctrl+shift+v" } else { "ctrl+v" };
+            let ydo_keys = if terminal {
+                &["key", "29:1", "42:1", "47:1", "47:0", "42:0", "29:0"][..]
+            } else {
+                &["key", "29:1", "47:1", "47:0", "29:0"][..]
+            };
+            if jarvis_core::ui::is_wayland() {
+                let wtype_ok = if terminal {
+                    sys::run(
+                        "wtype",
+                        &[
+                            "-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl",
+                        ],
+                        Duration::from_secs(5),
+                    )
+                    .await
+                    .ok
+                } else {
+                    sys::run(
+                        "wtype",
+                        &["-M", "ctrl", "-k", "v", "-m", "ctrl"],
+                        Duration::from_secs(5),
+                    )
+                    .await
+                    .ok
+                };
+                if wtype_ok {
+                    true
+                } else if sys::run("ydotool", ydo_keys, Duration::from_secs(5))
+                    .await
+                    .ok
+                {
+                    true
+                } else {
+                    sys::run(
+                        "xdotool",
+                        &["key", "--clearmodifiers", x11_combo],
+                        Duration::from_secs(5),
+                    )
+                    .await
+                    .ok
+                }
+            } else {
+                sys::run(
+                    "xdotool",
+                    &["key", "--clearmodifiers", x11_combo],
+                    Duration::from_secs(5),
+                )
+                .await
+                .ok
+            }
+        }
+    };
+    if ok
+        && let Some(prev_text) = prev
+        && prev_text != text
+    {
+        let pasted = text.to_string();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if PASTE_RESTORE_GEN.load(Ordering::Relaxed) == token
+                && sys::clipboard_get_text().as_deref() == Some(pasted.as_str())
+            {
+                let _ = sys::clipboard_set_text(&prev_text);
+            }
+        });
+    }
+    ok
+}
+
+/// Dictation (isair / Hex): while Ctrl+Alt+Shift+Space is held, record; on release,
+/// transcribe, clean up formatting/fillers/snippets, and paste into the focused window.
 #[cfg(desktop)]
 fn start_dictation(app: &AppHandle) {
     let st = app.state::<AppState>();
@@ -1786,30 +1908,27 @@ fn start_dictation(app: &AppHandle) {
         };
         st.busy_voice.store(false, Ordering::SeqCst);
         match text {
-            Ok(t) if !t.trim().is_empty() => {
-                if sys::active_window().await.1.contains("Darling") {
+            Ok(raw) if !raw.trim().is_empty() => {
+                let t = {
+                    let p = st.cfg.prefs();
+                    voice::format_dictation(&raw, &p.language, &p.replacements, p.strip_fillers)
+                };
+                if t.trim().is_empty() {
+                    return;
+                }
+                let front = sys::active_window().await.1;
+                if front.contains("Darling") {
                     let _ = app.emit(
                         "notice",
                         format!("Dictated (Darling had focus, so nothing was typed): {t}"),
                     );
                     return;
                 }
-                #[cfg(windows)]
-                let ok = jarvis_core::win::send_keys(&jarvis_core::win::sendkeys_text(&t))
-                    .await
-                    .ok;
-                #[cfg(target_os = "macos")]
-                let ok = jarvis_core::mac::send_text(&t).await.ok;
-                #[cfg(not(any(windows, target_os = "macos")))]
-                let ok = sys::run(
-                    "xdotool",
-                    &["type", "--delay", "4", "--", &t],
-                    Duration::from_secs(60),
-                )
-                .await
-                .ok;
-                if !ok {
-                    let _ = app.emit("notice", "Couldn't type the dictation into that window.");
+                if !paste_dictation(&t, &front).await {
+                    let _ = app.emit(
+                        "notice",
+                        "Copied dictation to clipboard (press Ctrl+V to paste).",
+                    );
                 }
             }
             Ok(_) => {}
@@ -2126,6 +2245,18 @@ fn spawn_wake_loop(app: AppHandle) {
                 frames += 1;
                 if frames.is_multiple_of(10) && !can_listen(&st) {
                     break false;
+                }
+                // While running on a fallback mic, check every ~30 s if the preferred mic returned.
+                if frames.is_multiple_of(1500) && st.mic_missing.load(Ordering::SeqCst) {
+                    let wanted = st.cfg.prefs().mic.clone();
+                    if !wanted.trim().is_empty() {
+                        let devs = voice::microphones().await;
+                        if voice::pick_mic(&devs, &wanted).is_some() {
+                            st.mic_missing.store(false, Ordering::SeqCst);
+                            tracing::info!("preferred microphone reconnected; switching back");
+                            break false;
+                        }
+                    }
                 }
                 let frame = match tokio::time::timeout(Duration::from_secs(4), mic.frame()).await {
                     Ok(Ok(Some(f))) => f,

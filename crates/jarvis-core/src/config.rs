@@ -733,6 +733,12 @@ pub struct Prefs {
     /// Check for updates on launch and every 5 hours, install automatically, and restart.
     #[serde(default = "yes")]
     pub auto_update: bool,
+    /// Strip English filler words (`um`, `uh`, `erm`) from dictation output.
+    #[serde(default = "yes")]
+    pub strip_fillers: bool,
+    /// Whole-phrase text replacements/snippets for dictation: `(spoken, replacement)`.
+    #[serde(default)]
+    pub replacements: Vec<(String, String)>,
 }
 
 impl Default for Prefs {
@@ -757,6 +763,8 @@ impl Default for Prefs {
             panels: Panels::Collapsible,
             theme: ThemePref::Auto,
             auto_update: true,
+            strip_fillers: true,
+            replacements: vec![],
         }
     }
 }

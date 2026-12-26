@@ -629,7 +629,7 @@ pub async fn transcribe(http: &reqwest::Client, cfg: &Config, cap: &Captured) ->
     if cap.samples.len() < RATE as usize / 3 {
         return Ok(String::new());
     }
-    let audio = wav(trim_silence(&cap.samples));
+    let audio = wav(&condition_audio(trim_silence(&cap.samples)));
     let (language, words) = {
         let p = cfg.prefs();
         (p.language.clone(), p.vocabulary.clone())
@@ -695,6 +695,117 @@ pub fn with_vocabulary(text: &str, words: &[String]) -> String {
             continue;
         };
         out = re.replace_all(&out, regex::NoExpand(w)).into_owned();
+    }
+    out
+}
+
+/// Removes DC offset and applies bounded soft-peak normalization so quiet built-in
+/// laptop microphones (-45 to -58 dBFS) reach Whisper clearly without amplifying silence.
+pub fn condition_audio(samples: &[i16]) -> Vec<i16> {
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    let mean = samples.iter().map(|&s| s as f64).sum::<f64>() / samples.len() as f64;
+    let mut peak = 0.0f64;
+    for &s in samples {
+        let a = (s as f64 - mean).abs();
+        if a > peak {
+            peak = a;
+        }
+    }
+    if peak < 60.0 {
+        return samples.to_vec();
+    }
+    const TARGET_PEAK: f64 = 8_200.0; // ~ -12 dBFS
+    const MAX_GAIN: f64 = 8.0; // ~ +18 dB
+    let gain = if peak < TARGET_PEAK {
+        (TARGET_PEAK / peak).min(MAX_GAIN)
+    } else {
+        1.0
+    };
+    samples
+        .iter()
+        .map(|&s| {
+            ((s as f64 - mean) * gain)
+                .round()
+                .clamp(-32_768.0, 32_767.0) as i16
+        })
+        .collect()
+}
+
+/// Converts spoken formatting phrases ("new paragraph", "new line") into line breaks.
+pub fn apply_spoken_formatting(text: &str) -> String {
+    let mut out = text.to_string();
+    for (pat, repl) in [
+        (r"(?i)[,\.]?\s*\bnew paragraph\b[,\.]?\s*", "\n\n"),
+        (r"(?i)[,\.]?\s*\bnew line\b[,\.]?\s*", "\n"),
+    ] {
+        if let Ok(re) = regex::Regex::new(pat) {
+            out = re.replace_all(&out, repl).into_owned();
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Strips English filler words (`um`, `uh`, `erm`, `uhh`, `umm`) and tidies punctuation/case.
+/// Non-English transcripts are returned unchanged.
+pub fn strip_filler_words(text: &str, language: &str) -> String {
+    if !language.is_empty() && !language.eq_ignore_ascii_case("en") {
+        return text.to_string();
+    }
+    let Ok(re) = regex::Regex::new(r"(?i)\b(?:um+|uh+|erm)\b[,\s]*") else {
+        return text.to_string();
+    };
+    let mut out = re.replace_all(text, "").into_owned();
+    // Tidy any double spaces or stray space/comma artifacts.
+    while out.contains("  ") {
+        out = out.replace("  ", " ");
+    }
+    for (bad, good) in [(" ,", ","), (" .", "."), (" ?", "?"), (" !", "!")] {
+        out = out.replace(bad, good);
+    }
+    out = out.trim().trim_start_matches([',', ' ']).to_string();
+    let mut chars = out.chars();
+    if let Some(first) = chars.next()
+        && first.is_ascii_lowercase()
+    {
+        out = format!("{}{}", first.to_ascii_uppercase(), chars.as_str());
+    }
+    out
+}
+
+/// Applies longest-match, case-insensitive whole-phrase text replacements (snippets).
+pub fn apply_replacements(text: &str, rules: &[(String, String)]) -> String {
+    let mut sorted: Vec<(&str, &str)> = rules
+        .iter()
+        .map(|(k, v)| (k.trim(), v.as_str()))
+        .filter(|(k, _)| !k.is_empty())
+        .collect();
+    sorted.sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
+    let mut out = text.to_string();
+    for (from, to) in sorted {
+        let Ok(re) = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(from))) else {
+            continue;
+        };
+        out = re.replace_all(&out, regex::NoExpand(to)).into_owned();
+    }
+    out
+}
+
+/// Post-processes dictation transcripts: filler cleanup, spoken formatting, and snippets.
+pub fn format_dictation(
+    text: &str,
+    language: &str,
+    replacements: &[(String, String)],
+    strip_fillers: bool,
+) -> String {
+    let mut out = text.to_string();
+    if strip_fillers {
+        out = strip_filler_words(&out, language);
+    }
+    out = apply_spoken_formatting(&out);
+    if !replacements.is_empty() {
+        out = apply_replacements(&out, replacements);
     }
     out
 }
@@ -1902,5 +2013,46 @@ mod tests {
         assert!(is_hallucination("Thank you."));
         assert!(is_hallucination(""));
         assert!(!is_hallucination("Open Firefox"));
+    }
+
+    #[test]
+    fn conditions_quiet_audio_and_skips_silence() {
+        let silent = vec![10i16; 200];
+        assert_eq!(condition_audio(&silent), silent);
+
+        // Quiet signal (~1000 peak + 200 DC offset) gets DC removed and boosted toward ~8200.
+        let quiet: Vec<i16> = (0..200)
+            .map(|i| if i % 2 == 0 { 1200 } else { -800 })
+            .collect();
+        let out = condition_audio(&quiet);
+        let peak = out.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!((7_900..=8_500).contains(&peak), "peak={peak}");
+        let mean = out.iter().map(|&s| s as f64).sum::<f64>() / out.len() as f64;
+        assert!(mean.abs() < 2.0, "mean={mean}");
+    }
+
+    #[test]
+    fn formats_dictation_fillers_breaks_and_replacements() {
+        assert_eq!(
+            strip_filler_words("um, so uh we should, erm, ship it.", "en"),
+            "So we should, ship it."
+        );
+        assert_eq!(strip_filler_words("um bonjour", "fr"), "um bonjour");
+        assert_eq!(
+            apply_spoken_formatting("Hello there new line second line new paragraph next block"),
+            "Hello there\nsecond line\n\nnext block"
+        );
+        let rules = vec![
+            ("my email".into(), "alex@example.com".into()),
+            ("my email work".into(), "alex@work.example".into()),
+        ];
+        assert_eq!(
+            apply_replacements("Send to My Email Work or my email.", &rules),
+            "Send to alex@work.example or alex@example.com."
+        );
+        assert_eq!(
+            format_dictation("uh send to my email new line thanks", "en", &rules, true),
+            "Send to alex@example.com\nthanks"
+        );
     }
 }
