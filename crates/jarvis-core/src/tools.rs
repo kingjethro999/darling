@@ -355,7 +355,7 @@ pub fn schemas() -> Value {
         ),
         f(
             "read_file",
-            "Read a file: text, PDF, Word/LibreOffice/PowerPoint, or a picture (png/jpg: question says what to look for). start/lines for a numbered range.",
+            "Read a file: text, PDF, Office, or picture (question). start/lines for range (negative start reads tail).",
             json!({"type":"object","properties":{"path":{"type":"string"},"start":{"type":"number"},"lines":{"type":"number"},"question":{"type":"string"}},"required":["path"]})
         ),
         f(
@@ -1123,8 +1123,8 @@ pub fn team_schemas() -> Value {
             ),
             f(
                 "search_files",
-                "Search file contents for a regex (ripgrep). Returns file:line:text matches.",
-                json!({"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"},"glob":{"type":"string","description":"e.g. *.rs"}},"required":["pattern"]}),
+                "Search file contents (ripgrep, newest first). Returns file:line:text.",
+                json!({"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"},"glob":{"type":"string","description":"e.g. *.rs"},"literal":{"type":"boolean"},"case_sensitive":{"type":"boolean"}},"required":["pattern"]}),
             ),
             f(
                 "find_files",
@@ -1485,10 +1485,8 @@ impl Tools {
             "read_file" => {
                 self.read_file(
                     s(a, "path").unwrap_or(""),
-                    // Models often say offset/limit (other agents' names for these).
-                    n(a, "start")
-                        .or(n(a, "offset"))
-                        .map(|x| x.max(1.0) as usize),
+                    // Models often say offset/limit (other agents' names for these). Negative start reads tail.
+                    n(a, "start").or(n(a, "offset")).map(|x| x.round() as i64),
                     n(a, "lines").or(n(a, "limit")).map(|x| x.max(1.0) as usize),
                     s(a, "question"),
                 )
@@ -1512,6 +1510,8 @@ impl Tools {
                     a.get("pattern").and_then(Value::as_str).unwrap_or(""),
                     s(a, "path").unwrap_or("~"),
                     s(a, "glob"),
+                    b(a, "literal").unwrap_or(false),
+                    b(a, "case_sensitive").unwrap_or(false),
                 )
                 .await
             }
@@ -2492,10 +2492,22 @@ impl Tools {
     async fn read_file(
         &self,
         path: &str,
-        start: Option<usize>,
+        start: Option<i64>,
         lines: Option<usize>,
         question: Option<&str>,
     ) -> Value {
+        const MAX_LINE_CHARS: usize = 2_000;
+        const MAX_CHARS: usize = 24_000;
+
+        let cap_line = |line: &str| -> String {
+            let char_count = line.chars().count();
+            if char_count <= MAX_LINE_CHARS {
+                return line.to_string();
+            }
+            let prefix: String = line.chars().take(MAX_LINE_CHARS).collect();
+            format!("{prefix} … [line truncated, {} bytes]", line.len())
+        };
+
         let p = expand_path(path);
         let ps = p.to_string_lossy();
         if safety::is_sensitive_path(&ps)
@@ -2529,7 +2541,7 @@ impl Tools {
         }
         let kind = crate::docs::kind(&p);
         let limit = match kind {
-            crate::docs::Kind::Other => 2_000_000,
+            crate::docs::Kind::Other => 100_000_000,
             _ => 60_000_000,
         };
         if md.len() > limit {
@@ -2538,7 +2550,7 @@ impl Tools {
                 md.len() as f64 / 1e6
             ));
         }
-        let text: String = match kind {
+        let (all_lines, total, from, emitted, numbered, truncated) = match kind {
             crate::docs::Kind::Image => {
                 let q = question.unwrap_or("Describe this picture in detail.");
                 let pic = p.clone();
@@ -2555,50 +2567,138 @@ impl Tools {
                     Err(e) => err(e.to_string()),
                 };
             }
-            crate::docs::Kind::Pdf => match crate::docs::pdf_text(&p, 80).await {
-                Ok(t) => t,
-                Err(e) => return err(e.to_string()),
-            },
-            crate::docs::Kind::Office => {
-                let doc = p.clone();
-                match tokio::task::spawn_blocking(move || crate::docs::office_text(&doc)).await {
-                    Ok(Ok(t)) => t,
-                    Ok(Err(e)) => return err(e.to_string()),
-                    Err(e) => return err(e.to_string()),
+            crate::docs::Kind::Pdf | crate::docs::Kind::Office => {
+                let text = match kind {
+                    crate::docs::Kind::Pdf => match crate::docs::pdf_text(&p, 80).await {
+                        Ok(t) => t,
+                        Err(e) => return err(e.to_string()),
+                    },
+                    _ => {
+                        let doc = p.clone();
+                        match tokio::task::spawn_blocking(move || crate::docs::office_text(&doc))
+                            .await
+                        {
+                            Ok(Ok(t)) => t,
+                            Ok(Err(e)) => return err(e.to_string()),
+                            Err(e) => return err(e.to_string()),
+                        }
+                    }
+                };
+                let ls: Vec<String> = text.lines().map(str::to_string).collect();
+                let total = ls.len();
+                let from = match start {
+                    Some(n) if n < 0 => total.saturating_sub(n.unsigned_abs() as usize) + 1,
+                    Some(n) => (n.max(1)) as usize,
+                    None => 1,
+                };
+                let count = lines.unwrap_or(usize::MAX).min(2000);
+                let mut numbered = String::new();
+                let mut emitted = 0usize;
+                let mut truncated = false;
+                for (idx, line) in ls
+                    .iter()
+                    .enumerate()
+                    .skip(from.saturating_sub(1))
+                    .take(count)
+                {
+                    let row = format!("{}: {}\n", idx + 1, cap_line(line));
+                    if !numbered.is_empty()
+                        && numbered.chars().count() + row.chars().count() > MAX_CHARS
+                    {
+                        truncated = true;
+                        break;
+                    }
+                    numbered.push_str(&row);
+                    emitted += 1;
                 }
+                if !truncated && (from.saturating_sub(1) + emitted) < total {
+                    truncated = true;
+                }
+                (ls.len(), total, from, emitted, numbered, truncated)
             }
             crate::docs::Kind::Other => {
-                let bytes = match std::fs::read(&p) {
-                    Ok(b) => b,
+                use std::io::{BufRead, BufReader, Read};
+                let mut probe = match std::fs::File::open(&p) {
+                    Ok(f) => f,
                     Err(e) => return err(e.to_string()),
                 };
-                if bytes.iter().take(8000).any(|&c| c == 0) {
+                let mut head = [0u8; 8000];
+                let nread = probe.read(&mut head).unwrap_or(0);
+                if head[..nread].contains(&0) {
                     return err("File looks binary.");
                 }
-                String::from_utf8_lossy(&bytes).into_owned()
+                let count = lines.unwrap_or(usize::MAX).min(2000);
+                let file = match std::fs::File::open(&p) {
+                    Ok(f) => f,
+                    Err(e) => return err(e.to_string()),
+                };
+                let reader = BufReader::new(file);
+                if let Some(neg) = start.filter(|&n| n < 0) {
+                    let tail_want = (neg.unsigned_abs() as usize).min(count).max(1);
+                    let mut ring = std::collections::VecDeque::with_capacity(tail_want);
+                    let mut total = 0usize;
+                    for raw in reader.split(b'\n') {
+                        let Ok(bytes) = raw else { break };
+                        total += 1;
+                        let line = String::from_utf8_lossy(&bytes);
+                        let line = line.strip_suffix('\r').unwrap_or(&line);
+                        if ring.len() == tail_want {
+                            ring.pop_front();
+                        }
+                        ring.push_back((total, line.to_string()));
+                    }
+                    let from = ring.front().map(|(ln, _)| *ln).unwrap_or(total + 1);
+                    let mut numbered = String::new();
+                    let mut emitted = 0usize;
+                    let mut truncated = false;
+                    for (ln, line) in ring {
+                        let row = format!("{ln}: {}\n", cap_line(&line));
+                        if !numbered.is_empty()
+                            && numbered.chars().count() + row.chars().count() > MAX_CHARS
+                        {
+                            truncated = true;
+                            break;
+                        }
+                        numbered.push_str(&row);
+                        emitted += 1;
+                    }
+                    (total, total, from, emitted, numbered, truncated)
+                } else {
+                    let from = start.unwrap_or(1).max(1) as usize;
+                    let mut numbered = String::new();
+                    let mut emitted = 0usize;
+                    let mut total = 0usize;
+                    let mut truncated = false;
+                    for raw in reader.split(b'\n') {
+                        let Ok(bytes) = raw else { break };
+                        total += 1;
+                        if total < from {
+                            continue;
+                        }
+                        if emitted >= count {
+                            truncated = true;
+                            continue;
+                        }
+                        let line = String::from_utf8_lossy(&bytes);
+                        let line = line.strip_suffix('\r').unwrap_or(&line);
+                        let row = format!("{total}: {}\n", cap_line(line));
+                        if !numbered.is_empty()
+                            && numbered.chars().count() + row.chars().count() > MAX_CHARS
+                        {
+                            truncated = true;
+                            continue;
+                        }
+                        if !truncated {
+                            numbered.push_str(&row);
+                            emitted += 1;
+                        }
+                    }
+                    (total, total, from, emitted, numbered, truncated)
+                }
             }
         };
+        let _ = all_lines;
         self.record_read_stamp(&p);
-        let all_lines: Vec<&str> = text.lines().collect();
-        let total = all_lines.len();
-        let from = start.unwrap_or(1).max(1);
-        let count = lines.unwrap_or(usize::MAX).min(2000);
-        let mut numbered = String::new();
-        let mut emitted = 0usize;
-        let max_chars = 24_000usize;
-        let mut truncated = false;
-        for (idx, line) in all_lines.iter().enumerate().skip(from - 1).take(count) {
-            let row = format!("{}: {line}\n", idx + 1);
-            if !numbered.is_empty() && numbered.chars().count() + row.chars().count() > max_chars {
-                truncated = true;
-                break;
-            }
-            numbered.push_str(&row);
-            emitted += 1;
-        }
-        if !truncated && (from - 1 + emitted) < total {
-            truncated = true;
-        }
         let mut out = json!({
             "ok": true,
             "path": ps,
@@ -2606,7 +2706,7 @@ impl Tools {
             "start": from,
             "end": from.saturating_add(emitted).saturating_sub(1),
             "total_lines": total,
-            "content": clip(&numbered, max_chars),
+            "content": clip(&numbered, MAX_CHARS),
         });
         if truncated {
             out["truncated"] = json!(true);
@@ -2838,7 +2938,14 @@ impl Tools {
         json!({ "ok": all_ok, "verified": true, "files": results })
     }
 
-    async fn search_files(&self, pattern: &str, path: &str, glob: Option<&str>) -> Value {
+    async fn search_files(
+        &self,
+        pattern: &str,
+        path: &str,
+        glob: Option<&str>,
+        literal: bool,
+        case_sensitive: bool,
+    ) -> Value {
         if pattern.is_empty() {
             return err("pattern is required");
         }
@@ -2859,14 +2966,19 @@ impl Tools {
             crate::win::ps(&script, Duration::from_secs(60)).await
         } else if has_rg {
             args.extend([
+                "--no-config",
                 "-n",
                 "--no-heading",
-                "-S",
+                if case_sensitive { "-s" } else { "-S" },
                 "--max-count",
                 "20",
                 "--max-columns",
                 "300",
+                "--max-columns-preview",
             ]);
+            if literal {
+                args.push("-F");
+            }
             if let Some(g) = glob {
                 args.extend(["-g", g]);
             }
@@ -2879,6 +2991,12 @@ impl Tools {
                 "--exclude-dir=node_modules",
                 "--exclude-dir=target",
             ]);
+            if literal {
+                args.push("-F");
+            }
+            if !case_sensitive {
+                args.push("-i");
+            }
             let inc;
             if let Some(g) = glob {
                 inc = format!("--include={g}");
@@ -2890,15 +3008,43 @@ impl Tools {
         if o.timed_out {
             return err("Search took too long; narrow the path or pattern.");
         }
-        let lines: Vec<&str> = o
+        let mut lines: Vec<&str> = o
             .stdout
             .lines()
             .filter(|l| !safety::is_sensitive_path(l))
             .collect();
+        // Sort matching lines by file mtime newest-first.
+        let mut mtimes: std::collections::HashMap<&str, std::time::SystemTime> =
+            std::collections::HashMap::new();
+        for l in &lines {
+            if let Some((fp, _)) = l.split_once(':') {
+                mtimes.entry(fp).or_insert_with(|| {
+                    std::fs::metadata(fp)
+                        .and_then(|m| m.modified())
+                        .unwrap_or(std::time::UNIX_EPOCH)
+                });
+            }
+        }
+        lines.sort_by(|a, b| {
+            let fa = a.split_once(':').map(|(f, _)| f).unwrap_or("");
+            let fb = b.split_once(':').map(|(f, _)| f).unwrap_or("");
+            let ma = mtimes.get(fa).copied().unwrap_or(std::time::UNIX_EPOCH);
+            let mb = mtimes.get(fb).copied().unwrap_or(std::time::UNIX_EPOCH);
+            mb.cmp(&ma)
+        });
         if lines.is_empty() && !o.stderr.is_empty() && o.code > 1 {
             return err(clip(&o.stderr, 300));
         }
-        json!({ "ok": true, "matches": lines.len().min(200), "results": clip(&lines.iter().take(200).cloned().collect::<Vec<_>>().join("\n"), 9000) })
+        let truncated = lines.len() > 200;
+        let mut out = json!({
+            "ok": true,
+            "matches": lines.len().min(200),
+            "results": clip(&lines.iter().take(200).cloned().collect::<Vec<_>>().join("\n"), 9000),
+        });
+        if truncated {
+            out["truncated"] = json!(true);
+        }
+        out
     }
 
     async fn find_files(&self, name: &str, path: &str) -> Value {
@@ -2914,44 +3060,92 @@ impl Tools {
         let root_s = root.to_string_lossy().into_owned();
         if cfg!(windows) {
             let script = format!(
-                "Get-ChildItem -Path {} -Recurse -Depth 8 -Filter {} -ErrorAction SilentlyContinue | Where-Object {{ $_.FullName -notmatch '\\\\(\\.git|node_modules|target)\\\\' }} | Select-Object -First 150 -ExpandProperty FullName",
+                "Get-ChildItem -Path {} -Recurse -Depth 8 -Filter {} -ErrorAction SilentlyContinue | Where-Object {{ $_.FullName -notmatch '\\\\(\\.git|node_modules|target)\\\\' }} | Sort-Object LastWriteTime -Descending | Select-Object -First 151 -ExpandProperty FullName",
                 crate::win::quote(&root_s),
                 crate::win::quote(&pat)
             );
             let o = crate::win::ps(&script, Duration::from_secs(60)).await;
-            let hits: Vec<&str> = o.stdout.lines().filter(|l| !l.trim().is_empty()).collect();
-            return json!({ "ok": !o.timed_out, "count": hits.len(), "paths": hits });
+            let all: Vec<&str> = o
+                .stdout
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !safety::is_sensitive_path(l))
+                .collect();
+            let truncated = all.len() > 150;
+            let hits: Vec<&str> = all.into_iter().take(150).collect();
+            return json!({ "ok": !o.timed_out, "count": hits.len(), "truncated": truncated, "paths": hits });
         }
-        let o = run(
-            "find",
-            &[
-                &root_s,
-                "-maxdepth",
-                "8",
-                "(",
-                "-name",
-                ".git",
-                "-o",
-                "-name",
-                "node_modules",
-                "-o",
-                "-name",
-                "target",
-                "-o",
-                "-name",
-                ".cache",
-                ")",
-                "-prune",
-                "-o",
-                "-iname",
-                &pat,
-                "-print",
-            ],
-            Duration::from_secs(30),
-        )
-        .await;
-        let hits: Vec<&str> = o.stdout.lines().take(150).collect();
-        json!({ "ok": !o.timed_out, "count": hits.len(), "paths": hits, "note": o.timed_out.then_some("Timed out; narrow the path.") })
+        let has_rg = run("rg", &["--version"], SHORT).await.ok;
+        let o = if has_rg {
+            let rg_glob = if pat.contains('/') {
+                pat.clone()
+            } else {
+                format!("**/{pat}")
+            };
+            run(
+                "rg",
+                &[
+                    "--no-config",
+                    "--files",
+                    "--iglob",
+                    &rg_glob,
+                    "--max-depth",
+                    "8",
+                    &root_s,
+                ],
+                Duration::from_secs(30),
+            )
+            .await
+        } else {
+            run(
+                "find",
+                &[
+                    &root_s,
+                    "-maxdepth",
+                    "8",
+                    "(",
+                    "-name",
+                    ".git",
+                    "-o",
+                    "-name",
+                    "node_modules",
+                    "-o",
+                    "-name",
+                    "target",
+                    "-o",
+                    "-name",
+                    ".cache",
+                    ")",
+                    "-prune",
+                    "-o",
+                    "-iname",
+                    &pat,
+                    "-print",
+                ],
+                Duration::from_secs(30),
+            )
+            .await
+        };
+        let mut entries: Vec<(std::time::SystemTime, &str)> = o
+            .stdout
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !safety::is_sensitive_path(l))
+            .map(|l| {
+                let mt = std::fs::metadata(l)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                (mt, l)
+            })
+            .collect();
+        entries.sort_by(|a, b| b.0.cmp(&a.0));
+        let truncated = entries.len() > 150;
+        let hits: Vec<&str> = entries.into_iter().take(150).map(|(_, p)| p).collect();
+        json!({
+            "ok": !o.timed_out,
+            "count": hits.len(),
+            "truncated": truncated,
+            "paths": hits,
+            "note": o.timed_out.then_some("Timed out; narrow the path."),
+        })
     }
 
     async fn skills_tool(&self, a: &Value) -> Value {
@@ -5086,6 +5280,55 @@ mod tests {
         assert_eq!(calls[0].0, [100, 200, 80, 32]);
         assert_eq!(calls[0].1, "Dark mode");
         assert_eq!(calls[0].2, 3_500);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn read_file_supports_negative_tail_and_caps_long_lines() {
+        let dir = std::env::temp_dir().join(format!("darling-read-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let long_line = "a".repeat(3_500);
+        let file = dir.join("sample.txt");
+        let content = format!("line1\nline2\n{long_line}\nline4\nline5\n");
+        std::fs::write(&file, content).unwrap();
+
+        let mut cfg = Config::load(None);
+        cfg.data_dir = dir.clone();
+        cfg.prefs_path = dir.join("prefs.json");
+        struct NoHost;
+        impl Host for NoHost {
+            fn confirm(&self, _title: String, _detail: String) -> BoxFut<bool> {
+                Box::pin(async { false })
+            }
+            fn set_hud_visible(&self, _visible: bool) {}
+            fn set_voice(&self, _voice: Voice) {}
+        }
+        let tools = Tools::new(
+            Arc::new(cfg),
+            Arc::new(Llm::new(vec![])),
+            Arc::new(NoHost),
+            Arc::new(Sudo::new().unwrap()),
+        );
+        let tail = tools
+            .read_file(&file.to_string_lossy(), Some(-2), None, None)
+            .await;
+        assert_eq!(tail["ok"], json!(true), "{tail}");
+        assert_eq!(tail["total_lines"], json!(5));
+        assert_eq!(tail["start"], json!(4));
+        assert!(tail["content"].as_str().unwrap().contains("4: line4"));
+        assert!(tail["content"].as_str().unwrap().contains("5: line5"));
+
+        let mid = tools
+            .read_file(&file.to_string_lossy(), Some(3), Some(1), None)
+            .await;
+        assert_eq!(mid["ok"], json!(true), "{mid}");
+        assert!(
+            mid["content"]
+                .as_str()
+                .unwrap()
+                .contains("[line truncated, 3500 bytes]")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

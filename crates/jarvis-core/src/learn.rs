@@ -77,6 +77,10 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+const ARCHIVE_MAX_LINES: usize = 5_000;
+const ARCHIVE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+const ARCHIVE_KEEP_LINES: usize = 4_000;
+
 impl Archive {
     pub fn new(dir: &Path) -> Archive {
         Archive {
@@ -104,12 +108,37 @@ impl Archive {
         {
             let _ = writeln!(f, "{line}");
         }
+        self.maybe_trim();
     }
 
-    /// Past exchanges. With a query, ranked by how rare the words they share are (a match
-    /// on "zelthia" counts for more than one on "file"; words match by their start, so
-    /// "deploy" finds "deployed"), newest first on ties. Without one, the newest exchanges
-    /// (browsing). `days` limits both to a date range.
+    /// Bounded retention: when `sessions.jsonl` grows past `ARCHIVE_MAX_LINES` or
+    /// `ARCHIVE_MAX_BYTES`, atomically keep the newest `ARCHIVE_KEEP_LINES` entries.
+    fn maybe_trim(&self) {
+        let Ok(md) = std::fs::metadata(&self.path) else {
+            return;
+        };
+        let oversized = md.len() > ARCHIVE_MAX_BYTES;
+        if !oversized && md.len() < 400_000 {
+            return;
+        }
+        let Ok(text) = std::fs::read_to_string(&self.path) else {
+            return;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        if lines.len() <= ARCHIVE_MAX_LINES && !oversized {
+            return;
+        }
+        let start = lines.len().saturating_sub(ARCHIVE_KEEP_LINES);
+        let tmp = self.path.with_extension("jsonl.tmp");
+        let body = format!("{}\n", lines[start..].join("\n"));
+        if std::fs::write(&tmp, body).is_ok() {
+            let _ = std::fs::rename(&tmp, &self.path);
+        }
+    }
+
+    /// Past exchanges. With a query, ranked by IDF-weighted word overlap (including tool
+    /// names) with a smooth 30-day half-life recency multiplier; scheduled background jobs
+    /// are weighted 0.75× so interactive turns rank higher. Without a query, newest first.
     pub fn search(
         &self,
         query: &str,
@@ -117,7 +146,8 @@ impl Archive {
         limit: usize,
     ) -> Vec<Value> {
         let text = std::fs::read_to_string(&self.path).unwrap_or_default();
-        let docs: Vec<(Value, Vec<String>)> = text
+        let today = chrono::Local::now().date_naive();
+        let docs: Vec<(Value, Vec<String>, f64)> = text
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter(|v| {
@@ -129,13 +159,33 @@ impl Archive {
                     .is_some_and(|d| from <= d && d <= to)
             })
             .map(|v| {
-                // Each exchange is split into words once.
+                let user_text = v["user"].as_str().unwrap_or("");
+                let tools_text = v["tools"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
                 let hay = words(&format!(
-                    "{} {}",
-                    v["user"].as_str().unwrap_or(""),
+                    "{user_text} {} {tools_text}",
                     v["reply"].as_str().unwrap_or("")
                 ));
-                (v, hay)
+                let age_days = v["at"]
+                    .as_str()
+                    .and_then(|at| at.get(..10))
+                    .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                    .map(|d| (today - d).num_days().max(0) as f64)
+                    .unwrap_or(0.0);
+                let recency = 0.5 + 0.5 * 0.5_f64.powf(age_days / 30.0);
+                let kind_weight = if user_text.starts_with("[Scheduled job") {
+                    0.75
+                } else {
+                    1.0
+                };
+                (v, hay, recency * kind_weight)
             })
             .collect();
         let q = words(query);
@@ -147,19 +197,19 @@ impl Archive {
             let weights: Vec<(String, f64)> = q
                 .iter()
                 .map(|w| {
-                    let df = docs.iter().filter(|(_, h)| has(h, w)).count() as f64;
+                    let df = docs.iter().filter(|(_, h, _)| has(h, w)).count() as f64;
                     (w.clone(), (1.0 + n / df.max(1.0)).ln())
                 })
                 .collect();
             docs.iter()
                 .enumerate()
-                .filter_map(|(i, (_, hay))| {
+                .filter_map(|(i, (_, hay, mult))| {
                     let score: f64 = weights
                         .iter()
                         .filter(|(w, _)| has(hay, w))
                         .map(|(_, idf)| idf)
                         .sum();
-                    (score > 0.0).then_some((score, i))
+                    (score > 0.0).then_some((score * mult, i))
                 })
                 .collect()
         };
@@ -571,5 +621,45 @@ mod tests {
         assert!(t.contains("USER: list my desktop"));
         assert!(t.contains("→ list_dir"));
         assert!(t.contains("DARLING: Three folders."));
+    }
+
+    #[test]
+    fn archive_indexes_tools_decays_old_and_demotes_scheduled_jobs() {
+        let dir = std::env::temp_dir().join(format!("darling-arch3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let today = chrono::Local::now().date_naive();
+        let old = (today - chrono::Duration::days(120)).format("%Y-%m-%d");
+        let now = today.format("%Y-%m-%d");
+        let lines = [
+            format!(
+                r#"{{"at":"{old} 09:00","user":"deploy rocket","reply":"done","tools":["run_shell"]}}"#
+            ),
+            format!(
+                r#"{{"at":"{now} 09:00","user":"[Scheduled job j1] deploy rocket","reply":"done","tools":["run_shell"]}}"#
+            ),
+            format!(
+                r#"{{"at":"{now} 10:00","user":"deploy rocket","reply":"done","tools":["frobnitz_tool"]}}"#
+            ),
+        ];
+        std::fs::write(dir.join("sessions.jsonl"), lines.join("\n")).unwrap();
+        let a = Archive::new(&dir);
+        let hits = a.search("deploy rocket", None, 5);
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0]["user"], "deploy rocket");
+        assert!(
+            hits[0]["at"]
+                .as_str()
+                .unwrap()
+                .starts_with(&now.to_string())
+        );
+        assert!(
+            hits[1]["user"]
+                .as_str()
+                .unwrap()
+                .starts_with("[Scheduled job")
+        );
+        // Tool names are searchable too.
+        assert_eq!(a.search("frobnitz_tool", None, 5).len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
