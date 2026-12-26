@@ -408,6 +408,71 @@ fn wayland_click_error(action: &str, stderr: &str, wayland: bool) -> String {
     }
 }
 
+#[cfg(not(any(windows, target_os = "macos")))]
+fn ydotool_click_args(x: i64, y: i64) -> [Vec<String>; 2] {
+    [
+        vec![
+            "mousemove".into(),
+            "-a".into(),
+            "-x".into(),
+            x.to_string(),
+            "-y".into(),
+            y.to_string(),
+        ],
+        vec!["click".into(), "0xC0".into()],
+    ]
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn ydotool_scroll_args(x: i64, y: i64, down: bool, steps: u32) -> [Vec<String>; 2] {
+    let delta = if down { -(steps as i32) } else { steps as i32 };
+    [
+        vec![
+            "mousemove".into(),
+            "-a".into(),
+            "-x".into(),
+            x.to_string(),
+            "-y".into(),
+            y.to_string(),
+        ],
+        vec![
+            "mousemove".into(),
+            "-w".into(),
+            "--".into(),
+            "0".into(),
+            delta.to_string(),
+        ],
+    ]
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+async fn try_ydotool_click(x: i64, y: i64) -> bool {
+    for args in ydotool_click_args(x, y) {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        if !crate::sys::run("ydotool", &refs, crate::sys::SHORT)
+            .await
+            .ok
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+async fn try_ydotool_scroll(x: i64, y: i64, down: bool, steps: u32) -> bool {
+    for args in ydotool_scroll_args(x, y, down, steps) {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        if !crate::sys::run("ydotool", &refs, crate::sys::SHORT)
+            .await
+            .ok
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// The user moved the mouse since Darling's last action: they are taking over (Skydive
 /// stops the moment the physical mouse moves).
 pub fn took_over(expected: (i64, i64), now: (i64, i64)) -> bool {
@@ -474,6 +539,9 @@ pub async fn click_point(x: i64, y: i64) -> Value {
             crate::sys::SHORT,
         )
         .await;
+        if !o.ok && is_wayland() && try_ydotool_click(x, y).await {
+            return json!({ "ok": true, "at": [x, y], "via": "ydotool" });
+        }
         json!({
             "ok": o.ok,
             "at": [x, y],
@@ -515,6 +583,9 @@ pub async fn scroll_at(x: i64, y: i64, down: bool, steps: u32) -> Value {
             crate::sys::SHORT,
         )
         .await;
+        if !o.ok && is_wayland() && try_ydotool_scroll(x, y, down, steps).await {
+            return json!({ "ok": true, "via": "ydotool" });
+        }
         json!({
             "ok": o.ok,
             "error": (!o.ok).then(|| wayland_click_error("scroll", &o.stderr, is_wayland()))
@@ -535,13 +606,21 @@ async fn type_here(text: &str) -> bool {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        crate::sys::run(
+        let o = crate::sys::run(
             "xdotool",
             &["type", "--delay", "6", "--", text],
             Duration::from_secs(60),
         )
-        .await
-        .ok
+        .await;
+        if o.ok {
+            return true;
+        }
+        if is_wayland() {
+            return crate::sys::run("ydotool", &["type", "--", text], Duration::from_secs(60))
+                .await
+                .ok;
+        }
+        false
     }
 }
 
@@ -626,6 +705,14 @@ mod tests {
             assert!(wayland_click_error("click", "", true).contains("AT-SPI"));
             assert!(wayland_click_error("scroll", "boom", true).contains("boom"));
             assert_eq!(wayland_click_error("click", "xerr", false), "xerr");
+            let click = ydotool_click_args(120, 340);
+            assert_eq!(click[0], ["mousemove", "-a", "-x", "120", "-y", "340"]);
+            assert_eq!(click[1], ["click", "0xC0"]);
+            let scroll_down = ydotool_scroll_args(50, 60, true, 5);
+            assert_eq!(scroll_down[0], ["mousemove", "-a", "-x", "50", "-y", "60"]);
+            assert_eq!(scroll_down[1], ["mousemove", "-w", "--", "0", "-5"]);
+            let scroll_up = ydotool_scroll_args(50, 60, false, 3);
+            assert_eq!(scroll_up[1], ["mousemove", "-w", "--", "0", "3"]);
         }
     }
 }
