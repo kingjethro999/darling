@@ -115,6 +115,8 @@ interface Prefs {
   theme?: ThemePref;
   /** Resolved active season from backend calendar date + preference. */
   season?: Season;
+  /** Check for updates on launch and every 5 hours, install, and restart. */
+  auto_update?: boolean;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => {
@@ -1107,6 +1109,7 @@ async function savePrefs(
       | "uncensored"
       | "panels"
       | "theme"
+      | "auto_update"
     >
   > & { vocabulary?: string },
 ) {
@@ -1264,6 +1267,7 @@ function applyPrefs(p: Prefs) {
   const themePref: ThemePref = p.theme ?? "auto";
   $<HTMLSelectElement>("#set-theme").value = themePref;
   applySeason(p.season ?? resolveSeason(themePref));
+  $<HTMLInputElement>("#set-auto-update").checked = p.auto_update !== false;
   const unc = $<HTMLInputElement>("#set-uncensored");
   unc.checked = !!p.uncensored;
   unc.disabled = !p.can_uncensor && !p.uncensored;
@@ -1786,6 +1790,25 @@ $("#set-panels").addEventListener("click", (e) => {
 });
 $("#set-theme").addEventListener("change", (e) => {
   void savePrefs({ theme: (e.target as HTMLSelectElement).value as ThemePref });
+});
+$<HTMLInputElement>("#set-auto-update").addEventListener(
+  "change",
+  (e) =>
+    void savePrefs({ auto_update: (e.target as HTMLInputElement).checked }),
+);
+$("#set-update-btn").addEventListener("click", async () => {
+  const btn = $<HTMLButtonElement>("#set-update-btn");
+  btn.disabled = true;
+  btn.textContent = "Checking…";
+  try {
+    const msg = await backend.invoke<string>("check_for_updates");
+    toast(msg);
+  } catch (err) {
+    toast(`Update check failed: ${String(err)}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Check now";
+  }
 });
 $<HTMLInputElement>("#set-uncensored").addEventListener(
   "change",

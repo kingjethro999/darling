@@ -16,6 +16,7 @@ jarvis-core = { path = "../crates/jarvis-core" }
 tauri = { version = "2.13", features = ["tray-icon", "image-png", "protocol-asset"] }
 tauri-plugin-global-shortcut = "2.4"
 tauri-plugin-single-instance = "2.5"
+tauri-plugin-updater = "2.14"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "7"
 serde = { version = "1", features = ["derive"] }

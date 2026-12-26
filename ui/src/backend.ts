@@ -170,6 +170,7 @@ function preview(): Backend {
     panels: "collapsible",
     theme: "auto" as ThemePref,
     season: resolveSeason("auto"),
+    auto_update: true,
   };
   let vol = 42;
   let bri = 63;
@@ -258,6 +259,8 @@ function preview(): Backend {
         return true as T;
       }
       if (cmd === "remove_local_model") return undefined as T;
+      if (cmd === "check_for_updates")
+        return "Preview mode — update checks run inside the desktop app." as T;
       if (cmd === "save_diagnostics")
         return "/home/you/Downloads/darling-diagnostics-20261216-0900.log" as T;
       if (cmd === "list_mics")

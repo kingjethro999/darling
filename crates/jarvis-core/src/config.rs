@@ -730,6 +730,9 @@ pub struct Prefs {
     pub panels: Panels,
     #[serde(default)]
     pub theme: ThemePref,
+    /// Check for updates on launch and every 5 hours, install automatically, and restart.
+    #[serde(default = "yes")]
+    pub auto_update: bool,
 }
 
 impl Default for Prefs {
@@ -753,6 +756,7 @@ impl Default for Prefs {
             uncensored: false,
             panels: Panels::Collapsible,
             theme: ThemePref::Auto,
+            auto_update: true,
         }
     }
 }
@@ -1399,5 +1403,6 @@ mod tests {
         );
         let legacy: Prefs = serde_json::from_str(r#"{"name":"Alex"}"#).unwrap();
         assert_eq!(legacy.theme, ThemePref::Auto);
+        assert!(legacy.auto_update);
     }
 }

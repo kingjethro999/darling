@@ -695,27 +695,334 @@ fn show_highlight(app: &AppHandle, rect: [i64; 4], label: &str, duration_ms: u64
     });
 }
 
-/// Once a day (first after a minute), says when a newer release is out and where to get it.
+const UPDATE_INITIAL_DELAY: Duration = Duration::from_secs(15);
+const UPDATE_INTERVAL: Duration = Duration::from_secs(5 * 3600);
+const UPDATER_MANIFEST_URL: &str =
+    "https://github.com/kingjethro999/darling/releases/latest/download/latest.json";
+
+/// Compile-time Tauri updater public key (ignoring `#` comment lines and whitespace).
+#[cfg(desktop)]
+fn updater_pubkey() -> Option<&'static str> {
+    let raw = include_str!("../packaging/updater.pubkey");
+    let cleaned: String = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("");
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(Box::leak(cleaned.into_boxed_str()))
+    }
+}
+
+/// Waits briefly for active speech or agent work to settle before restarting.
+async fn wait_until_idle(app: &AppHandle, max_wait: Duration) {
+    let start = std::time::Instant::now();
+    loop {
+        let st = app.state::<AppState>();
+        let busy = st.live_turn.load(Ordering::SeqCst) != 0
+            || st.busy_voice.load(Ordering::SeqCst)
+            || st.speaker.busy();
+        if !busy || start.elapsed() >= max_wait {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// Closes child processes cleanly, leaves a beat for the restart toast, and reopens Darling.
+async fn force_restart(app: &AppHandle) {
+    if let Some(st) = app.try_state::<AppState>() {
+        st.tools.procs.kill_all();
+    }
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    app.request_restart();
+}
+
+#[cfg(target_os = "linux")]
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Attempts a signed `tauri-plugin-updater` update when a public key is bundled.
+/// Returns `Ok(Some(msg))` when handled, `Ok(None)` to fall back to GitHub Releases.
+#[cfg(desktop)]
+async fn try_signed_update(
+    app: &AppHandle,
+    kind: &jarvis_core::update::InstallKind,
+) -> Result<Option<String>, String> {
+    use jarvis_core::update::InstallKind;
+    use tauri_plugin_updater::UpdaterExt;
+
+    if !matches!(
+        kind,
+        InstallKind::AppImage(_) | InstallKind::WindowsNsis | InstallKind::MacOs
+    ) {
+        return Ok(None);
+    }
+    let Some(pubkey) = updater_pubkey() else {
+        return Ok(None);
+    };
+    let endpoint = tauri::Url::parse(UPDATER_MANIFEST_URL).map_err(|e| e.to_string())?;
+    let updater = app
+        .updater_builder()
+        .pubkey(pubkey)
+        .endpoints(vec![endpoint])
+        .map_err(|e| e.to_string())?
+        .build()
+        .map_err(|e| e.to_string())?;
+    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+        return Ok(Some("Darling is up to date.".into()));
+    };
+    let ver = update.version.clone();
+    let msg = format!("Downloading Darling v{ver}…");
+    let _ = app.emit("notice", &msg);
+    notify_desktop("Darling update", &msg).await;
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    wait_until_idle(app, Duration::from_secs(90)).await;
+    let done = format!("Darling v{ver} installed. Restarting…");
+    let _ = app.emit("notice", &done);
+    notify_desktop("Darling update", &done).await;
+    force_restart(app).await;
+    Ok(Some(done))
+}
+
+#[cfg(mobile)]
+async fn try_signed_update(
+    _app: &AppHandle,
+    _kind: &jarvis_core::update::InstallKind,
+) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
+/// Checks for an update, installs it automatically when supported, and restarts Darling.
+/// When `manual` is false (background 5-hour loop), suppresses duplicate manual-action notices.
+async fn run_update_check(
+    app: &AppHandle,
+    manual: bool,
+    last_notified: &mut Option<String>,
+) -> Result<String, String> {
+    use jarvis_core::update::{self, InstallKind};
+
+    let st = app.state::<AppState>();
+    if !manual {
+        if !st.cfg.prefs().auto_update {
+            return Ok("Automatic updates are turned off.".into());
+        }
+        if std::env::var("DARLING_DISABLE_AUTO_UPDATE")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        {
+            return Ok("Automatic updates are disabled by environment.".into());
+        }
+        if cfg!(debug_assertions) {
+            return Ok("Skipping automatic update install in debug build.".into());
+        }
+    }
+    if !st.llm.is_online() {
+        return Ok("Offline — cannot check for updates right now.".into());
+    }
+
+    let kind = update::detect_install_kind();
+    if !cfg!(debug_assertions)
+        && let Some(msg) = try_signed_update(app, &kind).await?
+    {
+        return Ok(msg);
+    }
+
+    let Some(release) = update::newer_release(st.llm.http()).await else {
+        return Ok("Darling is up to date.".into());
+    };
+    let tag = release.tag.clone();
+
+    if cfg!(debug_assertions) {
+        let msg = format!("Darling {tag} is available (debug build — not installing).");
+        if manual {
+            let _ = app.emit("notice", &msg);
+        }
+        return Ok(msg);
+    }
+
+    let notify_once = |msg: String, last: &mut Option<String>| {
+        if manual || last.as_deref() != Some(tag.as_str()) {
+            let _ = app.emit("notice", &msg);
+            *last = Some(tag.clone());
+        }
+        msg
+    };
+
+    if matches!(kind, InstallKind::Snap) {
+        return Ok(notify_once(
+            format!(
+                "Darling {tag} is out. Snap updates automatically in the background (or run: sudo snap refresh darling)."
+            ),
+            last_notified,
+        ));
+    }
+
+    let Some(asset) = update::pick_asset(&release.assets, &kind, std::env::consts::ARCH).cloned()
+    else {
+        return Ok(notify_once(
+            format!("Darling {tag} is out. Download it from {}.", release.url),
+            last_notified,
+        ));
+    };
+
+    match kind {
+        InstallKind::AppImage(target_path) => {
+            let _ = app.emit("notice", format!("Downloading Darling {tag}…"));
+            let downloaded = update::download_verified(st.llm.http(), &release, &asset)
+                .await
+                .map_err(|e| e.to_string())?;
+            let sibling = target_path.with_extension("AppImage.new");
+            let bytes = std::fs::read(&downloaded).map_err(|e| e.to_string())?;
+            let _ = downloaded.parent().map(std::fs::remove_dir_all);
+            std::fs::write(&sibling, &bytes).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&sibling, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|e| e.to_string())?;
+            }
+            std::fs::rename(&sibling, &target_path).map_err(|e| e.to_string())?;
+            wait_until_idle(app, Duration::from_secs(90)).await;
+            let done = format!("Darling {tag} installed. Restarting…");
+            let _ = app.emit("notice", &done);
+            notify_desktop("Darling update", &done).await;
+            force_restart(app).await;
+            Ok(done)
+        }
+        #[cfg(target_os = "linux")]
+        InstallKind::Deb => {
+            if !st.sudo.unlocked() {
+                return Ok(notify_once(
+                    format!(
+                        "Darling {tag} is out. Unlock Admin for automatic updates, or run: sudo apt update && sudo apt upgrade"
+                    ),
+                    last_notified,
+                ));
+            }
+            let _ = app.emit("notice", format!("Downloading Darling {tag}…"));
+            let downloaded = update::download_verified(st.llm.http(), &release, &asset)
+                .await
+                .map_err(|e| e.to_string())?;
+            let cmd_str = format!(
+                "DEBIAN_FRONTEND=noninteractive sudo apt-get install -y --allow-downgrades {}",
+                shell_quote(&downloaded.to_string_lossy())
+            );
+            let mut cmd = st
+                .sudo
+                .command(&cmd_str)
+                .ok_or_else(|| "Admin access locked.".to_string())?;
+            let out = cmd.output().await.map_err(|e| e.to_string())?;
+            let _ = downloaded.parent().map(std::fs::remove_dir_all);
+            if !out.status.success() {
+                return Err(format!(
+                    "Could not install {tag}: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            wait_until_idle(app, Duration::from_secs(90)).await;
+            let done = format!("Darling {tag} installed. Restarting…");
+            let _ = app.emit("notice", &done);
+            notify_desktop("Darling update", &done).await;
+            force_restart(app).await;
+            Ok(done)
+        }
+        #[cfg(target_os = "linux")]
+        InstallKind::Rpm => {
+            if !st.sudo.unlocked() {
+                return Ok(notify_once(
+                    format!(
+                        "Darling {tag} is out. Unlock Admin for automatic updates, or download the RPM from {}.",
+                        release.url
+                    ),
+                    last_notified,
+                ));
+            }
+            let _ = app.emit("notice", format!("Downloading Darling {tag}…"));
+            let downloaded = update::download_verified(st.llm.http(), &release, &asset)
+                .await
+                .map_err(|e| e.to_string())?;
+            let path_q = shell_quote(&downloaded.to_string_lossy());
+            let cmd_str = format!(
+                "if command -v dnf >/dev/null 2>&1; then sudo dnf install -y {path_q}; else sudo rpm -Uvh --replacepkgs {path_q}; fi"
+            );
+            let mut cmd = st
+                .sudo
+                .command(&cmd_str)
+                .ok_or_else(|| "Admin access locked.".to_string())?;
+            let out = cmd.output().await.map_err(|e| e.to_string())?;
+            let _ = downloaded.parent().map(std::fs::remove_dir_all);
+            if !out.status.success() {
+                return Err(format!(
+                    "Could not install {tag}: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            wait_until_idle(app, Duration::from_secs(90)).await;
+            let done = format!("Darling {tag} installed. Restarting…");
+            let _ = app.emit("notice", &done);
+            notify_desktop("Darling update", &done).await;
+            force_restart(app).await;
+            Ok(done)
+        }
+        #[cfg(windows)]
+        InstallKind::WindowsNsis => {
+            let _ = app.emit("notice", format!("Downloading Darling {tag}…"));
+            let downloaded = update::download_verified(st.llm.http(), &release, &asset)
+                .await
+                .map_err(|e| e.to_string())?;
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            wait_until_idle(app, Duration::from_secs(90)).await;
+            let done = format!("Installing Darling {tag} and restarting…");
+            let _ = app.emit("notice", &done);
+            notify_desktop("Darling update", &done).await;
+            let setup_s = downloaded.to_string_lossy().replace('\'', "''");
+            let exe_s = exe.to_string_lossy().replace('\'', "''");
+            let script = format!(
+                "Start-Sleep -Seconds 2; \
+                 Start-Process -FilePath '{setup_s}' -ArgumentList '/S' -Wait; \
+                 Remove-Item -Path '{setup_s}' -Force -ErrorAction SilentlyContinue; \
+                 Start-Process -FilePath '{exe_s}'"
+            );
+            std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    &script,
+                ])
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            st.tools.procs.kill_all();
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            app.exit(0);
+            Ok(done)
+        }
+        _ => Ok(notify_once(
+            format!("Darling {tag} is out. Download it from {}.", release.url),
+            last_notified,
+        )),
+    }
+}
+
+/// Checks for updates shortly after launch and every 5 hours while Darling is active.
 fn update_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        let mut told: Option<String> = None;
+        tokio::time::sleep(UPDATE_INITIAL_DELAY).await;
+        let mut last_notified: Option<String> = None;
         loop {
-            let st = app.state::<AppState>();
-            if st.llm.is_online()
-                && let Some(r) = jarvis_core::update::newer_release(st.llm.http()).await
-                && told.as_deref() != Some(r.tag.as_str())
-            {
-                let _ = app.emit(
-                    "notice",
-                    format!(
-                        "Darling {} is out. Update with the same one-line installer you used ({}).",
-                        r.tag, r.url
-                    ),
-                );
-                told = Some(r.tag);
+            if let Err(e) = run_update_check(&app, false, &mut last_notified).await {
+                tracing::warn!("auto-update check failed: {e}");
             }
-            tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+            tokio::time::sleep(UPDATE_INTERVAL).await;
         }
     });
 }
@@ -819,6 +1126,7 @@ struct PrefsView {
     panels: jarvis_core::config::Panels,
     theme: jarvis_core::config::ThemePref,
     season: jarvis_core::config::Season,
+    auto_update: bool,
 }
 
 fn view(st: &AppState, p: &Prefs) -> PrefsView {
@@ -861,6 +1169,7 @@ fn view(st: &AppState, p: &Prefs) -> PrefsView {
         panels: p.panels,
         theme: p.theme,
         season: jarvis_core::config::current_season(p.theme),
+        auto_update: p.auto_update,
     }
 }
 
@@ -886,6 +1195,7 @@ struct PrefsPatch {
     uncensored: Option<bool>,
     panels: Option<jarvis_core::config::Panels>,
     theme: Option<jarvis_core::config::ThemePref>,
+    auto_update: Option<bool>,
 }
 
 // ------------------------------------------------------------------ commands
@@ -992,6 +1302,9 @@ fn save_prefs(app: AppHandle, patch: PrefsPatch) -> Result<PrefsView, String> {
             }
             if let Some(t) = patch.theme {
                 p.theme = t;
+            }
+            if let Some(u) = patch.auto_update {
+                p.auto_update = u;
             }
             if let Some(m) = patch.mic {
                 p.mic = m.trim().chars().take(200).collect();
@@ -1283,6 +1596,13 @@ fn open_link(url: &str) -> Result<(), String> {
 #[tauri::command]
 fn restart_app(app: AppHandle) {
     app.request_restart();
+}
+
+/// Triggers an immediate update check (and automatic install + restart when supported).
+#[tauri::command]
+async fn check_for_updates(app: AppHandle) -> Result<String, String> {
+    let mut last = None;
+    run_update_check(&app, true, &mut last).await
 }
 
 #[tauri::command]
@@ -1948,6 +2268,7 @@ fn emergency_stop(app: &AppHandle) {
 fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     let (talk, toggle, dictate, stop) = hotkeys();
     builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app)
         }))
@@ -2052,11 +2373,12 @@ fn desktop_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
     let show = MenuItemBuilder::with_id("show", "Show Darling").build(app)?;
     let listen = MenuItemBuilder::with_id("listen", "Listen  (Ctrl+Alt+Space)").build(app)?;
     let stop_item = MenuItemBuilder::with_id("stop", "Stop  (Ctrl+Alt+Escape)").build(app)?;
+    let update_item = MenuItemBuilder::with_id("check_update", "Check for Updates").build(app)?;
     let quit = MenuItemBuilder::with_id("quit", "Quit Darling").build(app)?;
     let menu = MenuBuilder::new(app)
         .items(&[&show, &listen, &stop_item])
         .separator()
-        .items(&[&quit])
+        .items(&[&update_item, &quit])
         .build()?;
     TrayIconBuilder::with_id("darling")
         .icon(app.default_window_icon().cloned().ok_or("missing icon")?)
@@ -2070,6 +2392,20 @@ fn desktop_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
                 toggle_listening(app);
             }
             "stop" => emergency_stop(app),
+            "check_update" => {
+                let app2 = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut last = None;
+                    match run_update_check(&app2, true, &mut last).await {
+                        Ok(msg) => {
+                            let _ = app2.emit("notice", msg);
+                        }
+                        Err(err) => {
+                            let _ = app2.emit("notice", format!("Update check failed: {err}"));
+                        }
+                    }
+                });
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -2270,6 +2606,7 @@ pub fn run() {
             save_local_model,
             remove_local_model,
             restart_app,
+            check_for_updates,
             open_key_page,
             report_problem,
             seek_keys,
