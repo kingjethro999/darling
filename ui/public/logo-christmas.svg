@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- App-icon tile (Christmas): full-bleed midnight pine field carrying the festive Darling mark. -->
+  <rect width="512" height="512" rx="112" fill="#050C0A"/>
+  <circle cx="256" cy="264" r="228" fill="#081713"/>
+  <g fill="none" stroke-linecap="round" stroke-width="34">
+    <path d="M256 94 A170 170 0 0 1 423.4 293.5" stroke="#E84A5F"/>
+    <path d="M403.2 349 A170 170 0 0 1 146.6 394.3" stroke="#1F8A65"/>
+    <path d="M108.8 349 A170 170 0 0 1 197.8 104.2" stroke="#F6C86E"/>
+  </g>
+  <circle cx="359" cy="191" r="16" fill="#F4FBFF"/>
+  <circle cx="256" cy="264" r="90" fill="#F6C86E"/>
+  <circle cx="256" cy="264" r="32" fill="#FFFDF7"/>
+  <path d="M148 118 C176 48 258 26 322 68 L286 118 Z" fill="#D93848"/>
+  <rect x="132" y="102" width="166" height="30" rx="15" transform="rotate(-14 215 117)" fill="#F4FBFF"/>
+  <circle cx="332" cy="74" r="22" fill="#F4FBFF"/>
+</svg>

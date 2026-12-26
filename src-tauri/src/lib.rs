@@ -817,6 +817,8 @@ struct PrefsView {
     /// Human-readable uncensored providers in order (e.g. Venice, NoTrack, APIsFreeLLM (free)).
     uncensored_providers: Vec<String>,
     panels: jarvis_core::config::Panels,
+    theme: jarvis_core::config::ThemePref,
+    season: jarvis_core::config::Season,
 }
 
 fn view(st: &AppState, p: &Prefs) -> PrefsView {
@@ -857,6 +859,8 @@ fn view(st: &AppState, p: &Prefs) -> PrefsView {
         can_uncensor: st.llm.can_uncensor(),
         uncensored_providers: st.llm.uncensored_labels(),
         panels: p.panels,
+        theme: p.theme,
+        season: jarvis_core::config::current_season(p.theme),
     }
 }
 
@@ -881,6 +885,7 @@ struct PrefsPatch {
     persona: Option<String>,
     uncensored: Option<bool>,
     panels: Option<jarvis_core::config::Panels>,
+    theme: Option<jarvis_core::config::ThemePref>,
 }
 
 // ------------------------------------------------------------------ commands
@@ -985,6 +990,9 @@ fn save_prefs(app: AppHandle, patch: PrefsPatch) -> Result<PrefsView, String> {
             if let Some(x) = patch.panels {
                 p.panels = x;
             }
+            if let Some(t) = patch.theme {
+                p.theme = t;
+            }
             if let Some(m) = patch.mic {
                 p.mic = m.trim().chars().take(200).collect();
             }
@@ -1004,6 +1012,12 @@ fn save_prefs(app: AppHandle, patch: PrefsPatch) -> Result<PrefsView, String> {
         .map_err(|e| format!("Could not save preferences: {e}"))?;
     if let Some(u) = patch.uncensored {
         st.llm.set_uncensored(u);
+    }
+    if patch.theme.is_some() {
+        apply_season_icon(
+            &app,
+            jarvis_core::config::current_season(st.cfg.prefs().theme),
+        );
     }
     if let Some(text) = &patch.persona {
         jarvis_core::agent::save_persona(&st.cfg.prefs_path, text)
@@ -1965,6 +1979,57 @@ fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
         )
 }
 
+#[cfg(mobile)]
+fn apply_season_icon(_app: &AppHandle, _season: jarvis_core::config::Season) {}
+
+#[cfg(desktop)]
+fn season_icon(
+    app: &AppHandle,
+    season: jarvis_core::config::Season,
+) -> Option<tauri::image::Image<'static>> {
+    match season {
+        jarvis_core::config::Season::Christmas => {
+            tauri::image::Image::from_bytes(include_bytes!("../icons/christmas.png"))
+                .ok()
+                .map(|i| i.to_owned())
+        }
+        jarvis_core::config::Season::None => app
+            .default_window_icon()
+            .map(|i| tauri::image::Image::new_owned(i.rgba().to_vec(), i.width(), i.height())),
+    }
+}
+
+#[cfg(desktop)]
+fn apply_season_icon(app: &AppHandle, season: jarvis_core::config::Season) {
+    let Some(icon) = season_icon(app, season) else {
+        return;
+    };
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_icon(icon.clone());
+    }
+    if let Some(tray) = app.tray_by_id("darling") {
+        let _ = tray.set_icon(Some(icon));
+    }
+}
+
+#[cfg(desktop)]
+fn season_loop(app: AppHandle) {
+    let mut last = jarvis_core::config::current_season(app.state::<AppState>().cfg.prefs().theme);
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+            let st = app.state::<AppState>();
+            let p = st.cfg.prefs().clone();
+            let now = jarvis_core::config::current_season(p.theme);
+            if now != last {
+                last = now;
+                apply_season_icon(&app, now);
+                let _ = app.emit("prefs", view(&st, &p));
+            }
+        }
+    });
+}
+
 /// Registers the hotkeys and builds the tray (Darling keeps running when the window closes).
 #[cfg(desktop)]
 fn desktop_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -2014,6 +2079,10 @@ fn desktop_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
             }
         })
         .build(app)?;
+    let initial_season =
+        jarvis_core::config::current_season(app.state::<AppState>().cfg.prefs().theme);
+    apply_season_icon(app.handle(), initial_season);
+    season_loop(app.handle().clone());
     Ok(())
 }
 

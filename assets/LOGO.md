@@ -9,6 +9,10 @@ Master files (edit these, never the PNGs):
 - `logo-lockup.svg` — mark + DARLING wordmark, transparent.
 - `social-preview.png` — 1200x630 GitHub social image (regenerate with
   the headless-Chrome script used for `readme-hud.png`).
+- `logo-christmas.svg` / `logo-icon-christmas.svg` — seasonal Christmas
+  variant (midnight pine disc, crimson/evergreen/gold arcs, snow-white bead,
+  warm gold core, minimal geometric cap; exported to
+  `src-tauri/icons/christmas.png` at 256px for dynamic window/tray switching).
 
 Geometry (512 grid): deep disc r=236 `#0A1620`; three 100-degree arc
 segments at r=176, stroke 34, round caps — spans -90..10deg (`#74E2FF`),
