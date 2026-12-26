@@ -623,6 +623,53 @@ pub enum Panels {
     Hover,
 }
 
+/// Active seasonal theme resolved from the user's preference and local calendar date.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Season {
+    #[default]
+    None,
+    Christmas,
+}
+
+/// How Darling chooses its HUD theme and app icon.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePref {
+    /// Switch automatically on seasonal windows (Christmas: Dec 10 through Jan 5).
+    #[default]
+    Auto,
+    /// Always use Darling's classic cyan HUD and icon.
+    Default,
+    /// Force the Christmas seasonal theme and icon.
+    Christmas,
+}
+
+/// Which seasonal theme is active on the given 1-based `(month, day)`.
+pub fn active_season_on(month: u32, day: u32) -> Season {
+    if (month == 12 && day >= 10) || (month == 1 && day <= 5) {
+        Season::Christmas
+    } else {
+        Season::None
+    }
+}
+
+/// Resolves `pref` against a calendar `(month, day)`.
+pub fn resolve_season(pref: ThemePref, month: u32, day: u32) -> Season {
+    match pref {
+        ThemePref::Auto => active_season_on(month, day),
+        ThemePref::Default => Season::None,
+        ThemePref::Christmas => Season::Christmas,
+    }
+}
+
+/// Resolves `pref` against today's local date.
+pub fn current_season(pref: ThemePref) -> Season {
+    use chrono::Datelike;
+    let now = chrono::Local::now();
+    resolve_season(pref, now.month(), now.day())
+}
+
 fn yes() -> bool {
     true
 }
@@ -662,6 +709,8 @@ pub struct Prefs {
     /// without effect unless one of them has a key. Darling's own safety checks still apply.
     pub uncensored: bool,
     pub panels: Panels,
+    #[serde(default)]
+    pub theme: ThemePref,
 }
 
 impl Default for Prefs {
@@ -684,6 +733,7 @@ impl Default for Prefs {
             start_at_login: false,
             uncensored: false,
             panels: Panels::Collapsible,
+            theme: ThemePref::Auto,
         }
     }
 }
@@ -1287,5 +1337,23 @@ mod tests {
         assert_eq!(Voice::parse("Male"), Some(Voice::Male));
         assert_eq!(Voice::parse("woman"), Some(Voice::Female));
         assert_eq!(Voice::parse("robot"), None);
+    }
+
+    #[test]
+    fn seasonal_dates_and_overrides() {
+        assert_eq!(active_season_on(12, 9), Season::None);
+        assert_eq!(active_season_on(12, 10), Season::Christmas);
+        assert_eq!(active_season_on(12, 25), Season::Christmas);
+        assert_eq!(active_season_on(12, 31), Season::Christmas);
+        assert_eq!(active_season_on(1, 1), Season::Christmas);
+        assert_eq!(active_season_on(1, 5), Season::Christmas);
+        assert_eq!(active_season_on(1, 6), Season::None);
+        assert_eq!(resolve_season(ThemePref::Default, 12, 25), Season::None);
+        assert_eq!(
+            resolve_season(ThemePref::Christmas, 7, 4),
+            Season::Christmas
+        );
+        let legacy: Prefs = serde_json::from_str(r#"{"name":"Alex"}"#).unwrap();
+        assert_eq!(legacy.theme, ThemePref::Auto);
     }
 }
