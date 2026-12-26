@@ -1,19 +1,19 @@
 //! Darling's deep team, for jobs too big for the quick voice brain.
 //!
-//! planner  → reads the task, memory and the skill catalog; writes a short plan (JSON).
-//! worker   → carries the plan out with the full toolset: coding tools, skills, MCP.
-//!            Code jobs run on the coder model, everything else on the tool-use model.
-//! reviewer → checks the work against the task from the action log; on "fix", the worker
-//!            gets one more round with the reviewer's issues.
+//! planner  → reads the task, memory and the skill catalog; writes a structured plan (JSON)
+//!            with optional parallel read-only scout tracks and verification checks.
+//! scouting → runs up to 3 read-only scout/research tracks concurrently before the worker.
+//! worker   → carries the plan out with the full toolset: coding tools, skills, MCP, and
+//!            one parallel `dispatch` call. Code jobs run on the coder model.
+//! reviewer → inspects the work with read-only tools against the task, action log and
+//!            verification criteria; up to 2 bounded fix rounds when issues remain.
 //! learning → the reviewer may hand back one lesson: a fact for memory or a reusable
-//!            procedure saved as a skill (Hermes' learning loop), so next time is faster.
-//!
-//! Each role runs on its own model chain (see [`crate::config::Team`]) with automatic
-//! fallback to every other configured provider.
+//!            procedure saved as a skill.
 
 use crate::{
     agent::{Action, EMOTION_RULE, Emit, Event, LoopCfg, hostname, run_loop},
     config::Role,
+    dispatch,
     llm::Llm,
     tools::{self, Tools},
 };
@@ -22,6 +22,8 @@ use std::sync::Arc;
 
 const WORK_STEPS: usize = 40;
 const FIX_STEPS: usize = 20;
+const REVIEW_STEPS: usize = 6;
+const MAX_FIX_ROUNDS: usize = 2;
 const CONTEXT_MESSAGES: usize = 8;
 
 /// Pulls the first JSON object out of a model reply (tolerates code fences and chatter).
@@ -87,9 +89,13 @@ fn model_of(llm: &Llm, role: Role) -> String {
     llm.first_model(role)
 }
 
+#[derive(Clone, Debug)]
 pub struct Plan {
     pub goal: String,
+    pub kind: String,
     pub steps: Vec<String>,
+    pub verify: Vec<String>,
+    pub parallel: Vec<dispatch::Part>,
     pub skills: Vec<String>,
     pub code: bool,
 }
@@ -113,14 +119,48 @@ pub fn parse_plan(text: &str, task: &str, code_hint: bool) -> Plan {
     if steps.is_empty() {
         steps.push(clip(task, 300));
     }
+    let verify: Vec<String> = list("verify").into_iter().take(4).collect();
+    let parallel: Vec<dispatch::Part> = v["parallel"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let goal = p["goal"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            // Scout tracks are strictly read-only (`Kind::Plan` includes `web_search`/`read_page`)
+            // so parallel prep never collides on disk.
+            let kind = dispatch::Kind::Plan;
+            Some(dispatch::Part {
+                goal: goal.to_string(),
+                context: p["context"].as_str().unwrap_or("").trim().to_string(),
+                kind,
+                timeout_secs: 120,
+            })
+        })
+        .take(3)
+        .collect();
+    let raw_kind = v["kind"].as_str().unwrap_or("").to_ascii_lowercase();
+    let code = code_hint || raw_kind == "code";
+    let kind = if code {
+        "code".to_string()
+    } else if matches!(raw_kind.as_str(), "research" | "automation" | "general") {
+        raw_kind
+    } else {
+        "general".to_string()
+    };
     Plan {
         goal: v["goal"]
             .as_str()
             .map(str::to_string)
             .unwrap_or_else(|| clip(task, 200)),
+        kind,
         steps,
+        verify,
+        parallel,
         skills: list("skills").into_iter().take(3).collect(),
-        code: code_hint || v["kind"] == json!("code"),
+        code,
     }
 }
 
@@ -145,9 +185,8 @@ async fn plan(llm: &Llm, tools: &Tools, task: &str, context: &str, code_hint: bo
     let system = format!(
         "You are the planner on Darling's team. Darling is a desktop AI with real tools: shell, files (read, write, exact edits, search), apps and windows, web search, screen vision, skills and MCP servers.\n\
 Write a short plan the worker can carry out with those tools. Reply with ONLY a JSON object:\n\
-{{\"goal\": \"one sentence\", \"kind\": \"code\" or \"general\", \"steps\": [\"concrete step\", ...], \"skills\": [\"skill names worth loading\"]}}\n\
-At most 7 steps. Each step is an action with a checkable result (e.g. \"Run cargo test in ~/proj and confirm it passes\"). \
-Include inspection first (read before edit) and verification last (build, test or read back). Pick skills only from the catalog, at most 3.\n\n{}",
+{{\"goal\": \"one sentence\", \"kind\": \"code\"|\"research\"|\"automation\"|\"general\", \"parallel\": [{{\"goal\": \"optional read-only scout/research task\", \"kind\": \"plan\"|\"research\"}}], \"steps\": [\"concrete step\", ...], \"verify\": [\"checkable criterion\", ...], \"skills\": [\"skill names worth loading\"]}}\n\
+At most 3 parallel scout items (only when independent lookups genuinely save time), at most 7 steps, at most 4 verify checks. Pick skills only from the catalog, at most 3.\n\n{}",
         team_brief(tools)
     );
     let user = if context.is_empty() {
@@ -169,13 +208,25 @@ Include inspection first (read before edit) and verification last (build, test o
     }
 }
 
-fn worker_system(tools: &Tools, plan: &Plan, autopilot: bool) -> String {
+fn worker_system(tools: &Tools, plan: &Plan, scout_brief: &str, autopilot: bool) -> String {
     let steps: String = plan
         .steps
         .iter()
         .enumerate()
         .map(|(i, s)| format!("{}. {s}\n", i + 1))
         .collect();
+    let verify = if plan.verify.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "VERIFY BEFORE FINISHING:\n{}\n",
+            plan.verify
+                .iter()
+                .map(|v| format!("- {v}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    };
     let skills = if plan.skills.is_empty() {
         String::new()
     } else {
@@ -184,22 +235,27 @@ fn worker_system(tools: &Tools, plan: &Plan, autopilot: bool) -> String {
             plan.skills.join(", ")
         )
     };
+    let scouts = if scout_brief.is_empty() {
+        String::new()
+    } else {
+        format!("\nSCOUT FINDINGS (read-only parallel prep):\n{scout_brief}\n")
+    };
     format!(
-        "You are the worker on Darling's team, carrying out a plan on the user's real computer with tools.\n\
-GOAL: {goal}\nPLAN:\n{steps}{skills}\n\
+        "You are the {role_name} on Darling's team, carrying out a plan on the user's real computer with tools.\n\
+GOAL: {goal}\nPLAN:\n{steps}{verify}{skills}{scouts}\n\
 Rules:\n\
 - Do the work with tools; never just describe it. Follow the plan, adapting when results show a better path.\n\
 - Read before you edit. Change files with edit_file (unique match, tolerates whitespace/indent drift) or apply_patch for atomic multi-file edits, or write_file for new files. Keep the project's style.\n\
 - Verify everything: re-read edited files, run the build or tests (run_shell with cwd, timeout up to 600), check outputs. Never claim success without ok: true.\n\
-- Locate code and files with search_files / find_files, not grep or find in run_shell: they skip .git, node_modules and target folders and return in seconds. Read with read_file (start/lines for big files), not cat or sed. Don't repeat a search you already ran; use web_search or MCP (e.g. context7 for library docs) when you need current facts.\n\
+- Locate code and files with search_files / find_files, not grep or find in run_shell. Read with read_file (start/lines for big files). You may call dispatch once if you need up to 6 independent parallel sub-tasks.\n\
 - Shell: non-interactive commands only (-y flags); prefer short focused commands. {approvals}\n\
-- If a step is impossible, say exactly why and what the user can do. Never substitute made-up output (invented data, file contents, command results) for a result you couldn't produce.\n\
-- Batch independent reads, searches and lookups into one step; only serialize calls when one needs another's result.\n\
-- Use tools, not mental arithmetic, for calculations, counts, hashes and dates (run_shell with python3 or date). Keep identifiers, paths and values exactly as given; never quietly \"fix\" one.\n\
+- If a step is impossible, say exactly why and what the user can do. Never substitute made-up output.\n\
+- Batch independent reads, searches and lookups into one step.\n\
 - {security} Never send, post or submit anything to other people unless the task gave the exact text.\n\
-- If a decision only the user can make blocks you (which account, overwrite or keep), ask_user with short choices, best first; anything else, decide and note your assumption.\n\
-- The plan is your checklist, items 1 to {n}: in the same reply as a step's first call, mark it in_progress (checklist, merge: true), and completed once verified; cancel or add items when the plan changes.\n\
+- If a decision only the user can make blocks you, ask_user with short choices, best first; anything else, decide and note your assumption.\n\
+- The plan is your checklist, items 1 to {n}: mark items in_progress and completed (checklist, merge: true).\n\
 - Finish with a plain-text report: what you did, what you verified (with evidence), anything left undone.\n\n{brief}",
+        role_name = if plan.code { "coder" } else { "worker" },
         goal = plan.goal,
         n = plan.steps.len(),
         security = crate::agent::SECURITY_RULE,
@@ -217,7 +273,7 @@ fn action_log(actions: &[Action]) -> String {
         .iter()
         .map(|a| {
             format!(
-                "- {} {} → {} {}",
+                "- {} {} -> {} {}",
                 a.name,
                 clip(&a.args.to_string(), 200),
                 if a.ok { "ok" } else { "FAILED" },
@@ -228,12 +284,20 @@ fn action_log(actions: &[Action]) -> String {
         .join("\n")
 }
 
-async fn review(llm: &Llm, task: &str, plan: &Plan, report: &str, actions: &[Action]) -> Value {
+async fn review(
+    llm: &Llm,
+    tools: &Arc<Tools>,
+    task: &str,
+    plan: &Plan,
+    report: &str,
+    actions: &[Action],
+    turn: u64,
+    emit: Emit<'_>,
+) -> Value {
     let system = format!(
-        "You are the reviewer on Darling's team. Judge whether the worker really completed the task, using only the evidence in the action log \
-(tool results marked ok/FAILED) and the worker's report. Be strict about claims without evidence, skipped verification and failed steps; \
-don't demand extras the task didn't ask for.\n\
-Reply with ONLY a JSON object:\n\
+        "You are the reviewer on Darling's team. Judge whether the worker really completed the task, using the action log, the worker's report, and (when helpful) your read-only inspection tools to spot-check modified files or verify outputs. \
+Be strict about claims without evidence, skipped verification and failed steps; don't demand extras the task didn't ask for.\n\
+When ready, reply with ONLY a JSON object:\n\
 {{\"verdict\": \"pass\" or \"fix\", \"issues\": [\"specific problem and how to fix it\"], \
 \"spoken\": \"1-3 plain spoken sentences telling the user the outcome (no markdown, no paths unless essential)\", \
 \"lesson\": null or {{\"type\": \"memory\", \"text\": \"a lasting fact about the user or their setup\"}} or \
@@ -246,29 +310,83 @@ Give a lesson only when this run taught something genuinely reusable that isn't 
         .enumerate()
         .map(|(i, s)| format!("{}. {s}\n", i + 1))
         .collect();
+    let verify_block = if plan.verify.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nVERIFY CRITERIA:\n{}\n",
+            plan.verify
+                .iter()
+                .map(|v| format!("- {v}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    };
     let user = format!(
-        "TASK: {task}\n\nPLAN:\n{steps}\nACTION LOG:\n{}\n\nWORKER REPORT:\n{}",
+        "TASK: {task}\n\nPLAN:\n{steps}{verify_block}\nACTION LOG:\n{}\n\nWORKER REPORT:\n{}",
         clip(&action_log(actions), 20_000),
         clip(report, 6_000)
     );
-    let messages = [
-        json!({ "role": "system", "content": system }),
-        json!({ "role": "user", "content": user }),
-    ];
-    match llm.complete(Role::Planner, &messages).await {
-        Ok(r) => extract_json(&r.content)
+    let fallback = || {
+        let failed = actions.iter().any(|a| !a.ok);
+        json!({ "verdict": if failed { "fix" } else { "pass" }, "issues": [], "spoken": clip(report, 300) })
+    };
+    if actions.is_empty() {
+        let messages = [
+            json!({ "role": "system", "content": system }),
+            json!({ "role": "user", "content": user }),
+        ];
+        return match llm.complete(Role::Planner, &messages).await {
+            Ok(r) => extract_json(&r.content)
+                .unwrap_or_else(|| json!({ "verdict": "pass", "spoken": clip(report, 300) })),
+            Err(e) => {
+                tracing::warn!("reviewer failed: {e:#}");
+                fallback()
+            }
+        };
+    }
+
+    // Tool-equipped read-only reviewer pass so claims can be spot-checked against disk.
+    let ro_schemas = dispatch::readonly_part_schemas();
+    let live = crate::agent::live_state("");
+    let cfg = LoopCfg {
+        role: Role::Planner,
+        system: &system,
+        schemas: &ro_schemas,
+        max_steps: REVIEW_STEPS,
+        turn,
+        stream: false,
+        result_limit: 8_000,
+        learning: false,
+        time_budget: Some(std::time::Duration::from_secs(90)),
+        live: Some(&live),
+        checklist: None,
+        can_ask: false,
+    };
+    let mut work = vec![json!({ "role": "user", "content": user })];
+    match Box::pin(run_loop(llm, tools, &cfg, &mut work, emit)).await {
+        Ok(o) => extract_json(&o.text)
             .unwrap_or_else(|| json!({ "verdict": "pass", "spoken": clip(report, 300) })),
         Err(e) => {
-            tracing::warn!("reviewer failed: {e:#}");
-            // No reviewer available: trust only what the evidence shows.
-            let failed = actions.iter().any(|a| !a.ok);
-            json!({ "verdict": if failed { "fix" } else { "pass" }, "issues": [], "spoken": clip(report, 300) })
+            tracing::warn!("reviewer loop failed: {e:#}");
+            fallback()
         }
     }
 }
 
-/// Runs a task through plan → work → review (→ fix) and returns
-/// `{ ok, verdict, spoken, report }` for the quick brain or the user.
+fn issue_list(verdict: &Value) -> Vec<String> {
+    verdict["issues"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Runs a task through plan -> (scouting) -> work/code -> review (up to 2 fix rounds).
 pub async fn run(
     llm: &Llm,
     tools: &Arc<Tools>,
@@ -299,10 +417,40 @@ pub async fn run(
         steps: plan.steps.clone(),
     });
 
+    // Optional concurrent read-only scout phase before the worker begins.
+    let mut scout_brief = String::new();
+    if !plan.parallel.is_empty() {
+        emit(Event::Phase {
+            turn,
+            phase: "scouting".into(),
+            model: format!("{} scout track(s)", plan.parallel.len()),
+        });
+        emit(Event::Narrate {
+            turn,
+            text: format!("Scouting {} areas in parallel", plan.parallel.len()),
+        });
+        let scouts = dispatch::run_parts(llm, tools, &plan.parallel, turn, emit).await;
+        if let Some(reports) = scouts["reports"].as_array() {
+            scout_brief = reports
+                .iter()
+                .map(|r| {
+                    format!(
+                        "- [{}] {}: {}",
+                        r["kind"].as_str().unwrap_or("plan"),
+                        r["goal"].as_str().unwrap_or(""),
+                        clip(r["report"].as_str().unwrap_or(""), 1_200)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+    }
+
     let role = if plan.code { Role::Coder } else { Role::Worker };
+    let work_phase = if plan.code { "coding" } else { "working" };
     emit(Event::Phase {
         turn,
-        phase: "working".into(),
+        phase: work_phase.into(),
         model: model_of(llm, role),
     });
     emit(Event::Narrate {
@@ -310,11 +458,9 @@ pub async fn run(
         text: format!("On it. {} steps", plan.steps.len()),
     });
     let autopilot = tools.autopilot();
-    let system = worker_system(tools, &plan, autopilot);
+    let system = worker_system(tools, &plan, &scout_brief, autopilot);
     let schemas = tools::team_schemas();
     let live = crate::agent::live_state("");
-    // The plan is the worker's checklist (items 1..n), ticked off as it goes; the HUD
-    // already shows these steps from the Plan event.
     let list = std::sync::Mutex::new(crate::checklist::Checklist::default());
     let seed: Vec<Value> = plan
         .steps
@@ -338,7 +484,6 @@ pub async fn run(
         time_budget: Some(std::time::Duration::from_secs(6 * 60)),
         live: Some(&live),
         checklist: Some(&list),
-        // A background agent (agents.rs) runs as turn 0, with nobody watching to answer.
         can_ask: turn > 0,
     };
     let user = if context.is_empty() {
@@ -371,18 +516,22 @@ pub async fn run(
         turn,
         text: "Checking the work".into(),
     });
-    let mut verdict = review(llm, task, &plan, &report, &actions).await;
+    let mut verdict = review(llm, tools, task, &plan, &report, &actions, turn, emit).await;
 
-    if verdict["verdict"] == json!("fix") {
-        let issues: Vec<String> = verdict["issues"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+    let mut prev_issue_count: Option<usize> = None;
+    for round in 0..MAX_FIX_ROUNDS {
+        if verdict["verdict"] != json!("fix") {
+            break;
+        }
+        let issues = issue_list(&verdict);
+        if let Some(prev) = prev_issue_count
+            && !issues.is_empty()
+            && issues.len() >= prev
+        {
+            break; // no progress between fix rounds
+        }
+        prev_issue_count = Some(issues.len());
+
         emit(Event::Phase {
             turn,
             phase: "fixing".into(),
@@ -390,7 +539,11 @@ pub async fn run(
         });
         emit(Event::Narrate {
             turn,
-            text: "Fixing a few things the review caught".into(),
+            text: if round == 0 {
+                "Fixing a few things the review caught".into()
+            } else {
+                "Doing one more verification pass".into()
+            },
         });
         let fix = format!(
             "The reviewer found problems:\n{}\nFix them, verify with tools, and give your final report.",
@@ -406,17 +559,27 @@ pub async fn run(
             }
         );
         work.push(json!({ "role": "user", "content": fix }));
-        let cfg = LoopCfg {
+        let fix_cfg = LoopCfg {
             max_steps: FIX_STEPS,
             ..cfg
         };
-        if let Ok(o) = run_loop(llm, tools, &cfg, &mut work, emit).await {
-            actions.extend(o.actions);
-            if o.finished {
-                report = o.text;
-            }
-            verdict = review(llm, task, &plan, &report, &actions).await;
+        let Ok(o) = run_loop(llm, tools, &fix_cfg, &mut work, emit).await else {
+            break;
+        };
+        let ran = o.actions.len();
+        actions.extend(o.actions);
+        if o.finished {
+            report = o.text;
         }
+        if ran == 0 {
+            break;
+        }
+        emit(Event::Phase {
+            turn,
+            phase: "reviewing".into(),
+            model: model_of(llm, Role::Planner),
+        });
+        verdict = review(llm, tools, task, &plan, &report, &actions, turn, emit).await;
     }
 
     // Learning loop: keep one lesson, through the normal (audited, approved) tools.
@@ -484,17 +647,22 @@ mod tests {
     }
 
     #[test]
-    fn plan_falls_back_to_the_task() {
+    fn plan_falls_back_to_the_task_and_parses_parallel_scouts() {
         let p = parse_plan("garbage", "fix the build", false);
         assert_eq!(p.steps, vec!["fix the build"]);
         assert!(!p.code);
+        assert!(p.parallel.is_empty());
         let p = parse_plan(
-            r#"{"goal":"g","kind":"code","steps":["1","2"],"skills":["a","b","c","d"]}"#,
+            r#"{"goal":"g","kind":"code","parallel":[{"goal":"Find callers","kind":"plan"},{"goal":"Check docs","kind":"research"},{"goal":"Read tests","kind":"code"}],"steps":["1","2"],"verify":["cargo test passes"],"skills":["a","b","c","d"]}"#,
             "t",
             false,
         );
         assert!(p.code);
+        assert_eq!(p.kind, "code");
         assert_eq!(p.skills.len(), 3);
+        assert_eq!(p.verify, vec!["cargo test passes"]);
+        assert_eq!(p.parallel.len(), 3);
+        assert!(p.parallel.iter().all(|t| t.kind.read_only()));
     }
 
     #[test]

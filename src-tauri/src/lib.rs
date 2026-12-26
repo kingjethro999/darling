@@ -211,6 +211,10 @@ impl Host for TauriHost {
         tauri::async_runtime::spawn(async move { agent.lock().await.note_agent(&job) });
     }
 
+    fn agents_changed(&self, jobs: Vec<jarvis_core::agents::JobView>) {
+        let _ = self.app.emit("agents_updated", jobs);
+    }
+
     fn set_voice(&self, voice: Voice) {
         let st = self.app.state::<AppState>();
         st.speaker.set_voice(voice);
@@ -1962,6 +1966,23 @@ async fn list_mics() -> Vec<voice::MicDevice> {
     voice::microphones().await
 }
 
+#[tauri::command]
+fn list_agents(app: AppHandle) -> Vec<jarvis_core::agents::JobView> {
+    app.state::<AppState>().tools.agents.views()
+}
+
+#[tauri::command]
+fn stop_agent(app: AppHandle, id: String) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    if id.eq_ignore_ascii_case("all") {
+        st.tools.agents.stop_all();
+    } else {
+        st.tools.agents.stop(&id)?;
+    }
+    let _ = app.emit("agents_updated", st.tools.agents.views());
+    Ok(())
+}
+
 /// Captures one utterance on `mic`, transcribes it and acts on it. `busy_voice` must already be
 /// set. `mic` is the wake listener's open stream, or None to open a fresh one.
 fn spawn_voice_session(
@@ -2734,6 +2755,8 @@ pub fn run() {
             remove_key,
             local_servers,
             list_mics,
+            list_agents,
+            stop_agent,
             save_diagnostics,
             save_local_model,
             remove_local_model,

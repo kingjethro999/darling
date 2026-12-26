@@ -716,11 +716,20 @@ async fn execute(ctx: &mut CallCtx<'_, '_>, name: &str, args: &Value, history: &
         }
         return out;
     }
-    if name == "dispatch" && quick {
-        if *ctx.dispatched >= 2 {
-            return json!({ "ok": false, "error": "You've dispatched twice this turn. Answer the user from the reports you have." });
+    if name == "dispatch" && (quick || ctx.cfg.checklist.is_some()) {
+        let cap = if quick { 2 } else { 1 };
+        if *ctx.dispatched >= cap {
+            return json!({ "ok": false, "error": "You've already dispatched in this run. Use the reports you have." });
         }
         *ctx.dispatched += 1;
+        if quick && args["background"] == json!(true) {
+            return match ctx.tools.agents.start_dispatch(ctx.tools, args) {
+                Ok(j) => {
+                    json!({ "ok": true, "id": j.id, "mode": "dispatch", "note": "Swarm running in the background; report comes back when done." })
+                }
+                Err(e) => json!({ "ok": false, "error": e }),
+            };
+        }
         // Boxed: each part runs its own loop through run_loop.
         return Box::pin(crate::dispatch::run(
             ctx.llm, ctx.tools, args, ctx.turn, ctx.emit,

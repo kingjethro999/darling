@@ -28,6 +28,8 @@ pub trait Host: Send + Sync {
     fn scheduled(&self, _item: &crate::schedule::Item) {}
     /// A background agent finished, failed or was stopped (its report is on the job).
     fn agent_done(&self, _job: &crate::agents::Job) {}
+    /// Background agents changed state or progress (used to refresh the live HUD strip).
+    fn agents_changed(&self, _jobs: Vec<crate::agents::JobView>) {}
     /// Rings the screen rectangle `[x, y, w, h]` Darling is about to act on, for about
     /// half a second; it must be gone again before the action (it can't take the click).
     fn highlight(&self, _rect: [i64; 4], _label: &str) {}
@@ -523,8 +525,8 @@ pub fn quick_schemas() -> Value {
             ),
             f(
                 "dispatch",
-                "Run independent parts of a request at the same time, one sub-agent each (max 4); returns all reports. Each part gets a complete brief.",
-                json!({"type":"object","properties":{"tasks":{"type":"array","items":{"type":"object","properties":{"goal":{"type":"string"},"context":{"type":"string","description":"what it needs from this chat"},"kind":{"type":"string","enum":["research","code","files","media","general"]}},"required":["goal"]}}},"required":["tasks"]}),
+                "Run independent parts in parallel (max 6); background=true returns a job id.",
+                json!({"type":"object","properties":{"background":{"type":"boolean"},"tasks":{"type":"array","items":{"type":"object","properties":{"goal":{"type":"string"},"context":{"type":"string"},"kind":{"type":"string","enum":["research","code","files","media","review","plan","general"]},"timeout_sec":{"type":"number"}},"required":["goal"]}}},"required":["tasks"]}),
             ),
             f(
                 "skills",
@@ -533,8 +535,8 @@ pub fn quick_schemas() -> Value {
             ),
             f(
                 "agents",
-                "Background agents: start one on a task (complete brief; it can't see this chat) and keep talking; list; stop by id. Reports come back when done.",
-                json!({"type":"object","properties":{"action":{"type":"string","enum":["start","list","stop"]},"task":{"type":"string"},"kind":{"type":"string","enum":["code","general"]},"id":{"type":"string"}},"required":["action"]}),
+                "Background agents: start (task,context,kind,mode:team|quick), list, inspect(id), stop(id|'all'), clear.",
+                json!({"type":"object","properties":{"action":{"type":"string","enum":["start","list","status","inspect","stop","clear"]},"task":{"type":"string"},"context":{"type":"string"},"kind":{"type":"string","enum":["code","research","general"]},"mode":{"type":"string","enum":["team","quick"]},"id":{"type":"string"}},"required":["action"]}),
             ),
             f(
                 MORE_TOOLS,
@@ -1154,6 +1156,11 @@ pub fn team_schemas() -> Value {
                 "Use MCP servers (docs, web, cloud, reverse engineering…). servers lists them; tools lists a server's tools (query filters, shows input schemas); call runs one.",
                 json!({"type":"object","properties":{"action":{"type":"string","enum":["servers","tools","call"]},"server":{"type":"string"},"tool":{"type":"string"},"query":{"type":"string"},"args":{"type":"object"}},"required":["action"]}),
             ),
+            f(
+                "dispatch",
+                "Run up to 6 independent sub-tasks in parallel (code, research, files, media, review, plan, general).",
+                json!({"type":"object","properties":{"tasks":{"type":"array","items":{"type":"object","properties":{"goal":{"type":"string"},"context":{"type":"string"},"kind":{"type":"string","enum":["research","code","files","media","review","plan","general"]},"timeout_sec":{"type":"number"}},"required":["goal"]}}},"required":["tasks"]}),
+            ),
             crate::checklist::schema(),
             crate::clarify::schema(),
             crate::procs::schema(),
@@ -1271,6 +1278,7 @@ impl Tools {
         let memory = Arc::new(Memory::new(&cfg.data_dir));
         let mcp = Arc::new(Mcp::new(llm.http().clone()));
         let schedule = Arc::new(crate::schedule::Schedule::new(&cfg.data_dir));
+        let agents = Arc::new(crate::agents::Agents::with_history(&cfg.data_dir));
         let shortcuts = Arc::new(crate::shortcuts::Shortcuts::load(
             cfg.prefs_path.with_file_name("shortcuts.json"),
         ));
@@ -1284,7 +1292,7 @@ impl Tools {
             skills: Arc::new(Skills::new()),
             mcp,
             schedule,
-            agents: Arc::new(crate::agents::Agents::default()),
+            agents,
             shortcuts,
             focus: std::sync::Mutex::new(None),
             checkpoints,
