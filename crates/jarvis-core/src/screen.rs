@@ -1,7 +1,9 @@
 //! Screen capture (native X11 on Linux, PowerShell/GDI on Windows, screencapture on macOS),
 //! saved as PNG, plus a downscaled JPEG for vision models.
 
-use anyhow::{Context, Result, bail};
+#[cfg(not(windows))]
+use anyhow::bail;
+use anyhow::{Context, Result};
 use base64::Engine;
 use image::{ImageBuffer, Rgb, codecs::jpeg::JpegEncoder, imageops::FilterType};
 use std::path::PathBuf;

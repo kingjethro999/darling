@@ -114,18 +114,25 @@ pub fn os_brief() -> &'static str {
 
 pub fn hostname() -> String {
     #[cfg(windows)]
-    return crate::win::hostname();
+    {
+        crate::win::hostname()
+    }
     #[cfg(target_os = "macos")]
-    return std::process::Command::new("scutil")
-        .args(["--get", "ComputerName"])
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "this computer".into());
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .map(|h| h.trim().to_string())
-        .unwrap_or_else(|_| "this computer".into())
+    {
+        std::process::Command::new("scutil")
+            .args(["--get", "ComputerName"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "this computer".into())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .map(|h| h.trim().to_string())
+            .unwrap_or_else(|_| "this computer".into())
+    }
 }
 
 /// How replies may carry feeling. Fish Audio performs the tags; everything else strips them.

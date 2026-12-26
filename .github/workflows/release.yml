@@ -21,11 +21,11 @@ jobs:
       matrix:
         include:
           - id: linux-x86_64
-            os: ubuntu-22.04
+            os: ubuntu-24.04
             arch: x86_64
             bundles: deb,rpm,appimage
           - id: linux-aarch64
-            os: ubuntu-22.04-arm
+            os: ubuntu-24.04-arm
             arch: aarch64
             bundles: deb,rpm,appimage
           - id: windows-x86_64
@@ -61,7 +61,6 @@ jobs:
             patchelf \
             rpm \
             xdg-utils \
-            libfuse2 \
             squashfs-tools \
             wmctrl \
             xdotool \
@@ -180,7 +179,7 @@ jobs:
 
   publish-apt-repo:
     needs: build
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
