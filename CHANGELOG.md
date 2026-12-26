@@ -8,6 +8,19 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Seasonal themes & dynamic app icons (Christmas)**: added an extensible
+  seasonal theme resolver (`config::Season`, `config::ThemePref`,
+  `active_season_on` / `current_season`) that automatically turns on the
+  Christmas theme from **December 10 through January 5**. Includes the
+  midnight-pine, champagne-gold, evergreen, and crimson brand mark
+  (`assets/logo-christmas.svg`, `src-tauri/icons/christmas.png`), dynamic
+  window and tray icon switching with a 30-minute rollover check in
+  `src-tauri/src/lib.rs`, matching HUD tokens and subtle reduced-motion-safe
+  snowfall (`ui/src/season.ts`), festive reactor palette (`ui/src/reactor.ts`),
+  and a `Seasonal` / `Classic` / `Christmas` selector in Settings.
+
 ## [0.45.8] - 2026-12-26
 
 ### Changed
