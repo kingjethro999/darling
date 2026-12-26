@@ -218,6 +218,17 @@ pub const CATALOG: &[KeySpec] = &[
         aliases: &[],
         len: (30, 90),
     },
+    KeySpec {
+        env: "ZENROWS_API_KEY",
+        name: "ZenRows",
+        purpose: "Reads JavaScript-rendered and anti-bot protected pages as Markdown. Free trial credits.",
+        url: "https://app.zenrows.com/builder",
+        kind: Kind::Tool,
+        tier: Tier::Optional,
+        prefixes: &[],
+        aliases: &["ZENROWS_KEY"],
+        len: (30, 80),
+    },
 ];
 
 pub fn spec(env: &str) -> Option<&'static KeySpec> {
@@ -668,8 +679,8 @@ mod tests {
         );
         assert_eq!(
             CATALOG.iter().filter(|s| s.kind == Kind::Tool).count(),
-            6,
-            "Tavily, Firecrawl, Exa, Jina, You.com and TinyFish"
+            7,
+            "Tavily, Firecrawl, Exa, Jina, You.com, TinyFish and ZenRows"
         );
         // Providers come before tools, so the sheet can list them in catalog order.
         let first_tool = CATALOG.iter().position(|s| s.kind == Kind::Tool).unwrap();

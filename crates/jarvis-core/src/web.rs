@@ -7,9 +7,9 @@
 //!
 //! The user's AI tools come first when they have keys: Tavily, Exa, You.com, TinyFish,
 //! Firecrawl and Jina for search, in that order (fastest with page text first), and
-//! Firecrawl, Jina, TinyFish and You.com to read a page Darling can't read itself (one
-//! that needs a browser, or one that blocks plain fetches). Only public addresses are ever
-//! handed to them.
+//! Firecrawl, Jina, TinyFish, You.com and ZenRows to read a page Darling can't read
+//! itself (one that needs a browser, or one that blocks plain fetches). Only public
+//! addresses are ever handed to them.
 //!
 //! Every fetch, and every redirect hop, is checked by [`check_url`]: http(s) only, and the
 //! host must resolve to public addresses only (isair #1191 was a page fetch that skipped
@@ -687,6 +687,7 @@ pub struct WebKeys {
     pub tinyfish: Option<String>,
     pub firecrawl: Option<String>,
     pub jina: Option<String>,
+    pub zenrows: Option<String>,
 }
 
 impl std::fmt::Debug for WebKeys {
@@ -706,6 +707,7 @@ impl WebKeys {
             tinyfish: get("TINYFISH_API_KEY"),
             firecrawl: get("FIRECRAWL_API_KEY"),
             jina: get("JINA_API_KEY"),
+            zenrows: get("ZENROWS_API_KEY"),
         }
     }
 
@@ -718,6 +720,7 @@ impl WebKeys {
             ("tinyfish", &self.tinyfish),
             ("firecrawl", &self.firecrawl),
             ("jina", &self.jina),
+            ("zenrows", &self.zenrows),
         ]
         .into_iter()
         .filter(|(_, k)| k.is_some())
@@ -1056,6 +1059,45 @@ async fn read_you(http: &reqwest::Client, key: &str, url: &str) -> Option<Read> 
     ))
 }
 
+fn zenrows_title(md: &str) -> String {
+    md.lines()
+        .find_map(|l| {
+            let t = l.trim();
+            t.starts_with('#')
+                .then(|| t.trim_start_matches('#').trim())
+                .filter(|s| !s.is_empty())
+        })
+        .map(|s| s.chars().take(160).collect())
+        .unwrap_or_default()
+}
+
+async fn read_zenrows(http: &reqwest::Client, key: &str, url: &str) -> Option<Read> {
+    let endpoint = Url::parse_with_params(
+        "https://api.zenrows.com/v1/",
+        &[
+            ("apikey", key),
+            ("url", url),
+            ("js_render", "true"),
+            ("response_type", "markdown"),
+        ],
+    )
+    .ok()?;
+    let r = http
+        .get(endpoint)
+        .timeout(Duration::from_secs(45))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let text = r.text().await.ok()?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    let title = zenrows_title(&text);
+    Some(("zenrows", url.to_string(), title, text))
+}
+
 /// Reads a public page with the user's AI tools, best reader first.
 async fn keyed_read(http: &reqwest::Client, keys: &WebKeys, url: &str) -> Option<Read> {
     let ok = |r: Option<Read>| r.filter(|(_, _, _, t)| !t.trim().is_empty());
@@ -1076,6 +1118,11 @@ async fn keyed_read(http: &reqwest::Client, keys: &WebKeys, url: &str) -> Option
     }
     if let Some(k) = &keys.you
         && let Some(r) = ok(read_you(http, k, url).await)
+    {
+        return Some(r);
+    }
+    if let Some(k) = &keys.zenrows
+        && let Some(r) = ok(read_zenrows(http, k, url).await)
     {
         return Some(r);
     }
@@ -1187,7 +1234,11 @@ pub async fn read_page(http: &reqwest::Client, keys: &WebKeys, url: &str, offset
 }
 
 fn keys_can_read(k: &WebKeys) -> bool {
-    k.firecrawl.is_some() || k.jina.is_some() || k.tinyfish.is_some() || k.you.is_some()
+    k.firecrawl.is_some()
+        || k.jina.is_some()
+        || k.tinyfish.is_some()
+        || k.you.is_some()
+        || k.zenrows.is_some()
 }
 
 #[cfg(test)]
@@ -1376,6 +1427,17 @@ mod live {
         assert_eq!(format!("{k:?}"), "WebKeys(exa, jina)");
     }
 
+    #[test]
+    fn zenrows_key_enables_reader_and_extracts_title() {
+        let k = WebKeys::from_vars(&|name| {
+            (name == "ZENROWS_API_KEY").then(|| "zr_test_key_value".to_string())
+        });
+        assert!(k.names().contains(&"zenrows"));
+        assert!(keys_can_read(&k));
+        assert_eq!(zenrows_title("# Hello World\n\nBody"), "Hello World");
+        assert_eq!(zenrows_title("Plain text without headings"), "");
+    }
+
     #[tokio::test]
     async fn private_pages_never_reach_a_reader() {
         // A key is set but the address is private: the reader is never asked.
@@ -1397,6 +1459,9 @@ mod live {
         let all = WebKeys::from_vars(&|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
         let q = "rust tokio join_all example";
         for name in all.names() {
+            if name == "zenrows" {
+                continue;
+            }
             let one = WebKeys {
                 tavily: all.tavily.clone().filter(|_| name == "tavily"),
                 exa: all.exa.clone().filter(|_| name == "exa"),
@@ -1404,6 +1469,7 @@ mod live {
                 tinyfish: all.tinyfish.clone().filter(|_| name == "tinyfish"),
                 firecrawl: all.firecrawl.clone().filter(|_| name == "firecrawl"),
                 jina: all.jina.clone().filter(|_| name == "jina"),
+                ..WebKeys::default()
             };
             let t = Instant::now();
             let v = keyed_search(&http, &one, q).await;
