@@ -146,6 +146,26 @@ pub async fn report(cfg: &Config, online: bool, wake_ready: bool) -> String {
                 std::env::var(var).unwrap_or_else(|_| "-".into())
             ));
         }
+        let a11y = cmd(
+            "gsettings",
+            &[
+                "get",
+                "org.gnome.desktop.interface",
+                "toolkit-accessibility",
+            ],
+        )
+        .await;
+        out.push_str(&format!("GNOME toolkit-accessibility: {a11y}\n"));
+        let a11y = cmd(
+            "gsettings",
+            &[
+                "get",
+                "org.gnome.desktop.interface",
+                "toolkit-accessibility",
+            ],
+        )
+        .await;
+        out.push_str(&format!("GNOME toolkit-accessibility: {a11y}\n"));
         let cpu = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
         if let Some(m) = cpu.lines().find(|l| l.starts_with("model name")) {
             out.push_str(&format!(

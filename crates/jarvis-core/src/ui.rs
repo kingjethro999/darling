@@ -379,6 +379,35 @@ pub fn parse_mouse_location(out: &str) -> Option<(i64, i64)> {
     Some((get("X=")?, get("Y=")?))
 }
 
+/// True when running inside a Wayland session (`WAYLAND_DISPLAY` or `XDG_SESSION_TYPE=wayland`).
+pub fn is_wayland() -> bool {
+    is_wayland_env(
+        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+        std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+    )
+}
+
+fn is_wayland_env(wayland_display: Option<&std::ffi::OsStr>, session_type: Option<&str>) -> bool {
+    wayland_display.is_some_and(|v| !v.is_empty())
+        || session_type.is_some_and(|v| v.eq_ignore_ascii_case("wayland"))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn wayland_click_error(action: &str, stderr: &str, wayland: bool) -> String {
+    let base = stderr.trim();
+    if !wayland {
+        return base.to_string();
+    }
+    let hint = format!(
+        "xdotool can't {action} native Wayland windows. Use ui click or ui type by control id (AT-SPI works natively on Wayland), or install ydotool for coordinate input."
+    );
+    if base.is_empty() {
+        hint
+    } else {
+        format!("{base} — {hint}")
+    }
+}
+
 /// The user moved the mouse since Darling's last action: they are taking over (Skydive
 /// stops the moment the physical mouse moves).
 pub fn took_over(expected: (i64, i64), now: (i64, i64)) -> bool {
@@ -445,7 +474,11 @@ pub async fn click_point(x: i64, y: i64) -> Value {
             crate::sys::SHORT,
         )
         .await;
-        json!({ "ok": o.ok, "at": [x, y], "error": (!o.ok).then_some(o.stderr) })
+        json!({
+            "ok": o.ok,
+            "at": [x, y],
+            "error": (!o.ok).then(|| wayland_click_error("click", &o.stderr, is_wayland()))
+        })
     }
 }
 
@@ -482,7 +515,10 @@ pub async fn scroll_at(x: i64, y: i64, down: bool, steps: u32) -> Value {
             crate::sys::SHORT,
         )
         .await;
-        json!({ "ok": o.ok })
+        json!({
+            "ok": o.ok,
+            "error": (!o.ok).then(|| wayland_click_error("scroll", &o.stderr, is_wayland()))
+        })
     }
 }
 
@@ -575,6 +611,22 @@ mod tests {
     fn grid_maps_to_pixels() {
         assert_eq!(grid_to_screen(500.0, 500.0, 1920, 1080), (960, 540));
         assert_eq!(grid_to_screen(2000.0, -5.0, 1920, 1080), (1920, 0));
+    }
+
+    #[test]
+    fn detects_wayland_and_explains_input_limits() {
+        assert!(is_wayland_env(
+            Some(std::ffi::OsStr::new("wayland-0")),
+            None
+        ));
+        assert!(is_wayland_env(None, Some("Wayland")));
+        assert!(!is_wayland_env(Some(std::ffi::OsStr::new("")), Some("x11")));
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            assert!(wayland_click_error("click", "", true).contains("AT-SPI"));
+            assert!(wayland_click_error("scroll", "boom", true).contains("boom"));
+            assert_eq!(wayland_click_error("click", "xerr", false), "xerr");
+        }
     }
 }
 
