@@ -8,7 +8,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.47.0] - 2026-12-26
+## [0.47.7] - 2026-12-26
 
 ### Added
 
@@ -21,25 +21,71 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   particles (`ui/src/season.ts`), and a Theme dropdown in Settings.
 - **5-hour automatic updates with auto-restart**: Darling checks for updates
   shortly after launch and every 5 hours while active (foreground or background
-  tray). Supports signed `tauri-plugin-updater` updates (when `updater.pubkey`
-  is configured) and SHA-256-verified GitHub Releases updates against
-  `SHA256SUMS` (AppImage atomic swap, `.deb` / `.rpm` when Admin is unlocked,
-  and Windows NSIS silent reinstall), then restarts automatically once idle.
-  Added **Automatic updates** toggle, **Check now** button in Settings, and a
-  **Check for Updates** tray item (plus `DARLING_DISABLE_AUTO_UPDATE=1`).
+  tray). Supports signed `tauri-plugin-updater` updates (configured with the
+  maintainer public key and `latest.json`) and SHA-256-verified GitHub Releases
+  updates against `SHA256SUMS` (AppImage atomic swap, `.deb` / `.rpm` when
+  Admin is unlocked, and Windows NSIS silent reinstall), then restarts
+  automatically once idle. Added **Automatic updates** toggle, **Check now**
+  button in Settings, and a **Check for Updates** tray item (plus
+  `DARLING_DISABLE_AUTO_UPDATE=1`).
 - **Multi-format, multi-architecture release CI & packaging**:
   - `.github/workflows/release.yml` now builds native Linux `x86_64` and
-    `aarch64` (`.deb`, `.rpm`, `.AppImage`, `.tar.gz`), Windows (`.exe`,
-    `.msi`), and macOS (`.dmg`, `.app.tar.gz`) packages, generates `latest.json`
-    when signing secrets are set (`scripts/generate_updater_manifest.py`),
-    maintains a dual-arch GPG-signed GitHub Pages APT repository
-    (`scripts/build_apt_repo.sh`, `src-tauri/packaging/`), and includes an
-    optional Snap Store publish job (`snap/snapcraft.yaml`).
+    `aarch64` (`ubuntu-24.04` / `ubuntu-24.04-arm`: `.deb`, `.rpm`,
+    `.AppImage`, `.tar.gz`), Windows (`.exe`, `.msi`), and macOS (`.dmg`,
+    `.app.tar.gz`) packages, publishes signed `latest.json`
+    (`scripts/generate_updater_manifest.py`), maintains a dual-arch GPG-signed
+    GitHub Pages APT repository (`scripts/build_apt_repo.sh`,
+    `src-tauri/packaging/`), and includes an optional Snap Store publish job
+    (`snap/snapcraft.yaml`).
   - `install.sh` now supports both `x86_64` and `aarch64`, auto-selects
     `.deb`, `.rpm`, or portable `.AppImage` (with `--appimage`), and keeps
     `SHA256SUMS` verification.
   - Added `docs/PACKAGING.md` with one-time setup steps for APT GPG signing,
     Tauri updater signing, and Snap Store registration.
+- **Variants Core Pass 7 — deep reliability, safety, voice, and tooling upgrades**:
+  - **MCP resilience (`mcp.rs`)**: per-server async locks (no cross-server
+    blocking), redacted 20-line stderr ring buffer for stdio servers, stale HTTP
+    `Mcp-Session-Id` detection with single safe reconnect-and-retry for read-only
+    calls, `notifications/tools/list_changed` refresh, and per-server
+    `enabled_tools` / `disabled_tools` / `startup_timeout_sec` / `tool_timeout_sec`.
+  - **Wildcard permission policy (`safety.rs`, `tools.rs`)**: persistent
+    `~/.config/darling/permissions.json` (`Deny > Ask > Allow`) for shell and
+    MCP calls (never overriding hard blocks or sensitive paths).
+  - **Voice dictation & audio conditioning (`voice.rs`, `config.rs`, `sys.rs`, `src-tauri/src/lib.rs`)**:
+    clipboard-preserving paste on Wayland (`wtype` → `ydotool` → `xdotool`),
+    X11, macOS, and Windows (with terminal `Ctrl+Shift+V` and 500 ms
+    generation-guarded restore), DC-offset + bounded soft-peak normalization for
+    quiet mics, English filler-word stripping, spoken `"new line"` / `"new paragraph"`
+    formatting, whole-phrase text replacements, and preferred-mic reconnect in
+    the wake loop.
+  - **Coding/tool upgrades (`tools.rs`, `skills.rs`, `learn.rs`)**: streaming
+    `read_file` up to 100 MB with negative tail offsets and 2,000-char line
+    capping; `.gitignore`- and mtime-aware `find_files` (`rg --files`) and
+    `search_files` (`literal`, `case_sensitive`, `--max-columns-preview`,
+    mtime sort); mtime/TTL-cached `Skills` discovery with bundled script security
+    scanning; and bounded `sessions.jsonl` retention with `tools` search,
+    30-day half-life recency decay, and scheduled-job demotion.
+
+### Fixed
+
+- **LLM context compaction, sanitization, overflow & caching (`llm.rs`, `memory.rs`)**:
+  fixed single-user-turn `fit_budget` compaction (protects the live assistant
+  tool round and deduplicates identical older outputs), added
+  `sanitize_history` to repair orphaned/dangling tool calls on resume and before
+  requests, added header-aware `Retry-After` / `retry-after-ms` and duration
+  parsing, added reactive HTTP 400/413 context-overflow shrink-and-retry, and
+  enabled ephemeral prompt-cache breakpoints for `claude` and OpenRouter
+  `anthropic/*` / `qwen/*` tool-bearing requests.
+- **Shell and `write_file` safety bypasses (`safety.rs`, `tools.rs`)**:
+  unwrapped `sudo`, `env`, path prefixes, and nested `sh`/`bash -c` wrappers
+  (fail-closed past depth 8) for blocked/irreversible detection; allowed safe
+  `&&` + `|` chains and `git -C` while blocking `rg --pre`, `git --ext-diff`,
+  `git --textconv`, and `git -c`; enforced sensitive-path confirmation,
+  `check_fresh`, and atomic temp+rename writes in `write_file`.
+- **Release CI & Windows warnings (`release.yml`, `tauri.conf.json`, `screen.rs`, `agent.rs`)**:
+  switched Linux release builders and APT repo job to `ubuntu-24.04` /
+  `ubuntu-24.04-arm`, added `plugins.updater` config to `tauri.conf.json`, and
+  removed unused-import / unreachable-code warnings on Windows and macOS.
 
 ## [0.46.3] - 2026-12-26
 

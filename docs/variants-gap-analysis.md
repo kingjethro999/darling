@@ -140,6 +140,21 @@ OpenAI Skydive and the variants:
 | Wayland resilience & diagnostics        | Host desktop compatibility                     | Done: `ui::is_wayland()`, `ydotool` fallback for click/scroll/type, GNOME `toolkit-accessibility` in `diag.rs` |
 | Web page readers (no bundled Chromium)  | External/headless rendering for JS-heavy pages | Done: direct `reqwest` (SSRF-guarded) + Firecrawl, Jina, TinyFish, You.com, and ZenRows (`ZENROWS_API_KEY`)    |
 
+### Seventh pass (2026-12-26): deep `~/Desktop/variants/core` hardening
+
+Second source-level audit of `codex-main`, `opencode-dev`, `hex-dev`, and
+`hermes-agent-main` closing the top 6 remaining reliability, security, voice,
+and coding-tool gaps:
+
+| Item                                                                               | Source                                                               | Status                                                                                              |
+| ---------------------------------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Single-turn compaction, `sanitize_history`, overflow retry, headers, prompt cache  | Hermes `context_compressor_prune.py`, `retry_utils.py`, OpenCode     | Done: `llm.rs`, `memory.rs`                                                                         |
+| Per-server MCP locks, stderr ring, stale session recovery, tool filtering, refresh | Hermes `tools/mcp/*`, Codex `codex-mcp`                              | Done: `mcp.rs`                                                                                      |
+| Wrapper unwrapping, `&&` safe chains, `rg --pre` / `git -c` blocks, permissions    | Codex `shell-command`, `execpolicy`, OpenCode `permission/policy.ts` | Done: `safety.rs`, `tools.rs` (`write_file` sensitive confirm + `check_fresh` + atomic write)       |
+| Clipboard-preserving Wayland/X11/Win/Mac dictation, spoken cleanup, audio gain     | Hex `clipboard_restore.rs`, `dictation/*`, `audio/*`                 | Done: `voice.rs`, `config.rs`, `sys.rs`, `src-tauri/src/lib.rs` (500 ms restore + mic reconnect)    |
+| Streaming `read_file` (tail + line cap), `.gitignore`/mtime `find_files`/`search`  | OpenCode `read-filesystem.ts`, `ripgrep.ts`, `glob.ts`, `grep.ts`    | Done: `tools.rs` (`literal`, `case_sensitive`, `--max-columns-preview`)                             |
+| Cached `Skills` + bundled script scan, bounded recency-weighted `Archive`          | Hermes `skills_guard.py`, `session_search_tool.py`, `retention.py`   | Done: `skills.rs` (mtime + 5 s TTL + script scan), `learn.rs` (5,000-line cap, 30 d decay, `tools`) |
+
 ## The projects
 
 | #    | Repo                                          |   Stars | Issues (open/closed) | Stack                                   | Last push         | What it is                                                                                                                                                         |
