@@ -8,6 +8,26 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **ZenRows JS-rendered page reader (`ZENROWS_API_KEY`)**: added ZenRows to
+  the AI tools catalog (`keys.rs`) and page-reader fallback chain (`web.rs`)
+  with `js_render=true` and `response_type=markdown` (plus heading-based
+  title extraction).
+- **macOS Accessibility tree (`ui read` / `ui act`)**: implemented macOS
+  Accessibility inspection and control via JXA `System Events` in `mac.rs`
+  and wired it into `ui.rs` (same JSON contract as Linux AT-SPI and Windows
+  UIA, keeping `AXSecureTextField` values hidden).
+- **Skydive-style `ui guide` ("Show me") mode**: added a read-only `guide`
+  action to `ui` that highlights a control by `id` or `x,y` on the `0–1000`
+  grid for 3.5 seconds without clicking, backed by a generation-safe overlay
+  timer in `src-tauri/src/lib.rs` so rapid highlights never hide a newer
+  ring early.
+- **Wayland input guidance & GNOME accessibility diagnostics**: added
+  `ui::is_wayland()` with actionable fallback errors when `xdotool` fails to
+  click/scroll native Wayland windows, and included GNOME
+  `toolkit-accessibility` status in `diag::report`.
+
 ## [0.44.5] - 2026-12-26
 
 ### Added

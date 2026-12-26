@@ -91,7 +91,8 @@ Want to run setup again later? Say "run setup again", or open **Settings** and c
 
 **AI tools** (web search and page reading). Search works without any; add one or more
 for better results: Tavily, Exa, You.com, TinyFish, Firecrawl or Jina. When a page
-comes back almost empty, Darling reads it again through one of them.
+comes back almost empty, Darling reads it again through one of them (or ZenRows,
+using `ZENROWS_API_KEY`, for JavaScript-rendered and anti-bot protected pages).
 
 Keys live only on your computer, in `~/.config/darling/.env` (on a Mac,
 `~/Library/Application Support/darling/.env`), readable by your account only. Change
