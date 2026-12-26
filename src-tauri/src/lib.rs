@@ -437,26 +437,87 @@ fn narrate(app: &AppHandle, turn: u64, text: String) {
     });
 }
 
-/// Proactive heads-ups: once a minute, check the machine and speak up about trouble
-/// (battery, disk, memory, CPU). Never talks over a reply or a running task; then it only
-/// shows the notice.
+/// Proactive heads-ups: once a minute, check the machine, daily briefing, and long-running
+/// background shell commands. Never talks over a reply or during quiet hours (unless urgent).
 fn watch_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut watch = jarvis_core::watch::Watch::default();
+        let mut proc_watch = jarvis_core::proactive::ProcWatcher::default();
+        let data_dir = app.state::<AppState>().cfg.data_dir.clone();
+        let mut pstate = jarvis_core::proactive::ProactiveState::load(&data_dir);
         let mut tick = tokio::time::interval(Duration::from_secs(60));
+        let mut ticks = 0u64;
+        let mut cached_cal_events: Vec<jarvis_core::calendar::Event> = vec![];
         loop {
             tick.tick().await;
+            ticks = ticks.wrapping_add(1);
             let st = app.state::<AppState>();
             if !st.cfg.prefs().proactive {
                 continue;
             }
+            let now = chrono::Local::now();
+            let busy = st.live_turn.load(Ordering::SeqCst) != 0
+                || st.speaker.busy()
+                || st.busy_voice.load(Ordering::SeqCst);
+            let spoken_pref = st.cfg.prefs().spoken;
+
+            // Refresh today's calendar events every 5 minutes when configured and online.
+            if (ticks == 1 || ticks.is_multiple_of(5))
+                && !st.cfg.calendars.0.is_empty()
+                && st.llm.is_online()
+            {
+                cached_cal_events =
+                    jarvis_core::calendar::today_events(st.llm.http(), &st.cfg.calendars.0, now)
+                        .await;
+            }
+            for alert in
+                jarvis_core::proactive::upcoming_event_alerts(&cached_cal_events, now, &mut pstate)
+            {
+                let _ = app.emit("notice", &alert);
+                if jarvis_core::proactive::allow_speech(now, false, busy, spoken_pref) {
+                    st.speaker.say(&alert);
+                }
+            }
+
+            // Once-per-day morning / first-return briefing when there is something notable.
+            if pstate.briefing_due(now) {
+                let reminders = st.tools.schedule.open();
+                let agents_done = st.tools.agents.views();
+                let title = st.cfg.prefs().title().to_string();
+                let cal_summary = (!cached_cal_events.is_empty()).then(|| {
+                    let n = cached_cal_events.len();
+                    format!("{n} calendar event{} today", if n == 1 { "" } else { "s" })
+                });
+                if let Some(brief) = jarvis_core::proactive::build_briefing(
+                    &title,
+                    now,
+                    &reminders,
+                    cal_summary.as_deref(),
+                    &agents_done,
+                ) {
+                    pstate.mark_briefing_sent(now);
+                    let _ = app.emit("notice", &brief);
+                    if jarvis_core::proactive::allow_speech(now, false, busy, spoken_pref) {
+                        st.speaker.say(&brief);
+                    }
+                }
+            }
+
+            // Machine telemetry (battery, fast drain, full charge, disk 90/95%, RAM, CPU).
             let stats = sys::stats().await;
             for alert in watch.check(&stats, std::time::Instant::now()) {
+                let urgent = alert.contains("Save your work") || alert.contains("Plug in soon");
                 let _ = app.emit("notice", &alert);
-                let quiet = st.live_turn.load(Ordering::SeqCst) != 0
-                    || st.speaker.busy()
-                    || st.busy_voice.load(Ordering::SeqCst);
-                if !quiet {
+                if jarvis_core::proactive::allow_speech(now, urgent, busy, spoken_pref) {
+                    st.speaker.say(&alert);
+                }
+            }
+
+            // Long-running background shell command completion heads-ups.
+            let procs_list = st.tools.procs.list();
+            for alert in proc_watch.check(&procs_list) {
+                let _ = app.emit("notice", &alert);
+                if jarvis_core::proactive::allow_speech(now, false, busy, spoken_pref) {
                     st.speaker.say(&alert);
                 }
             }
@@ -617,12 +678,14 @@ fn connectivity_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(20));
         let mut last: Option<bool> = None;
+        let mut offline_since: Option<std::time::Instant> = None;
         loop {
             tick.tick().await;
             let online = internet_reachable().await;
             if last == Some(online) {
                 continue;
             }
+            let was_offline = last == Some(false);
             last = Some(online);
             let st = app.state::<AppState>();
             st.llm.set_online(online);
@@ -631,12 +694,22 @@ fn connectivity_loop(app: AppHandle) {
                 json!({ "online": online, "local": st.llm.has_local() }),
             );
             if !online {
+                offline_since = Some(std::time::Instant::now());
                 let msg = if st.llm.has_local() {
                     "Offline. Thinking with your local model until the internet is back."
                 } else {
-                    "Offline. Add a local model in Settings › AI Providers to keep working without internet."
+                    "Offline. Add a local model in Settings > AI Providers to keep working without internet."
                 };
                 let _ = app.emit("notice", msg);
+            } else if was_offline
+                && offline_since
+                    .take()
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(120))
+            {
+                let msg = "Back online. Cloud models are ready again.";
+                let _ = app.emit("notice", msg);
+            } else {
+                offline_since = None;
             }
         }
     });

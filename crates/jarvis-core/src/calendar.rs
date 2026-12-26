@@ -502,6 +502,24 @@ pub async fn agenda(
     )
 }
 
+/// Today's calendar events (uses the cached iCal loader; empty on error or unset).
+pub async fn today_events(
+    http: &reqwest::Client,
+    urls: &[String],
+    now: DateTime<Local>,
+) -> Vec<Event> {
+    if urls.is_empty() {
+        return vec![];
+    }
+    let Ok(events) = load(http, urls).await else {
+        return vec![];
+    };
+    let day = now.date_naive();
+    let from = day.and_time(NaiveTime::MIN);
+    let to = from + Duration::days(1);
+    between(&events, from, to)
+}
+
 /// "today", "tomorrow", a weekday name or YYYY-MM-DD → a date (default today).
 pub fn day_from(text: Option<&str>, now: DateTime<Local>) -> NaiveDate {
     let today = now.date_naive();
