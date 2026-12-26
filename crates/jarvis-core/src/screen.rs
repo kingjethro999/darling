@@ -45,31 +45,132 @@ fn grab() -> Result<ImageBuffer<Rgb<u8>, Vec<u8>>> {
 }
 
 #[cfg(target_os = "linux")]
-fn grab() -> Result<ImageBuffer<Rgb<u8>, Vec<u8>>> {
-    let (conn, screen_num) = x11rb::connect(None).context("cannot connect to X display")?;
-    let screen = &conn.setup().roots[screen_num];
-    let (w, h) = (screen.width_in_pixels, screen.height_in_pixels);
-    let reply = conn
-        .get_image(ImageFormat::Z_PIXMAP, screen.root, 0, 0, w, h, u32::MAX)?
-        .reply()
-        .context("X server refused GetImage")?;
-    let fmt = conn
-        .setup()
-        .pixmap_formats
-        .iter()
-        .find(|f| f.depth == reply.depth)
-        .context("unknown pixmap format")?;
-    if fmt.bits_per_pixel != 32 {
-        bail!("unsupported {}-bit framebuffer", fmt.bits_per_pixel);
+fn channel_shift_and_scale(mask: u32) -> (u32, f32) {
+    if mask == 0 {
+        return (0, 0.0);
     }
-    let stride = reply.data.len() / h as usize;
-    let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
-    for row in reply.data.chunks_exact(stride).take(h as usize) {
-        for px in row[..w as usize * 4].as_chunks::<4>().0 {
-            rgb.extend_from_slice(&[px[2], px[1], px[0]]); // BGRx -> RGB (little-endian TrueColor)
+    let shift = mask.trailing_zeros();
+    let max = (mask >> shift).max(1);
+    (shift, 255.0 / max as f32)
+}
+
+#[cfg(target_os = "linux")]
+fn decode_x11_pixel(raw: u32, rm: u32, gm: u32, bm: u32) -> [u8; 3] {
+    let (rs, rscale) = channel_shift_and_scale(rm);
+    let (gs, gscale) = channel_shift_and_scale(gm);
+    let (bs, bscale) = channel_shift_and_scale(bm);
+    [
+        (((raw & rm) >> rs) as f32 * rscale)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (((raw & gm) >> gs) as f32 * gscale)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (((raw & bm) >> bs) as f32 * bscale)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+    ]
+}
+
+/// Returns true when every sampled pixel is near-black (common on Wayland XWayland root grabs).
+pub fn looks_black(img: &ImageBuffer<Rgb<u8>, Vec<u8>>) -> bool {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return true;
+    }
+    let step_x = (w / 32).max(1);
+    let step_y = (h / 32).max(1);
+    let mut y = 0;
+    while y < h {
+        let mut x = 0;
+        while x < w {
+            let p = img.get_pixel(x, y);
+            if p[0] > 4 || p[1] > 4 || p[2] > 4 {
+                return false;
+            }
+            x += step_x;
+        }
+        y += step_y;
+    }
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn grab_wayland_fallback() -> Result<ImageBuffer<Rgb<u8>, Vec<u8>>> {
+    let tmp = std::env::temp_dir().join(format!("darling-wl-{}.png", std::process::id()));
+    let ts = tmp.to_string_lossy().into_owned();
+    let tries: &[(&str, Vec<&str>)] = &[
+        ("grim", vec![ts.as_str()]),
+        ("gnome-screenshot", vec!["-f", ts.as_str()]),
+        ("spectacle", vec!["-b", "-n", "-o", ts.as_str()]),
+    ];
+    for (bin, args) in tries {
+        let _ = std::fs::remove_file(&tmp);
+        if let Ok(st) = std::process::Command::new(bin).args(args).status()
+            && st.success()
+            && tmp.exists()
+        {
+            let img = image::open(&tmp)
+                .context("reading Wayland capture")?
+                .to_rgb8();
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(img);
         }
     }
-    ImageBuffer::from_raw(w as u32, h as u32, rgb).context("bad image buffer")
+    let _ = std::fs::remove_file(&tmp);
+    bail!(
+        "Wayland screenshot failed. Install grim (wlroots) or gnome-screenshot / spectacle, or allow portal screenshots."
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn grab() -> Result<ImageBuffer<Rgb<u8>, Vec<u8>>> {
+    let x11_result: Result<ImageBuffer<Rgb<u8>, Vec<u8>>> = (|| {
+        let (conn, screen_num) = x11rb::connect(None).context("cannot connect to X display")?;
+        let screen = &conn.setup().roots[screen_num];
+        let (w, h) = (screen.width_in_pixels, screen.height_in_pixels);
+        let reply = conn
+            .get_image(ImageFormat::Z_PIXMAP, screen.root, 0, 0, w, h, u32::MAX)?
+            .reply()
+            .context("X server refused GetImage")?;
+        let fmt = conn
+            .setup()
+            .pixmap_formats
+            .iter()
+            .find(|f| f.depth == reply.depth)
+            .context("unknown pixmap format")?;
+        let visual = screen
+            .allowed_depths
+            .iter()
+            .flat_map(|d| d.visuals.iter())
+            .find(|v| v.visual_id == screen.root_visual);
+        let (rm, gm, bm) = visual
+            .map(|v| (v.red_mask, v.green_mask, v.blue_mask))
+            .unwrap_or((0x00FF_0000, 0x0000_FF00, 0x0000_00FF));
+        let bpp = (fmt.bits_per_pixel / 8) as usize;
+        if bpp != 4 && bpp != 3 && bpp != 2 {
+            bail!("unsupported {}-bit framebuffer", fmt.bits_per_pixel);
+        }
+        let stride = reply.data.len() / h as usize;
+        let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
+        for row in reply.data.chunks_exact(stride).take(h as usize) {
+            for px in row[..w as usize * bpp].chunks_exact(bpp) {
+                let raw = match bpp {
+                    4 => u32::from_le_bytes([px[0], px[1], px[2], px[3]]),
+                    3 => u32::from_le_bytes([px[0], px[1], px[2], 0]),
+                    _ => u16::from_le_bytes([px[0], px[1]]) as u32,
+                };
+                rgb.extend_from_slice(&decode_x11_pixel(raw, rm, gm, bm));
+            }
+        }
+        ImageBuffer::from_raw(w as u32, h as u32, rgb).context("bad image buffer")
+    })();
+    match x11_result {
+        Ok(img) if !crate::ui::is_wayland() || !looks_black(&img) => Ok(img),
+        Ok(img) => grab_wayland_fallback().or(Ok(img)),
+        Err(e) if crate::ui::is_wayland() => grab_wayland_fallback().or(Err(e)),
+        Err(e) => Err(e),
+    }
 }
 
 /// Paints rectangles black (password managers, keyrings) so they never reach a vision model.
@@ -111,13 +212,36 @@ pub fn crop(img: &ImageBuffer<Rgb<u8>, Vec<u8>>, rect: [i64; 4]) -> ImageBuffer<
     .to_image()
 }
 
+/// Scales and offsets logical screen rectangles into physical capture-image coordinates.
+pub fn map_rect(rect: [i64; 4], origin: (i64, i64), scale: f64) -> [i64; 4] {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    [
+        ((rect[0] - origin.0) as f64 * s).round() as i64,
+        ((rect[1] - origin.1) as f64 * s).round() as i64,
+        (rect[2] as f64 * s).round() as i64,
+        (rect[3] as f64 * s).round() as i64,
+    ]
+}
+
 /// A screenshot with `hide` rectangles blacked out, optionally cut to one window, before it
-/// is saved or encoded.
+/// is saved or encoded. Handles macOS Retina scaling and Windows virtual-screen offsets.
 pub fn capture_hiding(hide: &[[i64; 4]], only: Option<[i64; 4]>) -> Result<Shot> {
     let mut img = grab()?;
-    black_out(&mut img, hide);
+    #[cfg(target_os = "macos")]
+    let (origin, scale) = ((0, 0), crate::mac::backing_scale());
+    #[cfg(windows)]
+    let (origin, scale) = (crate::win::virtual_screen_origin().unwrap_or((0, 0)), 1.0);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let (origin, scale) = ((0, 0), 1.0);
+
+    let mapped_hide: Vec<[i64; 4]> = hide.iter().map(|&r| map_rect(r, origin, scale)).collect();
+    black_out(&mut img, &mapped_hide);
     if let Some(r) = only {
-        img = crop(&img, r);
+        img = crop(&img, map_rect(r, origin, scale));
     }
     let dir = dirs::picture_dir()
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
@@ -173,5 +297,16 @@ mod tests {
             (40, 40),
             "too small: whole image"
         );
+        assert_eq!(
+            map_rect([100, 50, 200, 80], (0, 0), 2.0),
+            [200, 100, 400, 160]
+        );
+        assert_eq!(
+            map_rect([-100, 50, 200, 80], (-1920, 0), 1.0),
+            [1820, 50, 200, 80]
+        );
+        let black = ImageBuffer::from_pixel(16, 16, Rgb([0u8, 0, 0]));
+        assert!(looks_black(&black));
+        assert!(!looks_black(&big));
     }
 }

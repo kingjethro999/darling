@@ -18,7 +18,7 @@ use std::time::Duration;
 pub struct Element {
     /// The number the model uses (1-based, per read).
     pub id: usize,
-    /// The platform handle: AT-SPI {pid, w, path} or UIA {hwnd, rid}.
+    /// The platform handle: AT-SPI {pid, w, path}, UIA {hwnd, rid}, or OCR {ocr: true, rect}.
     pub key: Value,
     pub role: String,
     pub name: String,
@@ -27,6 +27,11 @@ pub struct Element {
     /// Screen rectangle: x, y, width, height.
     pub rect: Option<[i64; 4]>,
     pub secret: bool,
+    pub automation_id: Option<String>,
+    pub class_name: Option<String>,
+    pub actions: Vec<String>,
+    pub on_screen: bool,
+    pub ocr: bool,
 }
 
 impl Element {
@@ -35,6 +40,91 @@ impl Element {
             .filter(|r| r[2] > 0 && r[3] > 0)
             .map(|r| (r[0] + r[2] / 2, r[1] + r[3] / 2))
     }
+
+    pub fn selector(&self) -> Selector {
+        Selector {
+            role: self.role.clone(),
+            automation_id: self.automation_id.clone(),
+            name: (!self.name.is_empty()).then(|| self.name.clone()),
+            rect_hint: self.rect,
+        }
+    }
+}
+
+/// Multi-attribute selector used to re-resolve a control if its platform handle goes stale.
+#[derive(Clone, Debug, Default)]
+pub struct Selector {
+    pub role: String,
+    pub automation_id: Option<String>,
+    pub name: Option<String>,
+    pub rect_hint: Option<[i64; 4]>,
+}
+
+/// Simple case-insensitive `*` / `?` glob matcher for selectors and `wait_for`.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    let t: Vec<char> = text.to_lowercase().chars().collect();
+    let (mut pi, mut ti, mut star, mut match_i) = (0usize, 0usize, None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            match_i = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            match_i += 1;
+            ti = match_i;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn rect_distance(a: Option<[i64; 4]>, b: Option<[i64; 4]>) -> i64 {
+    match (a, b) {
+        (Some(x), Some(y)) => {
+            let (ax, ay) = (x[0] + x[2] / 2, x[1] + x[3] / 2);
+            let (bx, by) = (y[0] + y[2] / 2, y[1] + y[3] / 2);
+            (ax - bx).abs() + (ay - by).abs()
+        }
+        _ => i64::MAX / 2,
+    }
+}
+
+/// Finds the best matching element in `snap` for a resilient `Selector`.
+pub fn match_selector<'a>(snap: &'a Snapshot, sel: &Selector) -> Option<&'a Element> {
+    if let Some(aid) = sel.automation_id.as_deref().filter(|s| !s.is_empty()) {
+        let mut by_aid: Vec<&Element> = snap
+            .elements
+            .iter()
+            .filter(|e| e.automation_id.as_deref() == Some(aid))
+            .filter(|e| sel.role.is_empty() || e.role == sel.role)
+            .collect();
+        if !by_aid.is_empty() {
+            by_aid.sort_by_key(|e| rect_distance(e.rect, sel.rect_hint));
+            return Some(by_aid[0]);
+        }
+    }
+    if let Some(name) = sel.name.as_deref().filter(|s| !s.is_empty()) {
+        let mut by_name: Vec<&Element> = snap
+            .elements
+            .iter()
+            .filter(|e| sel.role.is_empty() || e.role == sel.role)
+            .filter(|e| glob_match(name, &e.name))
+            .collect();
+        if !by_name.is_empty() {
+            by_name.sort_by_key(|e| rect_distance(e.rect, sel.rect_hint));
+            return Some(by_name[0]);
+        }
+    }
+    None
 }
 
 #[derive(Clone, Debug, Default)]
@@ -85,6 +175,24 @@ pub fn parse_snapshot(v: &Value) -> Result<Snapshot, String> {
                 .collect(),
             rect: rect_of(&e["rect"]),
             secret: e["secret"] == json!(true),
+            automation_id: e["automation_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            class_name: e["class_name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            actions: e["actions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.as_str().map(str::to_string))
+                .collect(),
+            on_screen: e["on_screen"].as_bool().unwrap_or(true),
+            ocr: e["ocr"] == json!(true) || e.pointer("/key/ocr") == Some(&json!(true)),
         })
         .collect();
     Ok(Snapshot {
@@ -111,16 +219,50 @@ fn clip(s: &str, max: usize) -> String {
     out
 }
 
-/// The compact listing the model reads: one control per line, then visible text.
+/// The compact listing the model reads: one control per line (collapsing consecutive
+/// identical `(role, name)` entries with `×N`), then visible text.
 pub fn render(s: &Snapshot, max_chars: usize) -> String {
     let mut out = format!("Window: {} ({})\n", clip(&s.window, 100), s.app);
-    for e in &s.elements {
-        let mut line = format!("[{}] {} \"{}\"", e.id, e.role, clip(&e.name, 70));
+    let mut i = 0;
+    while i < s.elements.len() {
+        let e = &s.elements[i];
+        let mut run = 1usize;
+        if e.value.is_none() && e.states.is_empty() && !e.ocr {
+            while i + run < s.elements.len() {
+                let n = &s.elements[i + run];
+                if n.role == e.role
+                    && n.name == e.name
+                    && n.value.is_none()
+                    && n.states.is_empty()
+                    && !n.ocr
+                {
+                    run += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        let mut line = if run >= 3 {
+            let last = &s.elements[i + run - 1];
+            format!(
+                "[{}..{}] {} \"{}\" ×{run}",
+                e.id,
+                last.id,
+                e.role,
+                clip(&e.name, 70)
+            )
+        } else {
+            run = 1;
+            format!("[{}] {} \"{}\"", e.id, e.role, clip(&e.name, 70))
+        };
         if let Some(v) = &e.value {
             line.push_str(&format!(" = \"{}\"", clip(v, 80)));
         }
         if !e.states.is_empty() {
             line.push_str(&format!(" ({})", e.states.join(", ")));
+        }
+        if !e.on_screen {
+            line.push_str(" (offscreen)");
         }
         line.push('\n');
         if out.len() + line.len() > max_chars {
@@ -128,6 +270,7 @@ pub fn render(s: &Snapshot, max_chars: usize) -> String {
             break;
         }
         out.push_str(&line);
+        i += run;
     }
     if !s.text.is_empty() {
         let text = clip(
@@ -306,13 +449,156 @@ pub async fn read(window: Option<&str>) -> Result<Snapshot, String> {
     parse_snapshot(&v)
 }
 
-/// Clicks, focuses or sets the text of a control from the last read. When the control has
-/// no accessible action, falls back to a real mouse click (or click + typing) at its centre.
+/// Top-level windows from AT-SPI2 (Wayland fallback for `sys::windows`/`active_window`/`sensitive_rects`).
+#[cfg(not(any(windows, target_os = "macos")))]
+pub async fn atspi_windows() -> Vec<(crate::sys::Window, bool, Option<[i64; 4]>)> {
+    let v = helper("windows", &json!({})).await;
+    v["windows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| {
+            let win = crate::sys::Window {
+                id: w["id"].as_str()?.to_string(),
+                class: w["class"].as_str().unwrap_or("").to_string(),
+                title: w["title"].as_str().unwrap_or("").to_string(),
+            };
+            Some((
+                win,
+                w["active"].as_bool().unwrap_or(false),
+                rect_of(&w["rect"]),
+            ))
+        })
+        .collect()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub async fn atspi_windows() -> Vec<(crate::sys::Window, bool, Option<[i64; 4]>)> {
+    vec![]
+}
+
+/// Fuses OCR-detected words into a snapshot as clickable `[id] ocr_text "..."` controls,
+/// deduplicating against existing accessibility rects (IoU > 0.5).
+pub fn fuse_ocr_elements(
+    snap: &mut Snapshot,
+    ocr: &crate::ocr::OcrResult,
+    origin: (i64, i64),
+    scale: f64,
+) {
+    let existing: Vec<[i64; 4]> = snap.elements.iter().filter_map(|e| e.rect).collect();
+    let mut next_id = snap.elements.len() + 1;
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    for w in ocr.words.iter().take(120) {
+        let r = [
+            origin.0 + (w.left as f64 / s).round() as i64,
+            origin.1 + (w.top as f64 / s).round() as i64,
+            (w.width as f64 / s).round().max(1.0) as i64,
+            (w.height as f64 / s).round().max(1.0) as i64,
+        ];
+        if existing.iter().any(|er| iou(*er, r) > 0.5) {
+            continue;
+        }
+        snap.elements.push(Element {
+            id: next_id,
+            key: json!({ "ocr": true, "rect": r }),
+            role: "ocr_text".into(),
+            name: w.text.clone(),
+            value: None,
+            states: vec![],
+            rect: Some(r),
+            secret: false,
+            automation_id: None,
+            class_name: None,
+            actions: vec!["click".into()],
+            on_screen: true,
+            ocr: true,
+        });
+        next_id += 1;
+    }
+}
+
+fn iou(a: [i64; 4], b: [i64; 4]) -> f64 {
+    let x0 = a[0].max(b[0]);
+    let y0 = a[1].max(b[1]);
+    let x1 = (a[0] + a[2]).min(b[0] + b[2]);
+    let y1 = (a[1] + a[3]).min(b[1] + b[3]);
+    let inter = ((x1 - x0).max(0) * (y1 - y0).max(0)) as f64;
+    if inter <= 0.0 {
+        return 0.0;
+    }
+    let area_a = (a[2].max(0) * a[3].max(0)) as f64;
+    let area_b = (b[2].max(0) * b[3].max(0)) as f64;
+    inter / (area_a + area_b - inter).max(1.0)
+}
+
+/// Clicks, focuses, toggles, selects, expands, collapses, scrolls into view, or sets text/value.
+/// Falls back to physical mouse/keyboard when the control lacks an accessible action, and
+/// re-resolves once via `Selector` if the element handle went stale.
 pub async fn act(el: &Element, op: &str, text: Option<&str>) -> Value {
+    act_with_opts(el, op, text, None, None).await
+}
+
+pub async fn act_resilient(
+    window: &str,
+    el: &Element,
+    op: &str,
+    text: Option<&str>,
+    value: Option<f64>,
+    checked: Option<bool>,
+) -> Value {
+    let v = act_with_opts(el, op, text, value, checked).await;
+    let stale = v["ok"] != json!(true)
+        && v["error"].as_str().is_some_and(|e| {
+            e.contains("changed") || e.contains("gone") || e.contains("no longer")
+        });
+    if !stale {
+        return v;
+    }
+    if let Ok(fresh) = read(Some(window)).await
+        && let Some(rel) = match_selector(&fresh, &el.selector())
+    {
+        return act_with_opts(rel, op, text, value, checked).await;
+    }
+    v
+}
+
+pub async fn act_with_opts(
+    el: &Element,
+    op: &str,
+    text: Option<&str>,
+    value: Option<f64>,
+    checked: Option<bool>,
+) -> Value {
+    if el.ocr {
+        let Some((x, y)) = el.center() else {
+            return json!({ "ok": false, "error": "OCR target has no position." });
+        };
+        let clicked = click_point(x, y).await;
+        if clicked["ok"] != json!(true) {
+            return clicked;
+        }
+        if op == "set_text"
+            && let Some(t) = text
+        {
+            let o = type_here(t).await;
+            return json!({ "ok": o, "via": "ocr+mouse+keyboard", "at": [x, y] });
+        }
+        return json!({ "ok": true, "via": "ocr+mouse", "at": [x, y] });
+    }
     let mut args =
         json!({ "key": el.key, "op": op, "expect": { "role": el.role, "name": el.name } });
     if let Some(t) = text {
         args["text"] = json!(t);
+    }
+    if let Some(val) = value {
+        args["value"] = json!(val);
+    }
+    if let Some(c) = checked {
+        args["checked"] = json!(c);
     }
     let v = helper("act", &args).await;
     if v["ok"] == json!(true) || v.get("via") != Some(&json!("none")) {
@@ -408,7 +694,7 @@ fn wayland_click_error(action: &str, stderr: &str, wayland: bool) -> String {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(all(test, not(any(windows, target_os = "macos"))))]
 fn ydotool_click_args(x: i64, y: i64) -> [Vec<String>; 2] {
     [
         vec![
@@ -446,20 +732,6 @@ fn ydotool_scroll_args(x: i64, y: i64, down: bool, steps: u32) -> [Vec<String>; 
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-async fn try_ydotool_click(x: i64, y: i64) -> bool {
-    for args in ydotool_click_args(x, y) {
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        if !crate::sys::run("ydotool", &refs, crate::sys::SHORT)
-            .await
-            .ok
-        {
-            return false;
-        }
-    }
-    true
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
 async fn try_ydotool_scroll(x: i64, y: i64, down: bool, steps: u32) -> bool {
     for args in ydotool_scroll_args(x, y, down, steps) {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -486,13 +758,11 @@ pub const TAKEOVER_PX: i64 = 40;
 pub async fn screen_size() -> Option<(u32, u32)> {
     #[cfg(windows)]
     {
-        let o = crate::win::ps(
-            "Add-Type -AssemblyName System.Windows.Forms; Add-Type -Namespace D -Name S -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();'; [void][D.S]::SetProcessDPIAware(); $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \"$($b.Width) $($b.Height)\"",
-            crate::sys::SHORT,
-        )
-        .await;
-        let mut it = o.stdout.split_whitespace().filter_map(|n| n.parse().ok());
-        return Some((it.next()?, it.next()?));
+        let vs = tokio::task::spawn_blocking(crate::win::virtual_screen_sync)
+            .await
+            .ok()
+            .flatten()?;
+        return Some((vs.2, vs.3));
     }
     #[cfg(target_os = "macos")]
     {
@@ -512,41 +782,200 @@ pub async fn screen_size() -> Option<(u32, u32)> {
     }
 }
 
-/// A left click at screen pixels.
-pub async fn click_point(x: i64, y: i64) -> Value {
+/// Mouse click with `button` (`"left"`, `"right"`, `"middle"`) and optional double click.
+pub async fn mouse_button_point(x: i64, y: i64, button: &str, double: bool) -> Value {
     #[cfg(windows)]
     {
-        let o = crate::win::click_at(x, y).await;
-        return json!({ "ok": o.ok, "at": [x, y], "error": (!o.ok).then_some(o.stderr) });
+        let o = crate::win::mouse_button_at(x, y, button, double).await;
+        return json!({ "ok": o.ok, "at": [x, y], "button": button, "double": double, "error": (!o.ok).then_some(o.stderr) });
     }
     #[cfg(target_os = "macos")]
     {
-        let o = crate::mac::click_at(x, y).await;
-        return json!({ "ok": o.ok, "at": [x, y], "error": (!o.ok).then_some(o.stderr) });
+        let o = crate::mac::mouse_button_at(x, y, button, double).await;
+        return json!({ "ok": o.ok, "at": [x, y], "button": button, "double": double, "error": (!o.ok).then_some(o.stderr) });
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let o = crate::sys::run(
-            "xdotool",
-            &[
-                "mousemove",
-                "--sync",
-                &x.to_string(),
-                &y.to_string(),
-                "click",
-                "1",
-            ],
-            crate::sys::SHORT,
-        )
-        .await;
-        if !o.ok && is_wayland() && try_ydotool_click(x, y).await {
-            return json!({ "ok": true, "at": [x, y], "via": "ydotool" });
+        let (xbtn, ybtn) = match button {
+            "right" => ("3", "0xC1"),
+            "middle" => ("2", "0xC2"),
+            _ => ("1", "0xC0"),
+        };
+        if is_wayland() {
+            let mut ok = crate::sys::run(
+                "ydotool",
+                &[
+                    "mousemove",
+                    "-a",
+                    "-x",
+                    &x.to_string(),
+                    "-y",
+                    &y.to_string(),
+                ],
+                crate::sys::SHORT,
+            )
+            .await
+            .ok;
+            if ok {
+                let mut args = vec!["click"];
+                if double {
+                    args.extend(["--repeat", "2", "--next-delay", "60"]);
+                }
+                args.push(ybtn);
+                ok = crate::sys::run("ydotool", &args, crate::sys::SHORT)
+                    .await
+                    .ok;
+            }
+            if ok {
+                return json!({ "ok": true, "at": [x, y], "via": "ydotool" });
+            }
         }
+        let mut args = vec![
+            "mousemove".into(),
+            "--sync".into(),
+            x.to_string(),
+            y.to_string(),
+            "click".into(),
+        ];
+        if double {
+            args.extend(["--repeat".into(), "2".into(), "--delay".into(), "60".into()]);
+        }
+        args.push(xbtn.into());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let o = crate::sys::run("xdotool", &refs, crate::sys::SHORT).await;
         json!({
             "ok": o.ok,
             "at": [x, y],
             "error": (!o.ok).then(|| wayland_click_error("click", &o.stderr, is_wayland()))
         })
+    }
+}
+
+/// A left click at screen pixels.
+pub async fn click_point(x: i64, y: i64) -> Value {
+    mouse_button_point(x, y, "left", false).await
+}
+
+pub async fn right_click_point(x: i64, y: i64) -> Value {
+    mouse_button_point(x, y, "right", false).await
+}
+
+pub async fn double_click_point(x: i64, y: i64) -> Value {
+    mouse_button_point(x, y, "left", true).await
+}
+
+pub async fn hover_point(x: i64, y: i64) -> Value {
+    #[cfg(windows)]
+    {
+        let o = crate::win::hover_at(x, y).await;
+        return json!({ "ok": o.ok, "at": [x, y] });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let o = crate::mac::hover_at(x, y).await;
+        return json!({ "ok": o.ok, "at": [x, y] });
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        if is_wayland()
+            && crate::sys::run(
+                "ydotool",
+                &[
+                    "mousemove",
+                    "-a",
+                    "-x",
+                    &x.to_string(),
+                    "-y",
+                    &y.to_string(),
+                ],
+                crate::sys::SHORT,
+            )
+            .await
+            .ok
+        {
+            return json!({ "ok": true, "at": [x, y], "via": "ydotool" });
+        }
+        let o = crate::sys::run(
+            "xdotool",
+            &["mousemove", "--sync", &x.to_string(), &y.to_string()],
+            crate::sys::SHORT,
+        )
+        .await;
+        json!({ "ok": o.ok, "at": [x, y], "error": (!o.ok).then(|| wayland_click_error("move pointer", &o.stderr, is_wayland())) })
+    }
+}
+
+pub async fn drag_points(x1: i64, y1: i64, x2: i64, y2: i64) -> Value {
+    #[cfg(windows)]
+    {
+        let o = crate::win::drag_points(x1, y1, x2, y2).await;
+        return json!({ "ok": o.ok, "from": [x1, y1], "to": [x2, y2], "error": (!o.ok).then_some(o.stderr) });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let o = crate::mac::drag_points(x1, y1, x2, y2).await;
+        return json!({ "ok": o.ok, "from": [x1, y1], "to": [x2, y2], "error": (!o.ok).then_some(o.stderr) });
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        if is_wayland()
+            && crate::sys::run(
+                "ydotool",
+                &[
+                    "mousemove",
+                    "-a",
+                    "-x",
+                    &x1.to_string(),
+                    "-y",
+                    &y1.to_string(),
+                ],
+                crate::sys::SHORT,
+            )
+            .await
+            .ok
+            && crate::sys::run("ydotool", &["click", "0x40"], crate::sys::SHORT)
+                .await
+                .ok
+            && crate::sys::run(
+                "ydotool",
+                &[
+                    "mousemove",
+                    "-a",
+                    "-x",
+                    &x2.to_string(),
+                    "-y",
+                    &y2.to_string(),
+                ],
+                crate::sys::SHORT,
+            )
+            .await
+            .ok
+            && crate::sys::run("ydotool", &["click", "0x80"], crate::sys::SHORT)
+                .await
+                .ok
+        {
+            return json!({ "ok": true, "from": [x1, y1], "to": [x2, y2], "via": "ydotool" });
+        }
+        let o = crate::sys::run(
+            "xdotool",
+            &[
+                "mousemove",
+                "--sync",
+                &x1.to_string(),
+                &y1.to_string(),
+                "mousedown",
+                "1",
+                "mousemove",
+                "--sync",
+                &x2.to_string(),
+                &y2.to_string(),
+                "mouseup",
+                "1",
+            ],
+            crate::sys::SHORT,
+        )
+        .await;
+        json!({ "ok": o.ok, "from": [x1, y1], "to": [x2, y2], "error": (!o.ok).then(|| wayland_click_error("drag", &o.stderr, is_wayland())) })
     }
 }
 
@@ -566,6 +995,9 @@ pub async fn scroll_at(x: i64, y: i64, down: bool, steps: u32) -> Value {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
+        if is_wayland() && try_ydotool_scroll(x, y, down, steps).await {
+            return json!({ "ok": true, "via": "ydotool" });
+        }
         let o = crate::sys::run(
             "xdotool",
             &[
@@ -583,9 +1015,6 @@ pub async fn scroll_at(x: i64, y: i64, down: bool, steps: u32) -> Value {
             crate::sys::SHORT,
         )
         .await;
-        if !o.ok && is_wayland() && try_ydotool_scroll(x, y, down, steps).await {
-            return json!({ "ok": true, "via": "ydotool" });
-        }
         json!({
             "ok": o.ok,
             "error": (!o.ok).then(|| wayland_click_error("scroll", &o.stderr, is_wayland()))
@@ -593,12 +1022,10 @@ pub async fn scroll_at(x: i64, y: i64, down: bool, steps: u32) -> Value {
     }
 }
 
-async fn type_here(text: &str) -> bool {
+pub async fn type_here(text: &str) -> bool {
     #[cfg(windows)]
     {
-        crate::win::send_keys(&crate::win::sendkeys_text(text))
-            .await
-            .ok
+        crate::win::send_unicode_text(text).await.ok
     }
     #[cfg(target_os = "macos")]
     {
@@ -606,21 +1033,27 @@ async fn type_here(text: &str) -> bool {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let o = crate::sys::run(
+        if is_wayland() {
+            if crate::sys::run("wtype", &["--", text], Duration::from_secs(60))
+                .await
+                .ok
+            {
+                return true;
+            }
+            if crate::sys::run("ydotool", &["type", "--", text], Duration::from_secs(60))
+                .await
+                .ok
+            {
+                return true;
+            }
+        }
+        crate::sys::run(
             "xdotool",
             &["type", "--delay", "6", "--", text],
             Duration::from_secs(60),
         )
-        .await;
-        if o.ok {
-            return true;
-        }
-        if is_wayland() {
-            return crate::sys::run("ydotool", &["type", "--", text], Duration::from_secs(60))
-                .await
-                .ok;
-        }
-        false
+        .await
+        .ok
     }
 }
 
@@ -690,6 +1123,77 @@ mod tests {
     fn grid_maps_to_pixels() {
         assert_eq!(grid_to_screen(500.0, 500.0, 1920, 1080), (960, 540));
         assert_eq!(grid_to_screen(2000.0, -5.0, 1920, 1080), (1920, 0));
+    }
+
+    #[test]
+    fn selector_matching_glob_and_duplicate_collapse() {
+        assert!(glob_match("Save*", "Save As..."));
+        assert!(glob_match("item ?", "Item 2"));
+        assert!(!glob_match("Cancel", "Save"));
+        let s = parse_snapshot(&json!({
+            "ok": true, "window": "Table", "app": "app",
+            "elements": [
+                {"key": {"pid": 1, "w": 0, "path": [0]}, "role": "list item", "name": "Row", "rect": [0, 0, 100, 20]},
+                {"key": {"pid": 1, "w": 0, "path": [1]}, "role": "list item", "name": "Row", "rect": [0, 20, 100, 20]},
+                {"key": {"pid": 1, "w": 0, "path": [2]}, "role": "list item", "name": "Row", "rect": [0, 40, 100, 20]},
+                {"key": {"pid": 1, "w": 0, "path": [3]}, "role": "push button", "name": "Save", "automation_id": "btn-save", "rect": [10, 100, 80, 30]}
+            ],
+            "text": []
+        }))
+        .unwrap();
+        let rendered = render(&s, 4_000);
+        assert!(
+            rendered.contains("[1..3] list item \"Row\" ×3"),
+            "{rendered}"
+        );
+        let by_aid = match_selector(
+            &s,
+            &Selector {
+                automation_id: Some("btn-save".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(by_aid.map(|e| e.id), Some(4));
+        let by_glob = match_selector(
+            &s,
+            &Selector {
+                role: "push button".into(),
+                name: Some("sav*".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(by_glob.map(|e| e.id), Some(4));
+    }
+
+    #[test]
+    fn ocr_fusion_dedups_existing_rects() {
+        let mut s = snap();
+        let before = s.elements.len();
+        let ocr = crate::ocr::OcrResult {
+            words: vec![
+                // Overlaps [1] Email at [10,20,200,30]
+                crate::ocr::OcrWord {
+                    text: "Email".into(),
+                    left: 10,
+                    top: 20,
+                    width: 200,
+                    height: 30,
+                },
+                // Distinct canvas button
+                crate::ocr::OcrWord {
+                    text: "Accept".into(),
+                    left: 300,
+                    top: 400,
+                    width: 60,
+                    height: 24,
+                },
+            ],
+            ..Default::default()
+        };
+        fuse_ocr_elements(&mut s, &ocr, (0, 0), 1.0);
+        assert_eq!(s.elements.len(), before + 1);
+        assert!(s.elements.last().unwrap().ocr);
+        assert_eq!(s.elements.last().unwrap().name, "Accept");
     }
 
     #[test]

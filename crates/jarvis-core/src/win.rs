@@ -155,10 +155,22 @@ pub async fn active_window() -> (u64, String) {
     (id.trim().parse().unwrap_or(0), title.trim().to_string())
 }
 
-/// A window's rectangle in physical pixels (DPI-aware, like the screenshot).
+/// A window's rectangle in physical pixels using DWM extended frame bounds (excludes
+/// invisible ~7px resize borders) with Per-Monitor V2 DPI awareness.
 pub async fn window_rect(hwnd: u64) -> Option<[i64; 4]> {
     let script = format!(
-        "Add-Type -Namespace D -Name R -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); [DllImport(\"user32.dll\")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r); public struct RECT {{ public int L; public int T; public int Rt; public int B; }}'; [void][D.R]::SetProcessDPIAware(); $r = New-Object D.R+RECT; if ([D.R]::GetWindowRect([IntPtr]{hwnd}, [ref]$r)) {{ \"$($r.L) $($r.T) $($r.Rt - $r.L) $($r.B - $r.T)\" }}"
+        r#"Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class DarlingRect {{
+  [StructLayout(LayoutKind.Sequential)] public struct RECT {{ public int L, T, R, B; }}
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
+  public static void EnableDpi() {{ try {{ if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); }} catch {{ try {{ SetProcessDPIAware(); }} catch {{}} }} }}
+}}
+'@; [DarlingRect]::EnableDpi(); $r = New-Object DarlingRect+RECT; $ok = ([DarlingRect]::DwmGetWindowAttribute([IntPtr]{hwnd}, 9, [ref]$r, 16) -eq 0); if (-not $ok) {{ $ok = [DarlingRect]::GetWindowRect([IntPtr]{hwnd}, [ref]$r) }}; if ($ok) {{ "$($r.L) $($r.T) $($r.R - $r.L) $($r.B - $r.T)" }}"#
     );
     let o = ps(&script, SHORT).await;
     let n: Vec<i64> = o
@@ -167,6 +179,34 @@ pub async fn window_rect(hwnd: u64) -> Option<[i64; 4]> {
         .filter_map(|x| x.parse().ok())
         .collect();
     (n.len() == 4).then(|| [n[0], n[1], n[2], n[3]])
+}
+
+/// Virtual desktop bounds `(left, top, width, height)` across all monitors (physical px).
+pub fn virtual_screen_sync() -> Option<(i64, i64, u32, u32)> {
+    let script = r#"Add-Type -AssemblyName System.Windows.Forms; Add-Type -Namespace D -Name V -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr v); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'; try { if (-not [D.V]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][D.V]::SetProcessDPIAware() } } catch { try { [void][D.V]::SetProcessDPIAware() } catch {} }; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; "$($b.Left) $($b.Top) $($b.Width) $($b.Height)""#;
+    let out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            &encode_command(script),
+        ])
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    let mut it = s.split_whitespace();
+    Some((
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+    ))
+}
+
+pub fn virtual_screen_origin() -> Option<(i64, i64)> {
+    virtual_screen_sync().map(|(x, y, _, _)| (x, y))
 }
 
 /// minimize, maximize, unmaximize, fullscreen (maximize), close, or raise.
@@ -179,8 +219,9 @@ pub async fn window_cmd(w: &Window, action: &str) -> Out {
         "close" => {
             format!("[void][D.W]::PostMessage([IntPtr]{h}, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)")
         }
+        // Zero-move SendInput lifts Windows' foreground lock before SetForegroundWindow.
         _ => format!(
-            "[void][D.W]::ShowWindow([IntPtr]{h}, 9); [void][D.W]::SetForegroundWindow([IntPtr]{h})"
+            "[void][D.W]::ShowWindow([IntPtr]{h}, 9); {SEND_INPUT_TYPE} [void][DarlingInput]::LiftFocus(); [void][D.W]::SetForegroundWindow([IntPtr]{h})"
         ),
     };
     ps(&format!("{USER32}{body}"), SHORT).await
@@ -355,6 +396,119 @@ pub async fn send_keys(keys: &str) -> Out {
     ps(&script, Duration::from_secs(60)).await
 }
 
+/// Sends arbitrary Unicode text via Win32 `SendInput` (`KEYEVENTF_UNICODE`), handling
+/// UTF-16 surrogate pairs and detecting UIPI blocks against elevated windows.
+pub async fn send_unicode_text(text: &str) -> Out {
+    let units: Vec<String> = text.encode_utf16().map(|u| u.to_string()).collect();
+    let script = format!(
+        "{SEND_INPUT_TYPE} $r = [DarlingInput]::TypeUtf16([ushort[]]@({})); if ($r -lt 0) {{ Write-Error 'Blocked by Windows UIPI: target window is running as Administrator.'; exit 1 }}",
+        units.join(",")
+    );
+    ps(&script, Duration::from_secs(60)).await
+}
+
+/// Translates a key chord string (`ctrl+shift+t`, `super+r`, `Return`) into Win32 VK codes
+/// and sends them via `SendInput` (with `KEYEVENTF_EXTENDEDKEY` and guaranteed key-up).
+pub fn vk_for_key(key: &str) -> Option<(u16, bool)> {
+    let k = key.to_ascii_lowercase();
+    Some(match k.as_str() {
+        "return" | "enter" | "kp_enter" => (0x0D, false),
+        "tab" => (0x09, false),
+        "escape" | "esc" => (0x1B, false),
+        "backspace" => (0x08, false),
+        "delete" | "del" => (0x2E, true),
+        "insert" | "ins" => (0x2D, true),
+        "space" => (0x20, false),
+        "up" => (0x26, true),
+        "down" => (0x28, true),
+        "left" => (0x25, true),
+        "right" => (0x27, true),
+        "home" => (0x24, true),
+        "end" => (0x23, true),
+        "page_up" | "prior" | "pageup" => (0x21, true),
+        "page_down" | "next" | "pagedown" => (0x22, true),
+        "ctrl" | "control" => (0xA2, false),
+        "alt" | "option" => (0xA4, false),
+        "shift" => (0xA0, false),
+        "super" | "win" | "meta" | "cmd" | "command" => (0x5B, true),
+        f if f.len() <= 3 && f.starts_with('f') => {
+            let n: u16 = f[1..].parse().ok()?;
+            if (1..=24).contains(&n) {
+                (0x6F + n, false)
+            } else {
+                return None;
+            }
+        }
+        s if s.len() == 1 => {
+            let ch = s.chars().next()?;
+            if ch.is_ascii_alphanumeric() {
+                (ch.to_ascii_uppercase() as u16, false)
+            } else {
+                match ch {
+                    '-' => (0xBD, false),
+                    '=' => (0xBB, false),
+                    '[' => (0xDB, false),
+                    ']' => (0xDD, false),
+                    '\\' => (0xDC, false),
+                    ';' => (0xBA, false),
+                    '\'' => (0xDE, false),
+                    ',' => (0xBC, false),
+                    '.' => (0xBE, false),
+                    '/' => (0xBF, false),
+                    '`' => (0xC0, false),
+                    _ => return None,
+                }
+            }
+        }
+        _ => return None,
+    })
+}
+
+pub async fn send_combo_native(keys: &str) -> Out {
+    let mut cmds = vec![];
+    for combo in keys.split_whitespace() {
+        let parts: Vec<&str> = combo.split('+').collect();
+        let (mods, key_part) = parts.split_at(parts.len().saturating_sub(1));
+        let Some(main_key) = key_part.first() else {
+            continue;
+        };
+        let mut mv = vec![];
+        for m in mods {
+            let Some((vk, ext)) = vk_for_key(m) else {
+                return send_keys(&sendkeys_combo(keys)).await;
+            };
+            mv.push((vk, ext));
+        }
+        let Some((kvk, kext)) = vk_for_key(main_key) else {
+            return send_keys(&sendkeys_combo(keys)).await;
+        };
+        for (vk, ext) in &mv {
+            cmds.push(format!("([DarlingInput]::Key({vk}, {ext}, $false))"));
+        }
+        cmds.push(format!("([DarlingInput]::Key({kvk}, {kext}, $false))"));
+        cmds.push(format!("([DarlingInput]::Key({kvk}, {kext}, $true))"));
+        for (vk, ext) in mv.iter().rev() {
+            cmds.push(format!("([DarlingInput]::Key({vk}, {ext}, $true))"));
+        }
+    }
+    if cmds.is_empty() {
+        return Out {
+            ok: false,
+            stderr: format!("Unknown keys \"{keys}\""),
+            ..Out::default()
+        };
+    }
+    let checks = cmds
+        .iter()
+        .map(|c| format!("if (-not {c}) {{ $ok = $false }}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let script = format!(
+        "{SEND_INPUT_TYPE} $ok = $true; {checks}; if (-not $ok) {{ Write-Error 'Blocked by Windows UIPI: target window is running as Administrator.'; exit 1 }}"
+    );
+    ps(&script, Duration::from_secs(15)).await
+}
+
 // ---------------------------------------------------------------- notifications, opening, power
 
 pub async fn notify(title: &str, body: &str) -> Out {
@@ -434,10 +588,10 @@ pub async fn kill(name: Option<&str>, pid: Option<i64>) -> Out {
 
 // ---------------------------------------------------------------- screen
 
-/// Captures every monitor to a PNG at `path` (synchronous: called from a blocking task).
+/// Captures every monitor to a PNG at `path` (Per-Monitor V2 DPI-aware).
 pub fn capture_png(path: &std::path::Path) -> std::io::Result<()> {
     let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size); $bmp.Save({}, [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()",
+        "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; Add-Type -Namespace D -Name C -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr v); [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();'; try {{ if (-not [D.C]::SetProcessDpiAwarenessContext([IntPtr](-4))) {{ [void][D.C]::SetProcessDPIAware() }} }} catch {{ try {{ [void][D.C]::SetProcessDPIAware() }} catch {{}} }}; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size); $bmp.Save({}, [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()",
         quote(&path.to_string_lossy())
     );
     let status = std::process::Command::new("powershell")
@@ -559,8 +713,8 @@ pub fn say_script(text: &str, male: bool) -> String {
 const UIA: &str = r#"
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-Add-Type -Namespace D -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();'
-[void][D.Dpi]::SetProcessDPIAware()
+Add-Type -Namespace D -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr v); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();'
+try { if (-not [D.Dpi]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][D.Dpi]::SetProcessDPIAware() } } catch { try { [void][D.Dpi]::SetProcessDPIAware() } catch {} }
 $AE = [System.Windows.Automation.AutomationElement]
 $Scope = [System.Windows.Automation.TreeScope]
 $Keep = @('Button','CheckBox','ComboBox','Edit','Hyperlink','ListItem','MenuItem','RadioButton','Slider','Spinner','TabItem','TreeItem','SplitButton','DataItem','Document')
@@ -578,41 +732,66 @@ function Win($q) {
 function ReadWin($a) {
   $w = Win $a.window
   if (-not $w) { return @{ ok = $false; error = "No window matches `"$($a.window)`"." } }
-  $cr = New-Object System.Windows.Automation.CacheRequest
-  foreach ($p in @($AE::NameProperty, $AE::ControlTypeProperty, $AE::BoundingRectangleProperty, $AE::IsOffscreenProperty, $AE::IsEnabledProperty, $AE::HasKeyboardFocusProperty, $AE::IsPasswordProperty, $AE::IsKeyboardFocusableProperty)) { $cr.Add($p) }
-  $cr.Add([System.Windows.Automation.ValuePattern]::Pattern)
-  $cr.Add([System.Windows.Automation.TogglePattern]::Pattern)
-  $cr.Push()
-  try { $found = $w.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition) } finally { $cr.Pop() }
+  $budgetMs = 5000
+  if ($a.budget) { $budgetMs = [Math]::Max(1000, [Math]::Min(10000, [int]([double]$a.budget * 1000))) }
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
   $hwnd = $w.Current.NativeWindowHandle
   $els = New-Object System.Collections.ArrayList
   $text = New-Object System.Collections.ArrayList
-  $tlen = 0
-  foreach ($e in $found) {
-    if ($els.Count -ge 300) { break }
-    $c = $e.Cached
-    if ($c.IsOffscreen) { continue }
-    $type = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
-    $name = "$($c.Name)".Trim()
-    if ($Keep -contains $type -or ($c.IsKeyboardFocusable -and $name -and $type -ne 'Pane' -and $type -ne 'Window')) {
-      if (-not $name -and $type -ne 'Edit' -and $type -ne 'Document') { continue }
-      $states = @()
-      if ($c.HasKeyboardFocus) { $states += 'focused' }
-      if (-not $c.IsEnabled) { $states += 'disabled' }
-      $el = @{ key = @{ hwnd = [int64]$hwnd; rid = @($e.GetRuntimeId()) }; role = $type.ToLower(); name = $name.Substring(0, [Math]::Min(120, $name.Length)); states = $states; rect = (Rect $c.BoundingRectangle) }
-      if ($c.IsPassword) { $el.value = '(hidden)'; $el.secret = $true }
-      elseif ($type -eq 'Edit' -or $type -eq 'ComboBox') {
-        $vp = $null
-        if ($e.TryGetCachedPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { $v = "$($vp.Cached.Value)"; $el.value = $v.Substring(0, [Math]::Min(200, $v.Length)) }
-      }
-      $tp = $null
-      if ($e.TryGetCachedPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) { if ("$($tp.Cached.ToggleState)" -eq 'On') { $el.states += 'checked' } }
-      [void]$els.Add($el)
-    } elseif ($Texty -contains $type -and $name -and $tlen -lt 2500) {
-      [void]$text.Add($name.Substring(0, [Math]::Min(300, $name.Length))); $tlen += $name.Length
+  $tlen = 0; $nodes = 0; $partial = $false
+  $stack = New-Object System.Collections.Stack
+  $stack.Push(@{ el = $w; depth = 0 })
+  while ($stack.Count -gt 0) {
+    if ($els.Count -ge 300 -or $nodes -ge 4000 -or $sw.ElapsedMilliseconds -gt $budgetMs) { $partial = $true; break }
+    $cur = $stack.Pop()
+    $e = $cur.el; $d = $cur.depth
+    $nodes++
+    if ($d -gt 0) {
+      try {
+        if (-not $e.Current.IsOffscreen) {
+          $type = $e.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+          $name = "$($e.Current.Name)".Trim()
+          $aid = "$($e.Current.AutomationId)".Trim()
+          $cls = "$($e.Current.ClassName)".Trim()
+          if ($Keep -contains $type -or ($e.Current.IsKeyboardFocusable -and $name -and $type -ne 'Pane' -and $type -ne 'Window')) {
+            if ($name -or $type -eq 'Edit' -or $type -eq 'Document') {
+              $states = @()
+              if ($e.Current.HasKeyboardFocus) { $states += 'focused' }
+              if (-not $e.Current.IsEnabled) { $states += 'disabled' }
+              $el = @{ key = @{ hwnd = [int64]$hwnd; rid = @($e.GetRuntimeId()) }; role = $type.ToLower(); name = $name.Substring(0, [Math]::Min(120, $name.Length)); states = $states; rect = (Rect $e.Current.BoundingRectangle); on_screen = $true }
+              if ($aid) { $el.automation_id = $aid.Substring(0, [Math]::Min(120, $aid.Length)) }
+              if ($cls) { $el.class_name = $cls.Substring(0, [Math]::Min(120, $cls.Length)) }
+              if ($e.Current.IsPassword) { $el.value = '(hidden)'; $el.secret = $true }
+              elseif ($type -eq 'Edit' -or $type -eq 'ComboBox') {
+                $vp = $null
+                if ($e.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { $v = "$($vp.Current.Value)"; $el.value = $v.Substring(0, [Math]::Min(200, $v.Length)) }
+              } elseif ($type -eq 'Slider' -or $type -eq 'Spinner') {
+                $rp = $null
+                if ($e.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern, [ref]$rp)) { $el.value = "$($rp.Current.Value)" }
+              }
+              $tp = $null
+              if ($e.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) { if ("$($tp.Current.ToggleState)" -eq 'On') { $el.states += 'checked' } }
+              $ec = $null
+              if ($e.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$ec)) { if ("$($ec.Current.ExpandCollapseState)" -eq 'Expanded') { $el.states += 'expanded' } }
+              [void]$els.Add($el)
+            }
+          } elseif ($Texty -contains $type -and $name -and $tlen -lt 2500) {
+            [void]$text.Add($name.Substring(0, [Math]::Min(300, $name.Length))); $tlen += $name.Length
+          }
+        }
+      } catch {}
+    }
+    if ($d -lt 32) {
+      try {
+        $ch = $walker.GetFirstChild($e)
+        $kids = New-Object System.Collections.ArrayList
+        while ($ch -ne $null -and $kids.Count -lt 200) { [void]$kids.Add($ch); try { $ch = $walker.GetNextSibling($ch) } catch { break } }
+        for ($i = $kids.Count - 1; $i -ge 0; $i--) { $stack.Push(@{ el = $kids[$i]; depth = $d + 1 }) }
+      } catch {}
     }
   }
-  return @{ ok = $true; window = $w.Current.Name; app = $w.Current.ClassName; elements = @($els); text = @($text); partial = $false }
+  return @{ ok = $true; window = $w.Current.Name; app = $w.Current.ClassName; elements = @($els); text = @($text); partial = $partial }
 }
 function FindEl($key) {
   $w = $AE::FromHandle([IntPtr][int64]$key.hwnd)
@@ -623,8 +802,11 @@ function ActOn($a) {
   try { $e = FindEl $a.key } catch { $e = $null }
   if (-not $e) { return @{ ok = $false; error = 'That control is gone; the window changed. Read it again.' } }
   $name = "$($e.Current.Name)".Trim()
-  if ($a.expect.name -and $name.Substring(0, [Math]::Min(120, $name.Length)) -ne $a.expect.name) { return @{ ok = $false; error = 'The window changed since it was read. Read it again.' } }
-  $out = @{ ok = $true; name = $name; role = ($e.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '').ToLower() }
+  $role = ($e.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '').ToLower()
+  if (($a.expect.role -and $role -ne $a.expect.role) -or ($a.expect.name -and $name.Substring(0, [Math]::Min(120, $name.Length)) -ne $a.expect.name)) {
+    return @{ ok = $false; error = 'The window changed since it was read. Read it again.' }
+  }
+  $out = @{ ok = $true; name = $name; role = $role }
   $p = $null
   switch ($a.op) {
     'click' {
@@ -634,17 +816,52 @@ function ActOn($a) {
       elseif ($e.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$p)) { $p.Expand(); $out.via = 'expand' }
       else { $out.ok = $false; $out.via = 'none'; $out.rect = (Rect $e.Current.BoundingRectangle) }
     }
+    'toggle' {
+      if ($e.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) {
+        $isOn = ("$($p.Current.ToggleState)" -eq 'On')
+        if ($null -ne $a.checked -and [bool]$a.checked -eq $isOn) { $out.via = 'noop' } else { $p.Toggle(); $out.via = 'toggle' }
+      } else { $out.ok = $false; $out.via = 'none'; $out.rect = (Rect $e.Current.BoundingRectangle) }
+    }
+    'select' {
+      $label = "$($a.text)".Trim()
+      if ($label) {
+        $items = $e.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $label)))
+        $didSel = $false
+        foreach ($it in $items) {
+          if ($it.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select(); $didSel = $true; break }
+        }
+        if ($didSel) { $out.via = 'select' } else { $out.ok = $false; $out.via = 'none'; $out.rect = (Rect $e.Current.BoundingRectangle) }
+      } elseif ($e.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select(); $out.via = 'select' }
+      else { $out.ok = $false; $out.via = 'none'; $out.rect = (Rect $e.Current.BoundingRectangle) }
+    }
+    'expand' {
+      if ($e.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$p)) { $p.Expand(); $out.via = 'expand' }
+      else { $out.ok = $false; $out.via = 'none'; $out.rect = (Rect $e.Current.BoundingRectangle) }
+    }
+    'collapse' {
+      if ($e.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$p)) { $p.Collapse(); $out.via = 'collapse' }
+      else { $out.ok = $false; $out.via = 'none'; $out.rect = (Rect $e.Current.BoundingRectangle) }
+    }
+    'set_value' {
+      if ($e.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern, [ref]$p)) {
+        $p.SetValue([double]$a.value); $out.value = $p.Current.Value; $out.via = 'range'
+      } else { $out.ok = $false; $out.via = 'none'; $out.rect = (Rect $e.Current.BoundingRectangle) }
+    }
+    'scroll_into_view' {
+      if ($e.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$p)) { $p.ScrollIntoView(); $out.via = 'scroll_item' }
+      else { $out.ok = $false; $out.via = 'none'; $out.rect = (Rect $e.Current.BoundingRectangle) }
+    }
     'focus' { $e.SetFocus(); $out.via = 'focus' }
     'set_text' {
       if ($e.Current.IsPassword) { return @{ ok = $false; error = 'Darling never types into password fields; ask the user to type it.' } }
       if ($e.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) {
-        $p.SetValue([string]$a.text); Start-Sleep -Milliseconds 150
+        $p.SetValue([string]$a.text); Start-Sleep -Milliseconds 120
         $out.value = "$($p.Current.Value)"; $out.ok = ($out.value -eq [string]$a.text); $out.via = 'value'
       } else { $out.ok = $false; $out.via = 'none'; $out.rect = (Rect $e.Current.BoundingRectangle) }
     }
     default { return @{ ok = $false; error = "unknown op $($a.op)" } }
   }
-  Start-Sleep -Milliseconds 250
+  Start-Sleep -Milliseconds 150
   return $out
 }
 try {
@@ -661,26 +878,119 @@ pub fn uia_script(cmd: &str, args_json: &str) -> String {
     )
 }
 
-const MOUSE: &str = r#"Add-Type -Namespace D -Name M -MemberDefinition '
-[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-[DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, System.UIntPtr e);
-'; [void][D.M]::SetProcessDPIAware();"#;
+const SEND_INPUT_TYPE: &str = r#"Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class DarlingInput {
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public UIntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public UIntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION u; }
+  [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] i, int sz);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);
+  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+  static readonly UIntPtr TAG = new UIntPtr(0x4441524Cu);
+  public static void EnableDpi() { try { if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); } catch { try { SetProcessDPIAware(); } catch {} } }
+  static int NormX(int x) { int vx = GetSystemMetrics(76); int vw = Math.Max(1, GetSystemMetrics(78)); return (int)(((long)(x - vx) * 65535L + vw / 2) / Math.Max(1, vw - 1)); }
+  static int NormY(int y) { int vy = GetSystemMetrics(77); int vh = Math.Max(1, GetSystemMetrics(79)); return (int)(((long)(y - vy) * 65535L + vh / 2) / Math.Max(1, vh - 1)); }
+  static INPUT MoveEvt(int x, int y) { var i = new INPUT(); i.type = 0; i.u.mi.dx = NormX(x); i.u.mi.dy = NormY(y); i.u.mi.dwFlags = 0x0001 | 0x8000 | 0x4000; i.u.mi.dwExtraInfo = TAG; return i; }
+  static INPUT BtnEvt(uint flags, uint data) { var i = new INPUT(); i.type = 0; i.u.mi.dwFlags = flags; i.u.mi.mouseData = data; i.u.mi.dwExtraInfo = TAG; return i; }
+  public static bool LiftFocus() { var arr = new INPUT[1]; arr[0].type = 0; arr[0].u.mi.dwFlags = 0x0001; return SendInput(1, arr, Marshal.SizeOf(typeof(INPUT))) == 1; }
+  public static bool MoveTo(int x, int y) { EnableDpi(); var a = new[] { MoveEvt(x, y) }; return SendInput(1, a, Marshal.SizeOf(typeof(INPUT))) == 1; }
+  public static bool Click(int x, int y, string btn, bool dbl) {
+    EnableDpi();
+    uint dn = 0x0002, up = 0x0004;
+    if (btn == "right") { dn = 0x0008; up = 0x0010; }
+    else if (btn == "middle") { dn = 0x0020; up = 0x0040; }
+    int reps = dbl ? 2 : 1;
+    var list = new System.Collections.Generic.List<INPUT>();
+    list.Add(MoveEvt(x, y));
+    for (int r = 0; r < reps; r++) { list.Add(BtnEvt(dn, 0)); list.Add(BtnEvt(up, 0)); }
+    var arr = list.ToArray();
+    return SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(INPUT))) == arr.Length;
+  }
+  public static bool Drag(int x1, int y1, int x2, int y2) {
+    EnableDpi();
+    var list = new System.Collections.Generic.List<INPUT>();
+    list.Add(MoveEvt(x1, y1));
+    list.Add(BtnEvt(0x0002, 0));
+    for (int s = 1; s <= 10; s++) { list.Add(MoveEvt(x1 + (x2 - x1) * s / 10, y1 + (y2 - y1) * s / 10)); }
+    list.Add(BtnEvt(0x0004, 0));
+    var arr = list.ToArray();
+    return SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(INPUT))) == arr.Length;
+  }
+  public static bool Scroll(int x, int y, int dx, int dy) {
+    EnableDpi();
+    var list = new System.Collections.Generic.List<INPUT>();
+    list.Add(MoveEvt(x, y));
+    if (dy != 0) list.Add(BtnEvt(0x0800, unchecked((uint)dy)));
+    if (dx != 0) list.Add(BtnEvt(0x1000, unchecked((uint)dx)));
+    var arr = list.ToArray();
+    return SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(INPUT))) == arr.Length;
+  }
+  public static bool Key(ushort vk, bool ext, bool up) {
+    var i = new INPUT(); i.type = 1; i.u.ki.wVk = vk;
+    i.u.ki.dwFlags = (ext ? 1u : 0u) | (up ? 2u : 0u); i.u.ki.dwExtraInfo = TAG;
+    var arr = new[] { i };
+    return SendInput(1, arr, Marshal.SizeOf(typeof(INPUT))) == 1;
+  }
+  public static int TypeUtf16(ushort[] units) {
+    var list = new System.Collections.Generic.List<INPUT>(units.Length * 2);
+    foreach (var u in units) {
+      var dn = new INPUT(); dn.type = 1; dn.u.ki.wScan = u; dn.u.ki.dwFlags = 4u; dn.u.ki.dwExtraInfo = TAG;
+      var up = new INPUT(); up.type = 1; up.u.ki.wScan = u; up.u.ki.dwFlags = 4u | 2u; up.u.ki.dwExtraInfo = TAG;
+      list.Add(dn); list.Add(up);
+    }
+    if (list.Count == 0) return 0;
+    var arr = list.ToArray();
+    uint sent = SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(INPUT)));
+    return sent == arr.Length ? (int)sent : -1;
+  }
+}
+'@;"#;
 
-/// A left click at physical screen pixels.
-pub async fn click_at(x: i64, y: i64) -> Out {
+/// Clicks at physical screen pixels via `SendInput` (VirtualDesk + UIPI detection).
+pub async fn mouse_button_at(x: i64, y: i64, button: &str, double: bool) -> Out {
     let script = format!(
-        "{MOUSE} [void][D.M]::SetCursorPos({x}, {y}); Start-Sleep -Milliseconds 40; [D.M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [D.M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)"
+        "{SEND_INPUT_TYPE} if (-not [DarlingInput]::Click({x}, {y}, {}, {})) {{ Write-Error 'Blocked by Windows UIPI: target window is running as Administrator.'; exit 1 }}",
+        quote(button),
+        if double { "$true" } else { "$false" }
     );
     ps(&script, Duration::from_secs(10)).await
 }
 
-/// The mouse wheel at a point; `delta` is in wheel units (120 per notch, negative = down).
+pub async fn click_at(x: i64, y: i64) -> Out {
+    mouse_button_at(x, y, "left", false).await
+}
+
+pub async fn hover_at(x: i64, y: i64) -> Out {
+    ps(
+        &format!("{SEND_INPUT_TYPE} [void][DarlingInput]::MoveTo({x}, {y})"),
+        Duration::from_secs(10),
+    )
+    .await
+}
+
+pub async fn drag_points(x1: i64, y1: i64, x2: i64, y2: i64) -> Out {
+    ps(
+        &format!("{SEND_INPUT_TYPE} if (-not [DarlingInput]::Drag({x1}, {y1}, {x2}, {y2})) {{ Write-Error 'Blocked by Windows UIPI: target window is running as Administrator.'; exit 1 }}"),
+        Duration::from_secs(10),
+    )
+    .await
+}
+
+/// The mouse wheel at a point; `dx`/`dy` are in wheel units (120 per notch, negative `dy` = down).
+pub async fn scroll_xy(x: i64, y: i64, dx: i32, dy: i32) -> Out {
+    ps(
+        &format!("{SEND_INPUT_TYPE} [void][DarlingInput]::Scroll({x}, {y}, {dx}, {dy})"),
+        Duration::from_secs(10),
+    )
+    .await
+}
+
 pub async fn scroll_at(x: i64, y: i64, delta: i32) -> Out {
-    let script = format!(
-        "{MOUSE} [void][D.M]::SetCursorPos({x}, {y}); [D.M]::mouse_event(0x0800, 0, 0, {delta}, [UIntPtr]::Zero)"
-    );
-    ps(&script, Duration::from_secs(10)).await
+    scroll_xy(x, y, 0, delta).await
 }
 
 #[cfg(test)]

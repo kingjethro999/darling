@@ -173,39 +173,64 @@ def state_names(ss):
     return out
 
 
-def describe(a, role, name, ss, key):
+def rects_intersect(a, b):
+    if not a or not b:
+        return True
+    return a[0] < b[0] + b[2] and a[0] + a[2] > b[0] and a[1] < b[1] + b[3] and a[1] + a[3] > b[1]
+
+
+def attrs_of(a):
+    raw = safe(a.get_attributes, None)
+    return raw if isinstance(raw, dict) else {}
+
+
+def describe(a, role, name, ss, key, win_rect=None):
     acts = [x for x in actions(a) if x]
+    rect = extents(a)
+    attrs = attrs_of(a)
+    auto_id = attrs.get("id") or attrs.get("html-id") or ""
+    cls = attrs.get("class") or ""
+    placeholder = attrs.get("placeholder-text") or ""
     el = {
         "key": key,
         "role": role,
         "name": name[:120],
         "states": state_names(ss),
-        "rect": extents(a),
-        "actions": acts[:4],
+        "rect": rect,
+        "actions": acts[:6],
+        "on_screen": rects_intersect(rect, win_rect) if rect and win_rect else True,
     }
+    if auto_id:
+        el["automation_id"] = str(auto_id)[:120]
+    if cls:
+        el["class_name"] = str(cls)[:120]
+    if placeholder:
+        el["placeholder"] = str(placeholder)[:120]
     if role == "password text":
         el["value"] = "(hidden)"
         el["secret"] = True
+    elif role in ("slider", "spin button"):
+        v = safe(a.get_current_value)
+        if v is not None:
+            el["value"] = str(v)
+        else:
+            el["value"] = text_of(a)[:200]
     elif ss.contains(S.EDITABLE) or role in (
         "entry",
         "text",
         "search box",
         "combo box",
-        "spin button",
     ):
         el["value"] = text_of(a)[:200]
     elif role == "terminal":
         el["value"] = text_tail(a).rstrip()
-    elif role in ("slider", "spin button"):
-        v = safe(a.get_current_value)
-        if v is not None:
-            el["value"] = str(v)
     return el
 
 
 def walk(window, deadline):
     elements, texts, seen = [], [], [0]
     tlen = [0]
+    win_rect = extents(window)
 
     def visit(node, path, depth):
         if (
@@ -242,7 +267,7 @@ def walk(window, deadline):
                 or role in ("entry", "text", "password text", "search box", "combo box")
                 or ss.contains(S.EDITABLE)
             ):
-                elements.append(describe(c, role, name, ss, p))
+                elements.append(describe(c, role, name, ss, p, win_rect))
             elif role in TEXT_ROLES and tlen[0] < MAX_TEXT:
                 t = name or (
                     text_of(c) if role not in ("document web", "section") else ""
@@ -347,22 +372,112 @@ def act(args):
             out["value"] = got[:200]
             out["ok"] = got == text
             out["via"] = "editable-text"
+    elif op == "toggle":
+        ss0 = safe(node.get_state_set)
+        want_checked = args.get("checked")
+        already = bool(ss0 and ss0.contains(S.CHECKED))
+        if want_checked is not None and bool(want_checked) == already:
+            out["via"] = "noop"
+        else:
+            names = actions(node)
+            for pref in ("toggle", "click", "press", "activate", "select"):
+                if pref in names:
+                    out["ok"] = bool(safe(lambda: node.do_action(names.index(pref)), False))
+                    out["via"] = pref
+                    break
+            else:
+                out["ok"] = False
+                out["via"] = "none"
+                out["rect"] = extents(node)
+    elif op == "select":
+        label = str(args.get("text") or "").strip().lower()
+        selected = False
+        if label:
+            n = safe(node.get_child_count, 0) or 0
+            for i in range(min(n, 200)):
+                ch = safe(lambda k=i: node.get_child_at_index(k))
+                cname = (safe(ch.get_name, "") or "").strip().lower() if ch else ""
+                if ch and label in cname:
+                    names = actions(ch)
+                    if names:
+                        selected = bool(safe(lambda: ch.do_action(0), False))
+                    if not selected:
+                        selected = bool(safe(lambda: node.select_child(i), False))
+                    break
+        if selected:
+            out["via"] = "select"
+        else:
+            names = actions(node)
+            if "select" in names:
+                out["ok"] = bool(safe(lambda: node.do_action(names.index("select")), False))
+                out["via"] = "select-action"
+            else:
+                out["ok"] = False
+                out["via"] = "none"
+                out["rect"] = extents(node)
+    elif op in ("expand", "collapse"):
+        names = actions(node)
+        want_names = (op, "toggle", "open", "click", "press") if op == "expand" else (op, "toggle", "close", "click", "press")
+        for pref in want_names:
+            if pref in names:
+                out["ok"] = bool(safe(lambda: node.do_action(names.index(pref)), False))
+                out["via"] = pref
+                break
+        else:
+            out["ok"] = False
+            out["via"] = "none"
+            out["rect"] = extents(node)
+    elif op == "set_value":
+        val = args.get("value")
+        try:
+            num = float(val)
+            out["ok"] = bool(safe(lambda: node.set_current_value(num), False))
+            out["via"] = "value"
+            out["value"] = num
+        except Exception:
+            out["ok"] = False
+            out["error"] = "set_value requires a numeric value."
+    elif op == "scroll_into_view":
+        scroll_type = getattr(Atspi.ScrollType, "ANYWHERE", 6)
+        ok = safe(lambda: node.scroll_to(scroll_type), None)
+        out["ok"] = bool(ok) if ok is not None else False
+        out["via"] = "scroll_to"
     elif op == "rect":
         out["rect"] = extents(node)
     else:
         return {"ok": False, "error": f"unknown op {op}"}
-    time.sleep(0.25)
+    time.sleep(0.15)
     ss = safe(node.get_state_set)
     if ss is not None:
         out["states"] = state_names(ss)
     return out
 
 
+def list_windows():
+    out = []
+    for app, j, w in windows():
+        ss = safe(w.get_state_set)
+        pid = safe(app.get_process_id, 0) or 0
+        out.append({
+            "id": f"0x{((pid << 8) + j):x}",
+            "class": safe(app.get_name, "") or "",
+            "title": safe(w.get_name, "") or "",
+            "active": bool(ss and ss.contains(S.ACTIVE)),
+            "rect": extents(w),
+        })
+    return {"ok": True, "windows": out}
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "read"
     args = json.loads(sys.argv[2]) if len(sys.argv) > 2 else {}
     try:
-        res = read(args) if cmd == "read" else act(args)
+        if cmd == "read":
+            res = read(args)
+        elif cmd == "windows":
+            res = list_windows()
+        else:
+            res = act(args)
     except Exception as e:  # never a traceback on stdout
         res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
     print(json.dumps(res))

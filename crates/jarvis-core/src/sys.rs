@@ -131,10 +131,26 @@ pub async fn windows() -> Vec<Window> {
     return crate::mac::windows().await;
     let o = run("wmctrl", &["-lx"], SHORT).await;
     if o.ok {
-        parse_wmctrl(&o.stdout)
-    } else {
-        vec![]
+        let mut ws = parse_wmctrl(&o.stdout);
+        if !ws.is_empty() || !crate::ui::is_wayland() {
+            return ws;
+        }
+        ws.extend(
+            crate::ui::atspi_windows()
+                .await
+                .into_iter()
+                .map(|(w, _, _)| w),
+        );
+        return ws;
     }
+    if crate::ui::is_wayland() {
+        return crate::ui::atspi_windows()
+            .await
+            .into_iter()
+            .map(|(w, _, _)| w)
+            .collect();
+    }
+    vec![]
 }
 
 pub fn match_windows(wins: &[Window], q: &str) -> Vec<Window> {
@@ -163,7 +179,17 @@ pub async fn window_rect(w: &Window) -> Option<[i64; 4]> {
         SHORT,
     )
     .await;
-    parse_geometry(&o.stdout)
+    if let Some(r) = parse_geometry(&o.stdout) {
+        return Some(r);
+    }
+    if crate::ui::is_wayland() {
+        return crate::ui::atspi_windows()
+            .await
+            .into_iter()
+            .find(|(aw, _, _)| aw.title == w.title || aw.id == w.id)
+            .and_then(|(_, _, r)| r);
+    }
+    None
 }
 
 /// `xdotool getwindowgeometry --shell` → [x, y, w, h].
@@ -198,6 +224,17 @@ pub async fn active_window() -> (u64, String) {
     return crate::mac::active_window().await;
     let id = run("xdotool", &["getactivewindow"], SHORT).await;
     let name = run("xdotool", &["getactivewindow", "getwindowname"], SHORT).await;
+    if name.ok && !name.stdout.trim().is_empty() {
+        return (id.stdout.parse().unwrap_or(0), name.stdout);
+    }
+    if crate::ui::is_wayland()
+        && let Some((w, _, _)) = crate::ui::atspi_windows()
+            .await
+            .into_iter()
+            .find(|(_, active, _)| *active)
+    {
+        return (w.xid(), w.title);
+    }
     (id.stdout.parse().unwrap_or(0), name.stdout)
 }
 

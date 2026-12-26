@@ -8,5 +8,7 @@
   <string>Darling listens for "Hey Darling" on this Mac, and to what you say after it.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>Darling controls the apps you ask it to: windows, music, keys and notifications.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Darling reads what is on your screen when you ask about it or automate an app.</string>
 </dict>
 </plist>

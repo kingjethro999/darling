@@ -510,7 +510,55 @@ pub async fn processes(sort_mem: bool, limit: usize) -> Value {
     json!({ "ok": o.ok, "processes": parse_ps(&o.stdout, limit) })
 }
 
+/// Main display Retina backing scale factor (e.g. `2.0` on Retina, `1.0` otherwise).
+pub fn backing_scale() -> f64 {
+    static SCALE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *SCALE.get_or_init(|| {
+        let out = std::process::Command::new("osascript")
+            .args([
+                "-l",
+                "JavaScript",
+                "-e",
+                "ObjC.import('AppKit'); String($.NSScreen.mainScreen.backingScaleFactor || 1.0);",
+            ])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        out.parse::<f64>()
+            .ok()
+            .filter(|&s| s.is_finite() && s >= 1.0 && s <= 4.0)
+            .unwrap_or(1.0)
+    })
+}
+
+/// Checks macOS Accessibility and Screen Recording TCC permissions.
+pub async fn tcc_status() -> Value {
+    let o = jxa(
+        "ObjC.import('ApplicationServices'); ObjC.import('CoreGraphics'); \
+         JSON.stringify({ accessibility: !!$.AXIsProcessTrusted(), screen_recording: !!$.CGPreflightScreenCaptureAccess() });",
+    )
+    .await;
+    serde_json::from_str(o.stdout.trim())
+        .unwrap_or_else(|_| json!({ "accessibility": false, "screen_recording": false }))
+}
+
 pub fn capture_png(path: &Path) -> std::io::Result<()> {
+    let preflight = std::process::Command::new("osascript")
+        .args([
+            "-l",
+            "JavaScript",
+            "-e",
+            "ObjC.import('CoreGraphics'); $.CGPreflightScreenCaptureAccess() ? '1' : '0';",
+        ])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    if preflight.as_deref() == Some("0") {
+        return Err(std::io::Error::other(
+            "Screen Recording permission is not granted (allow Darling under System Settings > Privacy & Security > Screen Recording, then restart Darling).",
+        ));
+    }
     let st = std::process::Command::new("screencapture")
         .args(["-x", "-t", "png"])
         .arg(path)
@@ -519,7 +567,7 @@ pub fn capture_png(path: &Path) -> std::io::Result<()> {
         Ok(())
     } else {
         Err(std::io::Error::other(
-            "screencapture failed (allow Darling under System Settings › Privacy & Security › Screen Recording)",
+            "screencapture failed (allow Darling under System Settings > Privacy & Security > Screen Recording)",
         ))
     }
 }
@@ -614,8 +662,29 @@ pub fn combo_script(keys: &str) -> Option<String> {
 }
 
 pub async fn send_text(text: &str) -> Out {
-    let o = osa(&keystroke_script(text)).await;
-    with_explained(o)
+    // Prefer CoreGraphics Unicode injection (no AppleScript Automation TCC or layout bugs).
+    let text_lit = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+    let jxa_script = format!(
+        "ObjC.import('CoreGraphics');\
+         const src = $.CGEventSourceCreate($.kCGEventSourceStatePrivate);\
+         const s = {text_lit};\
+         const units = []; for (let i = 0; i < s.length; i++) units.push(s.charCodeAt(i));\
+         for (let i = 0; i < units.length; i += 16) {{\
+           const chunk = units.slice(i, i + 16);\
+           const dn = $.CGEventCreateKeyboardEvent(src, 0, true);\
+           const up = $.CGEventCreateKeyboardEvent(src, 0, false);\
+           $.CGEventSetFlags(dn, 0); $.CGEventSetFlags(up, 0);\
+           $.CGEventKeyboardSetUnicodeString(dn, chunk.length, chunk);\
+           $.CGEventKeyboardSetUnicodeString(up, chunk.length, chunk);\
+           $.CGEventPost($.kCGHIDEventTap, dn);\
+           $.CGEventPost($.kCGHIDEventTap, up);\
+         }};"
+    );
+    let o = jxa(&jxa_script).await;
+    if o.ok {
+        return o;
+    }
+    with_explained(osa(&keystroke_script(text)).await)
 }
 
 pub async fn send_combo(keys: &str) -> Out {
@@ -664,31 +733,95 @@ pub fn power_command(action: &str) -> Option<(&'static str, Vec<&'static str>)> 
     })
 }
 
-/// Clicks (or scrolls) at a screen point through Core Graphics from JavaScript for
-/// Automation.
+/// CoreGraphics mouse event script with private event source and explicit flag reset.
 pub fn click_jxa(x: i64, y: i64) -> String {
+    mouse_action_jxa(x, y, "left", false)
+}
+
+pub fn mouse_action_jxa(x: i64, y: i64, button: &str, double: bool) -> String {
+    let (dn, up, btn) = match button {
+        "right" => (
+            "$.kCGEventRightMouseDown",
+            "$.kCGEventRightMouseUp",
+            "$.kCGMouseButtonRight",
+        ),
+        "middle" => (
+            "$.kCGEventOtherMouseDown",
+            "$.kCGEventOtherMouseUp",
+            "$.kCGMouseButtonCenter",
+        ),
+        _ => (
+            "$.kCGEventLeftMouseDown",
+            "$.kCGEventLeftMouseUp",
+            "$.kCGMouseButtonLeft",
+        ),
+    };
+    let second = if double {
+        format!(
+            "const d2 = $.CGEventCreateMouseEvent(src, {dn}, p, {btn}); $.CGEventSetFlags(d2, 0); $.CGEventSetIntegerValueField(d2, $.kCGMouseEventClickState, 2); $.CGEventPost($.kCGHIDEventTap, d2);\
+             const u2 = $.CGEventCreateMouseEvent(src, {up}, p, {btn}); $.CGEventSetFlags(u2, 0); $.CGEventSetIntegerValueField(u2, $.kCGMouseEventClickState, 2); $.CGEventPost($.kCGHIDEventTap, u2);"
+        )
+    } else {
+        String::new()
+    };
     format!(
         "ObjC.import('CoreGraphics');\
+         const src = $.CGEventSourceCreate($.kCGEventSourceStatePrivate);\
          const p = {{x: {x}, y: {y}}};\
-         $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, p, $.kCGMouseButtonLeft));\
-         $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, p, $.kCGMouseButtonLeft));\
-         $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, p, $.kCGMouseButtonLeft));"
+         const mv = $.CGEventCreateMouseEvent(src, $.kCGEventMouseMoved, p, {btn}); $.CGEventSetFlags(mv, 0); $.CGEventPost($.kCGHIDEventTap, mv);\
+         const d1 = $.CGEventCreateMouseEvent(src, {dn}, p, {btn}); $.CGEventSetFlags(d1, 0); $.CGEventSetIntegerValueField(d1, $.kCGMouseEventClickState, 1); $.CGEventPost($.kCGHIDEventTap, d1);\
+         const u1 = $.CGEventCreateMouseEvent(src, {up}, p, {btn}); $.CGEventSetFlags(u1, 0); $.CGEventSetIntegerValueField(u1, $.kCGMouseEventClickState, 1); $.CGEventPost($.kCGHIDEventTap, u1);\
+         {second}"
     )
+}
+
+pub async fn mouse_button_at(x: i64, y: i64, button: &str, double: bool) -> Out {
+    with_explained(jxa(&mouse_action_jxa(x, y, button, double)).await)
 }
 
 pub async fn click_at(x: i64, y: i64) -> Out {
-    with_explained(jxa(&click_jxa(x, y)).await)
+    mouse_button_at(x, y, "left", false).await
 }
 
-pub async fn scroll_at(x: i64, y: i64, lines: i32) -> Out {
+pub async fn hover_at(x: i64, y: i64) -> Out {
     with_explained(
         jxa(&format!(
-            "ObjC.import('CoreGraphics');\
-             $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, {{x: {x}, y: {y}}}, $.kCGMouseButtonLeft));\
-             $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 1, {lines}));"
+            "ObjC.import('CoreGraphics'); const src = $.CGEventSourceCreate($.kCGEventSourceStatePrivate); const mv = $.CGEventCreateMouseEvent(src, $.kCGEventMouseMoved, {{x: {x}, y: {y}}}, $.kCGMouseButtonLeft); $.CGEventSetFlags(mv, 0); $.CGEventPost($.kCGHIDEventTap, mv);"
         ))
         .await,
     )
+}
+
+pub async fn drag_points(x1: i64, y1: i64, x2: i64, y2: i64) -> Out {
+    with_explained(
+        jxa(&format!(
+            "ObjC.import('CoreGraphics');\
+             const src = $.CGEventSourceCreate($.kCGEventSourceStatePrivate);\
+             const dn = $.CGEventCreateMouseEvent(src, $.kCGEventLeftMouseDown, {{x: {x1}, y: {y1}}}, $.kCGMouseButtonLeft); $.CGEventSetFlags(dn, 0); $.CGEventPost($.kCGHIDEventTap, dn);\
+             for (let s = 1; s <= 10; s++) {{\
+               const p = {{x: {x1} + ({x2} - {x1}) * s / 10, y: {y1} + ({y2} - {y1}) * s / 10}};\
+               const dr = $.CGEventCreateMouseEvent(src, $.kCGEventLeftMouseDragged, p, $.kCGMouseButtonLeft); $.CGEventSetFlags(dr, 0); $.CGEventPost($.kCGHIDEventTap, dr);\
+             }}\
+             const up = $.CGEventCreateMouseEvent(src, $.kCGEventLeftMouseUp, {{x: {x2}, y: {y2}}}, $.kCGMouseButtonLeft); $.CGEventSetFlags(up, 0); $.CGEventPost($.kCGHIDEventTap, up);"
+        ))
+        .await,
+    )
+}
+
+pub async fn scroll_xy(x: i64, y: i64, dx: i32, dy: i32) -> Out {
+    with_explained(
+        jxa(&format!(
+            "ObjC.import('CoreGraphics');\
+             const src = $.CGEventSourceCreate($.kCGEventSourceStatePrivate);\
+             const mv = $.CGEventCreateMouseEvent(src, $.kCGEventMouseMoved, {{x: {x}, y: {y}}}, $.kCGMouseButtonLeft); $.CGEventSetFlags(mv, 0); $.CGEventPost($.kCGHIDEventTap, mv);\
+             const sc = $.CGEventCreateScrollWheelEvent(src, $.kCGScrollEventUnitLine, 2, {dy}, {dx}); $.CGEventPost($.kCGHIDEventTap, sc);"
+        ))
+        .await,
+    )
+}
+
+pub async fn scroll_at(x: i64, y: i64, lines: i32) -> Out {
+    scroll_xy(x, y, 0, lines).await
 }
 
 // ---------------------------------------------------------------- login, microphone, voice
@@ -895,7 +1028,7 @@ pub fn ui_jxa(cmd: &str, args_json: &str) -> String {
     let textLen = 0;
     let partial = false;
     function walk(node, path, depth) {{
-      if (depth > 16 || elements.length >= MAX_ELEMENTS || nodes >= MAX_NODES || Date.now() > deadline) {{
+      if (depth > 32 || elements.length >= MAX_ELEMENTS || nodes >= MAX_NODES || Date.now() > deadline) {{
         partial = true;
         return;
       }}
@@ -918,8 +1051,11 @@ pub fn ui_jxa(cmd: &str, args_json: &str) -> String {
             name: name,
             states: statesOf(c),
             rect: rectOf(c),
-            secret: axRole === 'AXSecureTextField'
+            secret: axRole === 'AXSecureTextField',
+            on_screen: true
           }};
+          const aid = String(safe(() => c.attributes.byName('AXIdentifier').value(), '') || '');
+          if (aid) item.automation_id = aid.slice(0, 120);
           if (axRole === 'AXSecureTextField') {{
             item.value = '(hidden)';
           }} else if (axRole === 'AXTextField' || axRole === 'AXTextArea' || axRole === 'AXSearchField' || axRole === 'AXComboBox' || axRole === 'AXSlider' || axRole === 'AXIncrementor') {{
@@ -937,6 +1073,11 @@ pub fn ui_jxa(cmd: &str, args_json: &str) -> String {
         walk(c, p, depth + 1);
       }}
     }}
+    try {{
+      ObjC.import('ApplicationServices');
+      const axApp = $.AXUIElementCreateApplication(target.pid);
+      $.AXUIElementSetAttributeValue(axApp, 'AXManualAccessibility', true);
+    }} catch (e) {{}}
     walk(target.win, [], 0);
     return JSON.stringify({{ ok: true, window: target.title, app: target.app, elements, text: texts, partial }});
   }}
@@ -951,8 +1092,23 @@ pub fn ui_jxa(cmd: &str, args_json: &str) -> String {
       return JSON.stringify({{ ok: false, error: 'That window changed since the last read. Read it again.' }});
     }}
     const rect = rectOf(el);
-    if (ARGS.op === 'click') {{
+    if (ARGS.op === 'click' || ARGS.op === 'toggle') {{
       try {{ el.click(); return JSON.stringify({{ ok: true, via: 'ax' }}); }} catch (e) {{ return JSON.stringify({{ ok: false, via: 'none', rect }}); }}
+    }}
+    if (ARGS.op === 'select') {{
+      try {{ el.selected = true; return JSON.stringify({{ ok: true, via: 'ax' }}); }} catch (e) {{ return JSON.stringify({{ ok: false, via: 'none', rect }}); }}
+    }}
+    if (ARGS.op === 'expand') {{
+      try {{ el.attributes.byName('AXExpanded').value = true; return JSON.stringify({{ ok: true, via: 'ax' }}); }} catch (e) {{ return JSON.stringify({{ ok: false, via: 'none', rect }}); }}
+    }}
+    if (ARGS.op === 'collapse') {{
+      try {{ el.attributes.byName('AXExpanded').value = false; return JSON.stringify({{ ok: true, via: 'ax' }}); }} catch (e) {{ return JSON.stringify({{ ok: false, via: 'none', rect }}); }}
+    }}
+    if (ARGS.op === 'set_value') {{
+      try {{ el.value = Number(ARGS.value); return JSON.stringify({{ ok: true, via: 'ax' }}); }} catch (e) {{ return JSON.stringify({{ ok: false, via: 'none', rect }}); }}
+    }}
+    if (ARGS.op === 'scroll_into_view') {{
+      try {{ el.actions.byName('AXScrollToVisible').perform(); return JSON.stringify({{ ok: true, via: 'ax' }}); }} catch (e) {{ return JSON.stringify({{ ok: false, via: 'none', rect }}); }}
     }}
     if (ARGS.op === 'focus') {{
       try {{ el.focused = true; return JSON.stringify({{ ok: true, via: 'ax' }}); }} catch (e) {{ return JSON.stringify({{ ok: false, via: 'none', rect }}); }}

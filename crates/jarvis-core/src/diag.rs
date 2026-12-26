@@ -128,6 +128,15 @@ pub async fn report(cfg: &Config, online: bool, wake_ready: bool) -> String {
             cmd("sw_vers", &["-productVersion"]).await.trim(),
             cmd("uname", &["-m"]).await.trim()
         ));
+        #[cfg(target_os = "macos")]
+        {
+            let tcc = crate::mac::tcc_status().await;
+            out.push_str(&format!(
+                "TCC permissions: accessibility={} screen_recording={}\n",
+                tcc["accessibility"].as_bool().unwrap_or(false),
+                tcc["screen_recording"].as_bool().unwrap_or(false)
+            ));
+        }
     } else {
         out.push_str(&format!("OS: {}\n", cmd("uname", &["-srmo"]).await));
         let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();

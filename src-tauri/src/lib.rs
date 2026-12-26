@@ -665,6 +665,7 @@ fn show_highlight(app: &AppHandle, rect: [i64; 4], label: &str, duration_ms: u64
                 .focused(false)
                 .resizable(false)
                 .shadow(false)
+                .content_protected(true)
                 .visible(false)
                 .build()
             {

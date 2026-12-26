@@ -255,8 +255,8 @@ pub fn schemas() -> Value {
         ),
         f(
             "open_app",
-            "Launch (or focus) an installed app; verifies its window.",
-            json!({"type":"object","properties":{"name":{"type":"string","description":"e.g. 'Firefox', 'Terminal', 'VS Code'"}},"required":["name"]})
+            "Launch/focus an app.",
+            json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"]})
         ),
         f(
             "list_windows",
@@ -310,19 +310,32 @@ pub fn schemas() -> Value {
         ),
         f(
             "look_at_screen",
-            "Look at the screen (or only one window) and answer a question about it.",
-            json!({"type":"object","properties":{"question":{"type":"string"},"window":{"type":"string","description":"title/app; only that window is seen"}},"required":["question"]})
+            "Inspect screen or one window.",
+            json!({"type":"object","properties":{"question":{"type":"string"},"window":{"type":"string"}},"required":["question"]})
         ),
         f(
             "take_screenshot",
             "Save a screenshot to ~/Pictures/Darling.",
             none.clone()
         ),
-        f(
-            "ui",
-            "Operate or point inside an app. read: controls as [id] role \"name\". click/type(text,enter)/focus/scroll/guide by id; key; click_at or guide at x,y (0-1000 grid) + what; wait(ms); steps: several in a row. Use guide to highlight a control on screen without clicking it.",
-            json!({"type":"object","properties":{"action":{"type":"string","enum":["read","click","type","focus","scroll","key","click_at","guide","wait","steps"]},"window":{"type":"string"},"id":{"type":"number"},"text":{"type":"string"},"enter":{"type":"boolean"},"keys":{"type":"string"},"down":{"type":"boolean"},"x":{"type":"number"},"y":{"type":"number"},"what":{"type":"string"},"ms":{"type":"number"},"steps":{"type":"array","items":{"type":"object"}}},"required":["action"]})
-        ),
+        f("ui", "App UI control (0-1000 grid or id).", {
+            let mut props = serde_json::Map::new();
+            props.insert(
+                "action".into(),
+                json!({"type":"string","enum":["read","ocr","wait_for","click","right_click","double_click","hover","drag","type","toggle","select","expand","collapse","set_value","scroll_into_view","focus","scroll","key","click_at","guide","wait","steps"]}),
+            );
+            for k in ["window", "text", "keys", "role", "name", "state", "what"] {
+                props.insert(k.into(), json!({"type":"string"}));
+            }
+            for k in ["id", "to_id", "value", "timeout_ms", "x", "y", "to_x", "to_y", "ms"] {
+                props.insert(k.into(), json!({"type":"number"}));
+            }
+            for k in ["enter", "checked", "down", "gone"] {
+                props.insert(k.into(), json!({"type":"boolean"}));
+            }
+            props.insert("steps".into(), json!({"type":"array","items":{"type":"object"}}));
+            json!({"type":"object","properties":Value::Object(props),"required":["action"]})
+        }),
         f(
             "type_text",
             "Type text into a window.",
@@ -345,7 +358,7 @@ pub fn schemas() -> Value {
         ),
         f(
             "remind",
-            "Reminders, commitments, scheduled jobs (job: you do text as a task at due). Kept across restarts. due: 'in 10m', 'tomorrow 9:00', 'tonight', ISO. repeat: daily, weekdays, 'every 2 hours', 'mon,fri'.",
+            "Reminders, commitments, jobs. due: 'in 10m','tomorrow 9:00',ISO.",
             json!({"type":"object","properties":{"action":{"type":"string","enum":["add","list","update","snooze"]},"kind":{"type":"string","enum":["reminder","commitment","job"]},"text":{"type":"string"},"due":{"type":"string"},"repeat":{"type":"string"},"id":{"type":"string"},"status":{"type":"string","enum":["done","dropped","open"]},"paused":{"type":"boolean"}},"required":["action"]})
         ),
         f(
@@ -1841,6 +1854,136 @@ impl Tools {
             *self.ui_pointer.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return json!({ "ok": false, "user_took_over": true, "error": "The user moved the mouse, so Darling stopped and handed control back. Don't continue; say in a few words where you got to." });
         }
+        if action == "wait_for" {
+            let timeout_ms = n(a, "timeout_ms").unwrap_or(5_000.0).clamp(0.0, 20_000.0) as u64;
+            let want_name = s(a, "name").map(str::to_string);
+            let want_role = s(a, "role").map(str::to_string);
+            let want_text = s(a, "text").map(str::to_string);
+            let want_state = s(a, "state").map(|st| st.to_ascii_lowercase());
+            let want_gone = b(a, "gone").unwrap_or(false);
+            let target = s(a, "window").map(str::to_string).or_else(|| {
+                self.ui_snap
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .map(|s| s.window.clone())
+            });
+            let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+            let mut last_snap = None;
+            loop {
+                if self.ui_user_took_over().await {
+                    return json!({ "ok": false, "user_took_over": true, "error": "The user moved the mouse, so Darling stopped waiting." });
+                }
+                match ui::read(target.as_deref()).await {
+                    Ok(sn) => {
+                        let matched_el = sn.elements.iter().find(|e| {
+                            let ok_role = want_role
+                                .as_deref()
+                                .is_none_or(|r| e.role.eq_ignore_ascii_case(r));
+                            let ok_name = want_name
+                                .as_deref()
+                                .is_none_or(|p| ui::glob_match(p, &e.name));
+                            let ok_state = want_state.as_deref().is_none_or(|st| {
+                                e.states.iter().any(|x| x.eq_ignore_ascii_case(st))
+                            });
+                            ok_role && ok_name && ok_state
+                        });
+                        let matched_text = want_text.as_deref().is_none_or(|q| {
+                            let ql = q.to_lowercase();
+                            sn.text.iter().any(|t| t.to_lowercase().contains(&ql))
+                                || sn.elements.iter().any(|e| {
+                                    e.name.to_lowercase().contains(&ql)
+                                        || e.value
+                                            .as_deref()
+                                            .is_some_and(|v| v.to_lowercase().contains(&ql))
+                                })
+                        });
+                        let present =
+                            if want_name.is_some() || want_role.is_some() || want_state.is_some() {
+                                matched_el.is_some() && matched_text
+                            } else {
+                                matched_text
+                            };
+                        let ok = if want_gone { !present } else { present };
+                        if ok {
+                            let id = matched_el.map(|e| e.id);
+                            let rendered = self.ui_remember(sn);
+                            return json!({ "ok": true, "verified": true, "id": id, "window": rendered });
+                        }
+                        last_snap = Some(sn);
+                    }
+                    Err(e) => {
+                        if want_gone && e.to_lowercase().contains("no window") {
+                            return json!({ "ok": true, "verified": true, "gone": true });
+                        }
+                        if timeout_ms == 0 {
+                            return err(e);
+                        }
+                    }
+                }
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+                sleep(Duration::from_millis(250)).await;
+            }
+            let window = last_snap
+                .map(|sn| json!(self.ui_remember(sn)))
+                .unwrap_or(Value::Null);
+            return json!({
+                "ok": false,
+                "error": format!("Timed out after {timeout_ms} ms waiting for condition."),
+                "window": window,
+            });
+        }
+        if action == "ocr" {
+            let target = s(a, "window").map(str::to_string);
+            let shot = match self.capture_window(target.as_deref()).await {
+                Ok(sh) => sh,
+                Err(e) => return err(e),
+            };
+            let opts = crate::ocr::OcrOpts {
+                overlay: true,
+                scale: true,
+                ..Default::default()
+            };
+            let ocr_res = match crate::ocr::parse_base64(
+                self.llm.http(),
+                &shot.data_url,
+                self.cfg.ocr_key.as_deref(),
+                &opts,
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => return err(e.to_string()),
+            };
+            let origin = if let Some(q) = target.as_deref()
+                && let Some(win) = sys::match_windows(&sys::windows().await, q)
+                    .into_iter()
+                    .next()
+                && let Some(r) = sys::window_rect(&win).await
+            {
+                (r[0], r[1])
+            } else {
+                (0, 0)
+            };
+            #[cfg(target_os = "macos")]
+            let scale = crate::mac::backing_scale();
+            #[cfg(not(target_os = "macos"))]
+            let scale = 1.0;
+            let mut sn = ui::read(target.as_deref()).await.unwrap_or(ui::Snapshot {
+                window: target.unwrap_or_else(|| "Screen".into()),
+                app: "ocr".into(),
+                ..Default::default()
+            });
+            ui::fuse_ocr_elements(&mut sn, &ocr_res, origin, scale);
+            let rendered = self.ui_remember(sn);
+            let mut v = json!({ "ok": true, "verified": true, "ocr_text": ocr_res.text, "window": rendered });
+            if !ocr_res.custom_key {
+                v["ocr_note"] = json!(crate::ocr::PRO_UPGRADE_HINT);
+            }
+            return v;
+        }
         if action == "read" {
             let target = match s(a, "window") {
                 Some(w) => Some(w.to_string()),
@@ -1881,7 +2024,41 @@ impl Tools {
                 {
                     denied()
                 }
-                Ok(snap) => {
+                Ok(mut snap) => {
+                    // Thin accessibility tree (canvas/game/GPU terminal): opportunistically fuse OCR.
+                    if snap.elements.len() < 3
+                        && !safety::is_sensitive_window(&snap.window, &snap.app)
+                        && let Ok(shot) = self.capture_window(Some(&snap.window)).await
+                        && let Ok(ocr_res) = crate::ocr::parse_base64(
+                            self.llm.http(),
+                            &shot.data_url,
+                            self.cfg.ocr_key.as_deref(),
+                            &crate::ocr::OcrOpts {
+                                overlay: true,
+                                scale: true,
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                    {
+                        let origin = if let Some(w) =
+                            sys::match_windows(&sys::windows().await, &snap.window)
+                                .into_iter()
+                                .next()
+                        {
+                            sys::window_rect(&w)
+                                .await
+                                .map(|r| (r[0], r[1]))
+                                .unwrap_or((0, 0))
+                        } else {
+                            (0, 0)
+                        };
+                        #[cfg(target_os = "macos")]
+                        let scale = crate::mac::backing_scale();
+                        #[cfg(not(target_os = "macos"))]
+                        let scale = 1.0;
+                        ui::fuse_ocr_elements(&mut snap, &ocr_res, origin, scale);
+                    }
                     let window = self.ui_remember(snap);
                     json!({ "ok": true, "verified": true, "window": window })
                 }
@@ -1894,7 +2071,8 @@ impl Tools {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let did = match action {
-            "click" | "type" | "focus" | "scroll" => {
+            "click" | "right_click" | "double_click" | "hover" | "type" | "toggle" | "select"
+            | "expand" | "collapse" | "set_value" | "scroll_into_view" | "focus" | "scroll" => {
                 let Some(snap) = snap else {
                     return err(
                         "Read the window first (ui read), then act on a control by its id.",
@@ -1907,7 +2085,7 @@ impl Tools {
                         snap.window
                     ));
                 };
-                if action == "click"
+                if matches!(action, "click" | "double_click")
                     && let Some(why) = ui::risky(&el.name)
                     && !self
                         .approve(
@@ -1923,10 +2101,55 @@ impl Tools {
                     self.host.highlight(rect, &el.name);
                     sleep(Duration::from_millis(HIGHLIGHT_MS)).await;
                 }
-                let _ = sys::focus(&snap.window).await;
                 match action {
-                    "click" => ui::act(&el, "click", None).await,
-                    "focus" => ui::act(&el, "focus", None).await,
+                    // Focus-safe: try native accessibility action first before stealing focus.
+                    "click" => {
+                        ui::act_resilient(&snap.window, &el, "click", None, None, None).await
+                    }
+                    "toggle" => {
+                        ui::act_resilient(&snap.window, &el, "toggle", None, None, b(a, "checked"))
+                            .await
+                    }
+                    "select" => {
+                        ui::act_resilient(&snap.window, &el, "select", s(a, "text"), None, None)
+                            .await
+                    }
+                    "expand" => {
+                        ui::act_resilient(&snap.window, &el, "expand", None, None, None).await
+                    }
+                    "collapse" => {
+                        ui::act_resilient(&snap.window, &el, "collapse", None, None, None).await
+                    }
+                    "set_value" => {
+                        ui::act_resilient(&snap.window, &el, "set_value", None, n(a, "value"), None)
+                            .await
+                    }
+                    "scroll_into_view" => {
+                        ui::act_resilient(&snap.window, &el, "scroll_into_view", None, None, None)
+                            .await
+                    }
+                    "focus" => {
+                        let _ = sys::focus(&snap.window).await;
+                        ui::act_resilient(&snap.window, &el, "focus", None, None, None).await
+                    }
+                    "right_click" => {
+                        let _ = sys::focus(&snap.window).await;
+                        match el.center() {
+                            Some((x, y)) => ui::right_click_point(x, y).await,
+                            None => err("That control has no position to right-click."),
+                        }
+                    }
+                    "double_click" => {
+                        let _ = sys::focus(&snap.window).await;
+                        match el.center() {
+                            Some((x, y)) => ui::double_click_point(x, y).await,
+                            None => err("That control has no position to double-click."),
+                        }
+                    }
+                    "hover" => match el.center() {
+                        Some((x, y)) => ui::hover_point(x, y).await,
+                        None => err("That control has no position to hover over."),
+                    },
                     "scroll" => match el.center() {
                         Some((x, y)) => ui::scroll_at(x, y, b(a, "down").unwrap_or(true), 5).await,
                         None => err("That control has no position to scroll at."),
@@ -1938,17 +2161,28 @@ impl Tools {
                             );
                         }
                         let text = a.get("text").and_then(Value::as_str).unwrap_or("");
-                        let mut r = ui::act(&el, "set_text", Some(text)).await;
+                        let mut r = ui::act_resilient(
+                            &snap.window,
+                            &el,
+                            "set_text",
+                            Some(text),
+                            None,
+                            None,
+                        )
+                        .await;
                         if b(a, "enter").unwrap_or(false) && r["ok"] == json!(true) {
-                            let keys = if cfg!(windows) {
-                                "{ENTER}".to_string()
-                            } else {
-                                "Return".into()
-                            };
                             let o = if cfg!(windows) {
-                                crate::win::send_keys(&keys).await
+                                crate::win::send_combo_native("Return").await
                             } else if cfg!(target_os = "macos") {
                                 crate::mac::send_combo("Return").await
+                            } else if ui::is_wayland() {
+                                let w = run("wtype", &["-k", "Return"], SHORT).await;
+                                if w.ok {
+                                    w
+                                } else {
+                                    run("xdotool", &["key", "--clearmodifiers", "Return"], SHORT)
+                                        .await
+                                }
                             } else {
                                 run("xdotool", &["key", "--clearmodifiers", "Return"], SHORT).await
                             };
@@ -1956,6 +2190,34 @@ impl Tools {
                         }
                         r
                     }
+                }
+            }
+            "drag" => {
+                let from = if let Some(id) = n(a, "id").map(|v| v as usize).filter(|&i| i > 0) {
+                    snap.as_ref()
+                        .and_then(|s| s.elements.iter().find(|e| e.id == id))
+                        .and_then(ui::Element::center)
+                } else if let (Some(x), Some(y)) = (n(a, "x"), n(a, "y")) {
+                    ui::screen_size()
+                        .await
+                        .map(|(w, h)| ui::grid_to_screen(x, y, w, h))
+                } else {
+                    None
+                };
+                let to = if let Some(id) = n(a, "to_id").map(|v| v as usize).filter(|&i| i > 0) {
+                    snap.as_ref()
+                        .and_then(|s| s.elements.iter().find(|e| e.id == id))
+                        .and_then(ui::Element::center)
+                } else if let (Some(x), Some(y)) = (n(a, "to_x"), n(a, "to_y")) {
+                    ui::screen_size()
+                        .await
+                        .map(|(w, h)| ui::grid_to_screen(x, y, w, h))
+                } else {
+                    None
+                };
+                match (from, to) {
+                    (Some((x1, y1)), Some((x2, y2))) => ui::drag_points(x1, y1, x2, y2).await,
+                    _ => return err("drag needs id or (x,y) and to_id or (to_x,to_y)."),
                 }
             }
             "key" => {
@@ -2423,16 +2685,28 @@ impl Tools {
             Err(e) => return e,
         };
         let o = if cfg!(windows) {
-            crate::win::send_keys(&crate::win::sendkeys_text(text)).await
+            crate::win::send_unicode_text(text).await
         } else if cfg!(target_os = "macos") {
             crate::mac::send_text(text).await
         } else {
-            run(
-                "xdotool",
-                &["type", "--delay", "6", "--", text],
-                Duration::from_secs(90),
-            )
-            .await
+            let ok = if crate::ui::is_wayland() {
+                crate::ui::type_here(text).await
+            } else {
+                false
+            };
+            if ok {
+                sys::Out {
+                    ok: true,
+                    ..sys::Out::default()
+                }
+            } else {
+                run(
+                    "xdotool",
+                    &["type", "--delay", "6", "--", text],
+                    Duration::from_secs(90),
+                )
+                .await
+            }
         };
         json!({ "ok": o.ok, "window": title, "chars": text.chars().count(), "error": (!o.ok).then_some(o.stderr) })
     }
@@ -2457,9 +2731,18 @@ impl Tools {
             Err(e) => return e,
         };
         let o = if cfg!(windows) {
-            crate::win::send_keys(&crate::win::sendkeys_combo(keys)).await
+            crate::win::send_combo_native(keys).await
         } else if cfg!(target_os = "macos") {
             crate::mac::send_combo(keys).await
+        } else if crate::ui::is_wayland() {
+            let w = run("wtype", &["-k", keys], SHORT).await;
+            if w.ok {
+                w
+            } else {
+                let mut args = vec!["key", "--clearmodifiers"];
+                args.extend(keys.split_whitespace());
+                run("xdotool", &args, SHORT).await
+            }
         } else {
             let mut args = vec!["key", "--clearmodifiers"];
             args.extend(keys.split_whitespace());
