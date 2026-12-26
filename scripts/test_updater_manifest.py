@@ -58,12 +58,25 @@ class TestUpdaterManifest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             (d / "Darling_0.47.0_amd64.AppImage").write_bytes(b"bin")
-            (d / "Darling_0.47.0_amd64.AppImage.sig").write_text("sig-ok", encoding="utf-8")
-            (d / "Darling_0.47.0_x64-setup.exe.sig").write_text("sig-orphan", encoding="utf-8")
+            (d / "Darling_0.47.0_amd64.AppImage.sig").write_text(
+                "sig-ok", encoding="utf-8"
+            )
+            (d / "Darling_0.47.0_x64-setup.exe.sig").write_text(
+                "sig-orphan", encoding="utf-8"
+            )
 
             out = d / "latest.json"
             rc = gum.main(
-                ["--dir", str(d), "--tag", "v0.47.0", "--repo", "o/r", "--out", str(out)]
+                [
+                    "--dir",
+                    str(d),
+                    "--tag",
+                    "v0.47.0",
+                    "--repo",
+                    "o/r",
+                    "--out",
+                    str(out),
+                ]
             )
             self.assertEqual(rc, 0)
             data = json.loads(out.read_text(encoding="utf-8"))
