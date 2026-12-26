@@ -352,6 +352,7 @@ impl Memory {
         } else {
             msgs.clear();
         }
+        crate::llm::sanitize_history(&mut msgs);
         msgs
     }
 

@@ -1,7 +1,7 @@
 //! Screen capture (native X11 on Linux, PowerShell/GDI on Windows, screencapture on macOS),
 //! saved as PNG, plus a downscaled JPEG for vision models.
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use anyhow::bail;
 use anyhow::{Context, Result};
 use base64::Engine;

@@ -120,9 +120,69 @@ fn semantic_tool_stub(m: &mut Value, max: usize) {
     m["content"] = json!(stub);
 }
 
+/// Repairs orphaned `tool_calls` and dangling `tool` rows so crashes, aborts, or
+/// truncated sessions never trigger permanent HTTP 400 errors on Anthropic/Gemini/OpenAI.
+pub fn sanitize_history(msgs: &mut Vec<Value>) {
+    let mut out: Vec<Value> = Vec::with_capacity(msgs.len());
+    let mut i = 0;
+    while i < msgs.len() {
+        let role = msgs[i]["role"].as_str().unwrap_or("");
+        if role == "tool" {
+            // Dangling tool result with no preceding assistant tool call.
+            i += 1;
+            continue;
+        }
+        if role == "assistant"
+            && let Some(calls) = msgs[i].get("tool_calls").and_then(Value::as_array)
+            && !calls.is_empty()
+        {
+            let expected: Vec<String> = calls
+                .iter()
+                .filter_map(|c| c.get("id").and_then(Value::as_str).map(str::to_string))
+                .collect();
+            let mut j = i + 1;
+            let mut matched: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut tool_msgs: Vec<Value> = Vec::new();
+            while j < msgs.len() && msgs[j]["role"].as_str() == Some("tool") {
+                if let Some(id) = msgs[j].get("tool_call_id").and_then(Value::as_str)
+                    && expected.iter().any(|e| e == id)
+                    && matched.insert(id.to_string())
+                {
+                    tool_msgs.push(msgs[j].clone());
+                }
+                j += 1;
+            }
+            // If this incomplete assistant tool-call sits at the very end with zero replies, drop it.
+            if j == msgs.len() && matched.is_empty() {
+                i = j;
+                continue;
+            }
+            out.push(msgs[i].clone());
+            out.extend(tool_msgs);
+            for id in expected {
+                if !matched.contains(&id) {
+                    out.push(json!({
+                        "role": "tool",
+                        "tool_call_id": id,
+                        "content": "{\"ok\":false,\"error\":\"interrupted before completion\"}"
+                    }));
+                }
+            }
+            i = j;
+            continue;
+        }
+        out.push(msgs[i].clone());
+        i += 1;
+    }
+    *msgs = out;
+}
+
 /// Shrinks a conversation to fit `budget` tokens without breaking tool-call pairing:
-/// 1) compact tool results from earlier turns, 2) drop the oldest whole turns,
-/// 3) progressively trim tool results in the current turn.
+/// 1) deduplicate exact-identical older tool outputs (keeping the newest copy),
+/// 2) compact tool outputs before the latest assistant+tool round (`last_assistant`)
+///    so long single-user-turn runs (`team.rs`/`dispatch.rs`) protect live working context,
+/// 3) drop the oldest whole turns when multiple user turns exist,
+/// 4) progressively trim older tool results before touching the latest round.
 pub fn fit_budget(msgs: &mut Vec<Value>, tools_chars: usize, budget: usize) {
     let size = |m: &Vec<Value>| {
         estimate_tokens(serde_json::to_string(m).map(|s| s.len()).unwrap_or(0) + tools_chars)
@@ -130,10 +190,35 @@ pub fn fit_budget(msgs: &mut Vec<Value>, tools_chars: usize, budget: usize) {
     if size(msgs) <= budget {
         return;
     }
-    let last_user = msgs.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
-    for m in msgs[..last_user].iter_mut().filter(|m| m["role"] == "tool") {
+    let last_assistant = msgs
+        .iter()
+        .rposition(|m| m["role"] == "assistant")
+        .unwrap_or(msgs.len());
+    // Step 1: exact-duplicate dedup for older tool outputs (keep newest occurrence).
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for m in msgs[..last_assistant]
+        .iter_mut()
+        .rev()
+        .filter(|m| m["role"] == "tool")
+    {
+        if let Some(c) = m["content"].as_str()
+            && c.len() > 160
+            && !seen.insert(c.to_string())
+        {
+            m["content"] = json!("[duplicate earlier tool output omitted]");
+        }
+    }
+    if size(msgs) <= budget {
+        return;
+    }
+    // Step 2: semantic stubs for all tool outputs strictly before the latest assistant turn.
+    for m in msgs[..last_assistant]
+        .iter_mut()
+        .filter(|m| m["role"] == "tool")
+    {
         semantic_tool_stub(m, 240);
     }
+    // Step 3: drop oldest whole turns when multiple user messages exist.
     let start = usize::from(msgs.first().is_some_and(|m| m["role"] == "system"));
     while size(msgs) > budget {
         let users: Vec<usize> = (start..msgs.len())
@@ -141,6 +226,22 @@ pub fn fit_budget(msgs: &mut Vec<Value>, tools_chars: usize, budget: usize) {
             .collect();
         let Some(&second) = users.get(1) else { break };
         msgs.drain(start..second);
+    }
+    // Step 4: progressively clip older tool outputs before clipping the newest round.
+    let last_assistant = msgs
+        .iter()
+        .rposition(|m| m["role"] == "assistant")
+        .unwrap_or(msgs.len());
+    for limit in [3000, 1500, 700, 300] {
+        if size(msgs) <= budget {
+            break;
+        }
+        for m in msgs[..last_assistant]
+            .iter_mut()
+            .filter(|m| m["role"] == "tool")
+        {
+            clip_content(m, limit);
+        }
     }
     for limit in [3000, 1500, 700, 300] {
         if size(msgs) <= budget {
@@ -152,8 +253,8 @@ pub fn fit_budget(msgs: &mut Vec<Value>, tools_chars: usize, budget: usize) {
     }
 }
 
-/// Adapts the shared history to one provider: Gemini needs a thought signature on every
-/// tool call (a documented placeholder for calls made by other models); others must not get the field.
+/// Adapts the shared history to one provider: sanitizes tool-call pairing, ensures Gemini
+/// thought signatures where required (and strips them elsewhere), and fits `p.budget`.
 pub fn prepare(messages: &[Value], tools: &Value, p: &Provider) -> Vec<Value> {
     let gemini = p.name == "gemini";
     let mut out: Vec<Value> = messages
@@ -174,6 +275,7 @@ pub fn prepare(messages: &[Value], tools: &Value, p: &Provider) -> Vec<Value> {
             m
         })
         .collect();
+    sanitize_history(&mut out);
     fit_budget(&mut out, tools.to_string().len(), p.budget);
     out
 }
@@ -192,14 +294,145 @@ pub fn failure_cooldown(msg: &str) -> u64 {
     }
 }
 
-/// Seconds from a rate-limit message like "Please try again in 21.255s".
+/// Extracts retry-after seconds from HTTP headers (`Retry-After` numeric or HTTP-date,
+/// or `retry-after-ms`).
+pub fn parse_retry_after_header(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    if let Some(ms) = headers
+        .get("retry-after-ms")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<f64>().ok())
+    {
+        return Some((ms / 1000.0).ceil().max(1.0) as u64);
+    }
+    let val = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    if let Ok(secs) = val.parse::<f64>() {
+        return Some(secs.ceil().max(1.0) as u64);
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(val) {
+        let secs = (dt.with_timezone(&chrono::Utc) - chrono::Utc::now()).num_seconds();
+        if secs > 0 {
+            return Some(secs as u64);
+        }
+    }
+    None
+}
+
+/// Parses a duration token like `"21.255s"`, `"6m0s"`, `"1m30s"`, `"250ms"`, or `"45"`.
+fn parse_duration_secs(raw: &str) -> Option<u64> {
+    let s = raw.trim().trim_end_matches([',', '.', ';', ')', '"', '}']);
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(ms) = s.strip_suffix("ms") {
+        return ms
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .map(|v| (v / 1000.0).ceil().max(1.0) as u64);
+    }
+    if s.contains('m') && s.ends_with('s') {
+        let (m, rest) = s.split_once('m')?;
+        let mins = m.trim().parse::<f64>().ok()?;
+        let sec = rest
+            .trim_end_matches('s')
+            .trim()
+            .parse::<f64>()
+            .unwrap_or(0.0);
+        return Some((mins * 60.0 + sec).ceil().max(1.0) as u64);
+    }
+    if let Some(sec) = s.strip_suffix('s') {
+        return sec
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .map(|v| v.ceil().max(1.0) as u64);
+    }
+    s.parse::<f64>().ok().map(|v| v.ceil().max(1.0) as u64)
+}
+
+/// Seconds from a rate-limit error message (headers or provider body grammars).
 fn retry_after(msg: &str) -> Option<u64> {
-    let i = msg.find("try again in ")? + "try again in ".len();
-    let num: String = msg[i..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
-        .collect();
-    num.parse::<f64>().ok().map(|s| s.ceil() as u64 + 1)
+    let lower = msg.to_ascii_lowercase();
+    for marker in [
+        "retry-after: ",
+        "try again in ",
+        "retry in ",
+        "resets_in_seconds\":",
+        "resets_in_seconds\": ",
+    ] {
+        if let Some(pos) = lower.find(marker) {
+            let tail = &lower[pos + marker.len()..];
+            let token: String = tail
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '.')
+                .collect();
+            if let Some(secs) = parse_duration_secs(&token) {
+                return Some(secs + u64::from(marker != "retry-after: "));
+            }
+        }
+    }
+    None
+}
+
+/// True when an HTTP error indicates the prompt exceeded the provider's context window.
+pub fn is_context_overflow(status: u16, body: &str) -> bool {
+    if status == 413 {
+        return true;
+    }
+    if status != 400 {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "maximum context length",
+        "too many tokens",
+        "prompt is too long",
+        "request too large",
+        "exceeds the maximum",
+        "context window",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Adds Anthropic-compatible ephemeral prompt-cache breakpoints on system text and the
+/// final tool definition for `claude` and OpenRouter `anthropic/*` / `qwen/*` routes.
+/// Skips one-shot tool-less calls and Gemini.
+pub fn apply_cache_control(body: &mut Value, p: &Provider) {
+    let openrouter_cacheable = p.base.contains("openrouter.ai")
+        && (p.model.starts_with("anthropic/") || p.model.starts_with("qwen/"));
+    if p.name != "claude" && !openrouter_cacheable {
+        return;
+    }
+    let has_tools = body
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|t| !t.is_empty());
+    if !has_tools {
+        return;
+    }
+    if let Some(msgs) = body.get_mut("messages").and_then(Value::as_array_mut)
+        && let Some(sys) = msgs.first_mut()
+        && sys["role"].as_str() == Some("system")
+        && let Some(text) = sys["content"].as_str().map(str::to_string)
+    {
+        sys["content"] = json!([{
+            "type": "text",
+            "text": text,
+            "cache_control": { "type": "ephemeral" }
+        }]);
+    }
+    if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut)
+        && let Some(last) = tools.last_mut().and_then(Value::as_object_mut)
+    {
+        last.insert("cache_control".into(), json!({ "type": "ephemeral" }));
+    }
 }
 
 /// Accumulates OpenAI-style streaming deltas into a complete reply. Reasoning blocks
@@ -615,8 +848,10 @@ impl Llm {
             models.extend(p.fallbacks.iter().cloned());
             body["models"] = json!(models);
         }
+        apply_cache_control(&mut body, p);
         let mut retried_no_tools = false;
         let mut retried_busy = false;
+        let mut overflow_retries = 0usize;
         let res = loop {
             let mut req = self
                 .http
@@ -635,6 +870,7 @@ impl Llm {
                 break res;
             }
             let code = status.as_u16();
+            let header_retry = parse_retry_after_header(res.headers());
             // APIsFreeLLM is text-only: if it rejects OpenAI `tools`, retry once without them.
             if p.name == "apisfreellm"
                 && !retried_no_tools
@@ -648,23 +884,42 @@ impl Llm {
                 retried_no_tools = true;
                 continue;
             }
-            // APIsFreeLLM asks callers to wait ~2 s and retry on 503 or transient 429.
-            if p.name == "apisfreellm" && !retried_busy && matches!(code, 503 | 429) {
-                let text = res.text().await.unwrap_or_default();
+            let text = res.text().await.unwrap_or_default();
+            // Reactive context-overflow recovery: shrink to 70% then 45% and retry.
+            if overflow_retries < 2 && is_context_overflow(code, &text) {
+                let factor = if overflow_retries == 0 { 0.70 } else { 0.45 };
+                let shrunk_budget = ((p.budget as f64) * factor).max(1_000.0) as usize;
+                let mut shrunk = messages.clone();
+                fit_budget(&mut shrunk, tools.to_string().len(), shrunk_budget);
+                body["messages"] = json!(shrunk);
+                apply_cache_control(&mut body, p);
+                overflow_retries += 1;
+                tracing::info!(
+                    "context overflow on {} (HTTP {code}); shrinking to {shrunk_budget} tokens and retrying",
+                    p.name
+                );
+                continue;
+            }
+            let body_retry = retry_after(&text);
+            let wait_hint = header_retry.or(body_retry);
+            // Short transient backoff once for 429/503 when retry-after is brief (or apisfreellm busy).
+            if !retried_busy && matches!(code, 503 | 429) {
                 let daily = code == 429 && text.to_lowercase().contains("daily");
-                if !daily {
+                let brief =
+                    wait_hint.is_some_and(|s| s <= 4) || (p.name == "apisfreellm" && !daily);
+                if brief && !daily {
                     retried_busy = true;
-                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let delay = wait_hint.unwrap_or(2).min(4);
+                    let jitter_ms = (chrono::Utc::now().timestamp_subsec_millis() % 350) as u64;
+                    tokio::time::sleep(Duration::from_millis(delay * 1000 + jitter_ms)).await;
                     continue;
                 }
-                bail!(
-                    "HTTP {status}: {}",
-                    text.chars().take(300).collect::<String>()
-                );
             }
-            let text = res.text().await.unwrap_or_default();
+            let suffix = wait_hint
+                .map(|s| format!(" (retry-after: {s}s)"))
+                .unwrap_or_default();
             bail!(
-                "HTTP {status}: {}",
+                "HTTP {status}{suffix}: {}",
                 text.chars().take(300).collect::<String>()
             );
         };
@@ -893,6 +1148,7 @@ mod tests {
         let mut msgs = convo(1, 10);
         msgs[2]["tool_calls"][0]["extra_content"] = json!({"google":{"thought_signature":"REAL"}});
         msgs.push(json!({"role":"assistant","content":"","tool_calls":[{"id":"z","type":"function","function":{"name":"x","arguments":"{}"}}]}));
+        msgs.push(json!({"role":"tool","tool_call_id":"z","content":"ok"}));
         let g = prepare(&msgs, &json!([]), &provider("gemini", 60_000));
         assert_eq!(
             g[2]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
@@ -1077,5 +1333,127 @@ mod tests {
             stub.contains("fatal: build exploded at main.rs:42"),
             "{stub}"
         );
+    }
+
+    #[test]
+    fn single_user_turn_fit_budget_protects_latest_tool_output() {
+        let old_payload = json!({
+            "ok": true,
+            "stdout": "old output line\n".repeat(120)
+        })
+        .to_string();
+        let fresh_payload = json!({
+            "ok": true,
+            "stdout": "FRESH_LIVE_MARKER: keep this intact"
+        })
+        .to_string();
+        let mut msgs = vec![
+            json!({"role":"system","content":"sys"}),
+            json!({"role":"user","content":"do a long task"}),
+            json!({"role":"assistant","content":"","tool_calls":[{"id":"1","type":"function","function":{"name":"run_shell","arguments":"{}"}}]}),
+            json!({"role":"tool","tool_call_id":"1","content": old_payload}),
+            json!({"role":"assistant","content":"","tool_calls":[{"id":"2","type":"function","function":{"name":"run_shell","arguments":"{}"}}]}),
+            json!({"role":"tool","tool_call_id":"2","content": fresh_payload}),
+        ];
+        fit_budget(&mut msgs, 0, 260);
+        assert!(
+            msgs[3]["content"].as_str().unwrap().contains("tool result")
+                || msgs[3]["content"].as_str().unwrap().len() < 300
+        );
+        assert!(
+            msgs[5]["content"]
+                .as_str()
+                .unwrap()
+                .contains("FRESH_LIVE_MARKER")
+        );
+    }
+
+    #[test]
+    fn sanitize_history_repairs_dangling_and_orphaned_tool_calls() {
+        let mut msgs = vec![
+            json!({"role":"user","content":"hi"}),
+            json!({"role":"tool","tool_call_id":"orphan","content":"bad"}),
+            json!({"role":"assistant","content":"","tool_calls":[
+                {"id":"a","type":"function","function":{"name":"f","arguments":"{}"}},
+                {"id":"b","type":"function","function":{"name":"g","arguments":"{}"}}
+            ]}),
+            json!({"role":"tool","tool_call_id":"a","content":"ok-a"}),
+            json!({"role":"user","content":"next"}),
+            json!({"role":"assistant","content":"","tool_calls":[
+                {"id":"tail","type":"function","function":{"name":"h","arguments":"{}"}}
+            ]}),
+        ];
+        sanitize_history(&mut msgs);
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[1]["role"], "assistant");
+        assert_eq!(msgs[2]["tool_call_id"], "a");
+        assert_eq!(msgs[3]["tool_call_id"], "b");
+        assert!(
+            msgs[3]["content"]
+                .as_str()
+                .unwrap()
+                .contains("interrupted before completion")
+        );
+        assert_eq!(msgs[4]["role"], "user");
+        assert_eq!(
+            msgs.len(),
+            5,
+            "trailing unanswered assistant tool call dropped"
+        );
+    }
+
+    #[test]
+    fn parses_headers_durations_overflow_and_cache_control() {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert(reqwest::header::RETRY_AFTER, "7".parse().unwrap());
+        assert_eq!(parse_retry_after_header(&h), Some(7));
+        h.insert("retry-after-ms", "1500".parse().unwrap());
+        assert_eq!(parse_retry_after_header(&h), Some(2));
+
+        assert_eq!(
+            retry_after("HTTP 429 (retry-after: 9s): slow down"),
+            Some(9)
+        );
+        assert_eq!(retry_after("try again in 6m0s"), Some(361));
+        assert_eq!(retry_after("retry in 250ms"), Some(2));
+        assert_eq!(retry_after("{\"resets_in_seconds\": 42}"), Some(43));
+
+        assert!(is_context_overflow(413, ""));
+        assert!(is_context_overflow(400, "maximum context length exceeded"));
+        assert!(!is_context_overflow(400, "invalid api key"));
+
+        let mut body = json!({
+            "messages": [{"role":"system","content":"rules"},{"role":"user","content":"hi"}],
+            "tools": [{"type":"function","function":{"name":"ping"}}]
+        });
+        let p = Provider {
+            name: "claude",
+            base: "https://api.anthropic.com/v1".into(),
+            model: "claude-sonnet-4".into(),
+            ..Provider::default()
+        };
+        apply_cache_control(&mut body, &p);
+        assert_eq!(
+            body["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(body["tools"][0]["cache_control"]["type"], "ephemeral");
+
+        let mut one_shot = json!({"messages":[{"role":"system","content":"rules"}]});
+        apply_cache_control(&mut one_shot, &p);
+        assert!(one_shot["messages"][0]["content"].is_string());
+
+        let mut gemini_body = json!({
+            "messages": [{"role":"system","content":"rules"}],
+            "tools": [{"type":"function","function":{"name":"ping"}}]
+        });
+        let g = Provider {
+            name: "gemini",
+            base: "https://generativelanguage.googleapis.com".into(),
+            model: "gemini-2.5-flash".into(),
+            ..Provider::default()
+        };
+        apply_cache_control(&mut gemini_body, &g);
+        assert!(gemini_body["tools"][0].get("cache_control").is_none());
     }
 }
