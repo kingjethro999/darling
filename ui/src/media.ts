@@ -54,7 +54,7 @@ function player(m: Media): HTMLElement {
     );
   el.addEventListener("error", () => {
     note.textContent =
-      "This file's format can't play inside Darling. Open it in your usual player instead.";
+      "Darling can't play this format directly. Open it in your system player instead.";
     external.hidden = false;
   });
   return el;
@@ -81,7 +81,7 @@ export function showMedia(m: Media) {
     stage.hidden = false;
     place(stage, { opacity: 0, scale: 0.97 });
   }
-  springTo(stage, { opacity: 1, scale: 1, response: 0.42, damping: 0.9 });
+  springTo(stage, { opacity: 1, scale: 1, response: 0.36, damping: 1 });
   springTo(reactor, { opacity: 0.12, response: 0.4 });
 }
 

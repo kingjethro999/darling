@@ -49,6 +49,8 @@
             class="icon-btn"
             id="btn-settings"
             aria-label="Settings"
+            aria-expanded="false"
+            aria-controls="settings"
             title="Settings"
           >
             <svg viewBox="0 0 24 24">
@@ -353,7 +355,7 @@
         <img class="onboard-logo" src="logo.svg" alt="" aria-hidden="true" />
         <h1 id="ob-title">Hi, I'm Darling.</h1>
         <p class="ob-sub" id="ob-sub">
-          Say “Hey Darling” whenever you need me. A few things before we start.
+          Say “Hey Darling” anytime to talk. Set a few basics below.
         </p>
 
         <section class="ob-step" id="ob-profile">
@@ -401,16 +403,17 @@
           </label>
           <ul class="assurances">
             <li>
-              Kept in memory only. Never saved to disk, never sent to the AI.
+              Stored in memory only. Never written to disk or sent to any AI
+              model.
             </li>
             <li>
-              With it, I carry out tasks without stopping to ask, but I always
-              check with you before anything irreversible: deleting,
-              uninstalling, rebooting. Turn Autopilot off in Settings to approve
-              every command.
+              Lets Darling run tasks without pausing for each step, while still
+              asking before destructive actions (deleting, uninstalling,
+              rebooting). Turn off Autopilot in Settings to approve every
+              command.
             </li>
             <li>
-              Forgotten when Darling quits. Lock it any time with the shield.
+              Cleared when Darling exits. Lock it anytime with the shield icon.
             </li>
           </ul>
           <p class="ob-error" id="ob-error" role="alert"></p>
@@ -419,14 +422,15 @@
         <section class="ob-step" id="ob-seek" hidden>
           <ul class="assurances" id="ob-seek-promise">
             <li>
-              I read settings files only: shell profiles, .env files and other
-              AI apps' settings. Never browsers, password managers or SSH keys.
+              Reads only config files: shell profiles, .env files, and other AI
+              app settings. Never touches browsers, password managers, or SSH
+              keys.
             </li>
             <li>
-              Your keys never reach an AI model. You see only each key's last
-              four characters and its length.
+              Keys stay local and never reach an AI model. Only the last four
+              characters and length are shown.
             </li>
-            <li>Nothing is saved until you choose which keys to keep.</li>
+            <li>Nothing is saved until you choose which keys to import.</li>
           </ul>
           <div id="ob-found"></div>
           <p class="hint-text" id="ob-seek-status" role="status"></p>
@@ -459,8 +463,14 @@
               >
             </li>
             <li>
+              <span class="howto-key"
+                ><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Esc</kbd></span
+              >
+              <span>Stop Darling immediately from any app.</span>
+            </li>
+            <li>
               <span class="howto-key"><kbd>Esc</kbd></span>
-              <span>Stop me talking, or cancel what I'm doing.</span>
+              <span>Stop speech or cancel the current turn.</span>
             </li>
           </ul>
           <div class="field">
@@ -480,12 +490,10 @@
           </div>
           <ul class="assurances">
             <li>
-              Anything risky waits for your yes. Move your mouse to take over at
-              any time.
+              Risky actions wait for your approval. Move your mouse anytime to
+              take back control.
             </li>
-            <li>
-              Ask “how do I…” whenever you're stuck, or say “run setup again”.
-            </li>
+            <li>Ask “how do I...” for help, or say “run setup again”.</li>
           </ul>
         </section>
 
@@ -550,7 +558,8 @@
         </div>
       </div>
       <label class="field"
-        ><span class="label">How I should be <em>optional</em></span
+        ><span class="label"
+          >Personality &amp; instructions <em>optional</em></span
         ><textarea
           id="set-persona"
           rows="3"
@@ -579,7 +588,7 @@
         </select></label
       >
       <label class="field"
-        ><span class="label">I speak</span
+        ><span class="label">Language</span
         ><select id="set-lang">
           <option value="">Any language (detect)</option>
           <option value="en">English</option>
@@ -601,13 +610,13 @@
         </select></label
       >
       <label class="field"
-        ><span class="label">Words to spell right <em>optional</em></span
+        ><span class="label">Custom vocabulary <em>optional</em></span
         ><input
           id="set-vocab"
           type="text"
           autocomplete="off"
           spellcheck="false"
-          placeholder="Names and terms you say: Ngozi, Kubernetes, Tauri"
+          placeholder="Names and terms: Ngozi, Kubernetes, Tauri"
       /></label>
       <label class="switch"
         ><span>Spoken replies</span
@@ -649,15 +658,15 @@
           </button>
         </div>
         <span class="hint-text"
-          >On hover keeps telemetry and activity out of sight until you point at
-          the window's edge. Pictures and videos always get the full
-          stage.</span
+          >On hover hides side panels until your pointer reaches the window
+          edge. Media always expands to fill the stage.</span
         >
       </div>
       <label class="switch" id="set-uncensored-row"
         ><span
           >Uncensored mode<span class="set-row-sub" id="set-uncensored-sub"
-            >Only Venice and NoTrack answer. My safety checks still apply.</span
+            >Routes only to uncensored providers. Safety checks still
+            apply.</span
           ></span
         ><input type="checkbox" id="set-uncensored" /><i></i
       ></label>
@@ -687,7 +696,8 @@
         <span
           ><span class="set-row-title">Something not working?</span
           ><span class="set-row-sub"
-            >A report to send us, with keys and personal details removed</span
+            >Generates a redacted report with keys and personal info
+            stripped.</span
           ></span
         ><span class="set-row-actions"
           ><button type="button" class="text-btn" id="set-report-btn">
@@ -698,8 +708,8 @@
         >
       </div>
       <p class="hint-text">
-        Ctrl+Alt+Space to talk · Ctrl+Alt+D to show or hide · hold
-        Ctrl+Alt+Shift+Space to dictate into any app
+        Ctrl+Alt+Space talk · Ctrl+Alt+D show/hide · Ctrl+Alt+Escape stop · hold
+        Ctrl+Alt+Shift+Space dictate
       </p>
     </div>
     <script type="module" src="./src/main.ts"></script>

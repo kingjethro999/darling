@@ -1198,7 +1198,7 @@ function applyPrefs(p: Prefs) {
   micBtn.disabled = !p.voice_input;
   if (!p.voice_input)
     micBtn.title =
-      "Voice input needs speech-to-text: a Groq or OpenAI key, or a local Whisper server (Settings › AI Providers).";
+      "Voice input needs a Groq or OpenAI key, or a local Whisper server (Settings > AI Providers).";
   // settings popover mirrors
   const nameEl = $<HTMLInputElement>("#set-name");
   if (document.activeElement !== nameEl) nameEl.value = p.name;
@@ -1244,10 +1244,10 @@ function applyPrefs(p: Prefs) {
     ? p.uncensored_providers.join(", ")
     : "";
   $("#set-uncensored-sub").textContent = uncList
-    ? `Only ${uncList} answer. My safety checks still apply.`
+    ? `Uses ${uncList} only. Safety checks still apply.`
     : p.can_uncensor
-      ? "Only uncensored providers answer. My safety checks still apply."
-      : "Add a Venice or NoTrack key in AI Providers to use it.";
+      ? "Routes only to uncensored providers. Safety checks still apply."
+      : "Add an OpenUncensored, Venice, or NoTrack key in AI Providers to enable.";
   $("#set-admin-text").textContent = p.admin
     ? "Admin access unlocked"
     : "Admin access locked";
@@ -1306,8 +1306,8 @@ function howtoCopy() {
     ? `Here's how to use me, ${prefs.name}.`
     : "Here's how to use me.";
   $("#ob-sub").textContent = obRestart
-    ? `Talk to me like you would to a person. I restart once to start using your keys${prefs?.admin ? ", then ask for your password again, since I never save it." : "."}`
-    : "Talk to me like you would to a person. I act on your computer and check my work.";
+    ? `Talk naturally. Darling restarts once to load your new keys${prefs?.admin ? ", then asks for your password again since it is never saved." : "."}`
+    : "Talk naturally. Darling acts on your computer and verifies each step.";
   obGo.textContent = obRestart ? "Restart and start" : "Start";
 }
 
@@ -1331,7 +1331,7 @@ function seekCopy() {
   $("#ob-skip").textContent = "Not now";
   $("#ob-title").textContent = "Want me to find your AI keys?";
   $("#ob-sub").textContent =
-    "If you've used other AI apps, your keys are probably on this computer already. I can find them and set them up, so you don't paste each one.";
+    "Scan local config files to import existing keys without pasting them one by one.";
   obGo.textContent = "Look for keys";
 }
 
@@ -1347,7 +1347,7 @@ async function lookForKeys() {
   obGo.disabled = true;
   obGo.textContent = "Looking…";
   seekStatus.textContent =
-    "Looking through your settings files, then asking each provider whether its key still works…";
+    "Scanning local config files and checking keys with providers…";
   let result: SeekResult;
   try {
     result = await seekKeys();
@@ -1457,8 +1457,8 @@ function openOnboarding(mode: "welcome" | "unlock"): Promise<void> {
         : "Welcome back.";
   $("#ob-sub").textContent =
     mode === "welcome"
-      ? "Say “Hey Darling” whenever you need me. A few things before we start."
-      : "Unlock admin access for this session so I can install, update and change system settings for you.";
+      ? "Say “Hey Darling” anytime to talk. Set a few basics below."
+      : "Unlock admin access for this session so Darling can install, update, and change system settings.";
   obName.value = p?.name ?? "";
   obVoice = p?.voice ?? "female";
   setSegmented($("#ob-voice"), obVoice);
@@ -1606,10 +1606,12 @@ adminBtn.addEventListener("click", async () => {
 
 const settings = $("#settings");
 function toggleSettings(open = settings.hidden) {
+  const trigger = $("#btn-settings");
   if (open) {
     if (!settings.hidden) return;
     if (prefs) applyPrefs(prefs);
     settings.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
     segmenteds.get($("#set-voice"))?.sync(false);
     segmenteds.get($("#set-wake-sens"))?.sync(false);
     segmenteds.get($("#set-panels"))?.sync(false);
@@ -1621,20 +1623,24 @@ function toggleSettings(open = settings.hidden) {
       opacity: 1,
       y: 0,
       scale: 1,
-      response: 0.34,
-      damping: 0.9,
+      response: 0.28,
+      damping: 1,
     });
   } else {
     if (settings.hidden) return;
+    const hadFocus = settings.contains(document.activeElement);
+    trigger.setAttribute("aria-expanded", "false");
     springTo(settings, {
       opacity: 0,
       y: -6,
       scale: 0.94,
-      response: 0.26,
+      response: 0.22,
+      damping: 1,
       onDone: () => {
         settings.hidden = true;
       },
     });
+    if (hadFocus) trigger.focus();
   }
 }
 async function syncKeysSummary() {
@@ -1807,9 +1813,7 @@ $("#btn-clear").addEventListener("click", async () => {
   feed.replaceChildren();
   setHeard("");
   replyEl.textContent = "";
-  toast(
-    "New session. This conversation is cleared; what I remember about you stays.",
-  );
+  toast("New session started. Conversation cleared; saved memory is kept.");
 });
 
 // ------------------------------------------------------------------ confirmations

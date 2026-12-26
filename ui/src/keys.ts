@@ -98,8 +98,8 @@ export async function openKeys(mode: "setup" | "manage"): Promise<void> {
     mode === "setup" ? "Connect your AI" : "AI Providers";
   $("#keys-sub").textContent =
     mode === "setup"
-      ? "Darling thinks with your own keys or a model on this computer. Groq gets me thinking and hearing fast — add OpenRouter for Fish Audio voices, and NVIDIA or Gemini for the deep team."
-      : "Add, replace or remove the AI providers Darling uses, in the cloud or on this computer.";
+      ? "Connect a cloud key or a local model. Groq handles fast replies and speech recognition. Add OpenRouter for Fish Audio voices, or NVIDIA and Gemini for heavier tasks."
+      : "Manage your cloud API keys and local models.";
   laterBtn.textContent = mode === "setup" ? "Later" : "Done";
   sheetMode = mode;
   seekFound = null;
@@ -109,8 +109,8 @@ export async function openKeys(mode: "setup" | "manage"): Promise<void> {
   scrim.hidden = false;
   place(scrim, { opacity: 0 });
   springTo(scrim, { opacity: 1, response: 0.3 });
-  place(card, { opacity: 0, y: 14, scale: 0.97 });
-  springTo(card, { opacity: 1, y: 0, scale: 1, response: 0.42, damping: 0.9 });
+  place(card, { opacity: 0, y: 12, scale: 0.97 });
+  springTo(card, { opacity: 1, y: 0, scale: 1, response: 0.36, damping: 1 });
   list.querySelector<HTMLButtonElement>(".key-add, .key-get")?.focus();
   return new Promise((r) => (resolveClose = r));
 }
@@ -181,7 +181,7 @@ function seekRow(): HTMLLIElement {
     el(
       "p",
       "key-purpose",
-      "Darling looks through shell profiles, .env files and other AI apps' settings for keys you already have. The keys never reach an AI model; you see only their last four characters.",
+      "Scans shell profiles, .env files, and other AI app configs for existing keys. Keys stay on your machine and show only their last four characters.",
     ),
   );
   const side = el("div", "key-side");
@@ -226,7 +226,7 @@ async function look(li: HTMLElement) {
   btn.textContent = "Looking…";
   msg.dataset.tone = "";
   msg.textContent =
-    "Looking through your settings files, then asking each provider whether its key still works…";
+    "Scanning local config files and checking keys with providers…";
   try {
     const r = await seekKeys();
     seekFound = r.keys;
@@ -297,7 +297,7 @@ function localRow(): HTMLLIElement {
     el(
       "p",
       "key-purpose",
-      "Ollama, LM Studio, llama.cpp or any OpenAI-compatible server. Darling thinks with it when the internet is down, or always if you prefer. Pick a model that can use tools (8B or larger works best).",
+      "Connect Ollama, LM Studio, llama.cpp, or any OpenAI-compatible server for offline or primary use. Models 8B or larger with tool support work best.",
     ),
   );
   const side = el("div", "key-side");

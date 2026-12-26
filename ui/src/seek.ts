@@ -127,7 +127,7 @@ export function summary(r: SeekResult): string {
   const kinds = new Set(fresh.map((k) => k.env)).size;
   if (!fresh.length)
     return r.keys.length
-      ? "Every key I found is one Darling already uses."
-      : `I looked through ${r.files} settings files and found no AI keys.`;
-  return `I found ${fresh.length} key${fresh.length === 1 ? "" : "s"} for ${kinds} service${kinds === 1 ? "" : "s"} in ${r.files} settings files. The ticked ones work and are the newest of their kind.`;
+      ? "Every key found is already connected in Darling."
+      : `Scanned ${r.files} config files and found no AI keys.`;
+  return `Found ${fresh.length} key${fresh.length === 1 ? "" : "s"} across ${kinds} service${kinds === 1 ? "" : "s"} in ${r.files} files. Working, newest keys are preselected.`;
 }
