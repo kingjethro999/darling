@@ -9,7 +9,13 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout},
@@ -19,6 +25,7 @@ use tokio::{
 const PROTOCOL: &str = "2025-06-18";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+const STDERR_RING_MAX: usize = 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Transport {
@@ -38,6 +45,10 @@ pub struct Server {
     pub name: String,
     pub transport: Transport,
     pub source: &'static str,
+    pub enabled_tools: Vec<String>,
+    pub disabled_tools: Vec<String>,
+    pub startup_timeout: Duration,
+    pub tool_timeout: Duration,
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +65,7 @@ enum Conn {
         _child: Child,
         stdin: ChildStdin,
         stdout: BufReader<ChildStdout>,
+        stderr_tail: Arc<std::sync::Mutex<VecDeque<String>>>,
     },
     Http {
         session: Option<String>,
@@ -64,12 +76,96 @@ struct Live {
     conn: Conn,
     next_id: u64,
     tools: Vec<ToolInfo>,
+    tools_stale: bool,
 }
 
 pub struct Mcp {
     servers: Vec<Server>,
     http: reqwest::Client,
-    live: Mutex<HashMap<String, Live>>,
+    live: HashMap<String, Arc<Mutex<Option<Live>>>>,
+}
+
+/// True when `name` passes the server's `enabled_tools` / `disabled_tools` filter lists.
+pub fn tool_allowed(server: &Server, name: &str) -> bool {
+    if !server.enabled_tools.is_empty()
+        && !server
+            .enabled_tools
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(name))
+    {
+        return false;
+    }
+    !server
+        .disabled_tools
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(name))
+}
+
+/// True when an HTTP response indicates the server's `Mcp-Session-Id` expired or was reset.
+pub fn is_session_expired(status: u16, body: &str) -> bool {
+    if status == 404 {
+        return true;
+    }
+    if status == 400 {
+        let lower = body.to_ascii_lowercase();
+        return lower.contains("session") || lower.contains("mcp-session-id");
+    }
+    false
+}
+
+fn push_stderr_line(ring: &std::sync::Mutex<VecDeque<String>>, line: &str) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let clean: String = crate::safety::redact_secrets(trimmed)
+        .chars()
+        .take(240)
+        .collect();
+    let mut guard = ring.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() == STDERR_RING_MAX {
+        guard.pop_front();
+    }
+    guard.push_back(clean);
+}
+
+fn format_stderr_tail(ring: &std::sync::Mutex<VecDeque<String>>) -> String {
+    let guard = ring.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " (stderr: {})",
+            guard
+                .iter()
+                .rev()
+                .take(5)
+                .rev()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" | ")
+        )
+    }
+}
+
+fn string_list(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_timeout_secs(v: Option<&Value>, default: Duration) -> Duration {
+    v.and_then(|val| val.as_u64().or_else(|| val.as_f64().map(|f| f as u64)))
+        .filter(|&s| s > 0)
+        .map(|s| Duration::from_secs(s.min(600)))
+        .unwrap_or(default)
 }
 
 // ------------------------------------------------------------------ config loading
@@ -214,6 +310,19 @@ pub fn server_from(name: &str, v: &Value, source: &'static str) -> Option<Server
         name: name.to_string(),
         transport,
         source,
+        enabled_tools: string_list(v.get("enabled_tools").or_else(|| v.get("enabledTools"))),
+        disabled_tools: string_list(v.get("disabled_tools").or_else(|| v.get("disabledTools"))),
+        startup_timeout: parse_timeout_secs(
+            v.get("startup_timeout_sec")
+                .or_else(|| v.get("startupTimeoutSec")),
+            CONNECT_TIMEOUT,
+        ),
+        tool_timeout: parse_timeout_secs(
+            v.get("tool_timeout_sec")
+                .or_else(|| v.get("toolTimeoutSec"))
+                .or_else(|| v.get("timeout")),
+            CALL_TIMEOUT,
+        ),
     })
 }
 
@@ -297,10 +406,14 @@ impl Mcp {
     }
 
     pub fn with_servers(servers: Vec<Server>, http: reqwest::Client) -> Mcp {
+        let live = servers
+            .iter()
+            .map(|s| (s.name.clone(), Arc::new(Mutex::new(None))))
+            .collect();
         Mcp {
             servers,
             http,
-            live: Mutex::new(HashMap::new()),
+            live,
         }
     }
 
@@ -345,23 +458,39 @@ impl Mcp {
         let id = live.next_id;
         let msg = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         match &mut live.conn {
-            Conn::Stdio { stdin, stdout, .. } => {
+            Conn::Stdio {
+                stdin,
+                stdout,
+                stderr_tail,
+                ..
+            } => {
                 let mut line = msg.to_string();
                 line.push('\n');
-                stdin
-                    .write_all(line.as_bytes())
-                    .await
-                    .context("server stdin closed")?;
-                stdin.flush().await?;
+                if let Err(e) = stdin.write_all(line.as_bytes()).await {
+                    let tail = format_stderr_tail(stderr_tail);
+                    bail!("server stdin closed: {e}{tail}");
+                }
+                if let Err(e) = stdin.flush().await {
+                    let tail = format_stderr_tail(stderr_tail);
+                    bail!("server stdin flush failed: {e}{tail}");
+                }
+                let stderr_ref = stderr_tail.clone();
                 let read = async {
                     loop {
                         let mut buf = String::new();
                         if stdout.read_line(&mut buf).await? == 0 {
-                            bail!("server exited");
+                            let tail = format_stderr_tail(&stderr_ref);
+                            bail!("server exited{tail}");
                         }
                         let Ok(v) = serde_json::from_str::<Value>(buf.trim()) else {
                             continue;
                         };
+                        if v.get("method").and_then(Value::as_str)
+                            == Some("notifications/tools/list_changed")
+                        {
+                            live.tools_stale = true;
+                            continue;
+                        }
                         if v["id"] == json!(id) && v.get("method").is_none() {
                             return Ok(v);
                         }
@@ -422,6 +551,14 @@ impl Mcp {
                         server.name
                     );
                 }
+                if is_session_expired(status.as_u16(), &body) {
+                    *session = None;
+                    bail!(
+                        "session expired: {} returned HTTP {status}: {}",
+                        server.name,
+                        body.chars().take(200).collect::<String>()
+                    );
+                }
                 if !status.is_success() {
                     bail!(
                         "{} returned HTTP {status}: {}",
@@ -467,45 +604,8 @@ impl Mcp {
         }
     }
 
-    async fn connect(&self, server: &Server) -> Result<Live> {
-        let conn = match &server.transport {
-            Transport::Stdio { command, args, env } => {
-                let mut cmd = tokio::process::Command::new(command);
-                crate::safety::scrub_child_env(&mut cmd);
-                cmd.args(args)
-                    .envs(env.iter().cloned())
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .kill_on_drop(true);
-                let mut child = cmd
-                    .spawn()
-                    .with_context(|| format!("could not start {command}"))?;
-                let stdin = child.stdin.take().context("no stdin")?;
-                let stdout = BufReader::new(child.stdout.take().context("no stdout")?);
-                Conn::Stdio {
-                    _child: child,
-                    stdin,
-                    stdout,
-                }
-            }
-            Transport::Http { .. } => Conn::Http { session: None },
-        };
-        let mut live = Live {
-            conn,
-            next_id: 0,
-            tools: vec![],
-        };
-        self.request(
-            server,
-            &mut live,
-            "initialize",
-            json!({ "protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": { "name": "darling", "version": env!("CARGO_PKG_VERSION") } }),
-            CONNECT_TIMEOUT,
-        )
-        .await?;
-        self.notify(server, &mut live, "notifications/initialized")
-            .await;
+    async fn refresh_tools(&self, server: &Server, live: &mut Live) -> Result<()> {
+        let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..10 {
             let params = cursor
@@ -513,11 +613,15 @@ impl Mcp {
                 .map(|c| json!({ "cursor": c }))
                 .unwrap_or(json!({}));
             let r = self
-                .request(server, &mut live, "tools/list", params, CONNECT_TIMEOUT)
+                .request(server, live, "tools/list", params, server.startup_timeout)
                 .await?;
             for t in r["tools"].as_array().cloned().unwrap_or_default() {
-                live.tools.push(ToolInfo {
-                    name: t["name"].as_str().unwrap_or_default().to_string(),
+                let name = t["name"].as_str().unwrap_or_default().to_string();
+                if !tool_allowed(server, &name) {
+                    continue;
+                }
+                tools.push(ToolInfo {
+                    name,
                     description: t["description"]
                         .as_str()
                         .unwrap_or_default()
@@ -534,7 +638,75 @@ impl Mcp {
                 break;
             }
         }
+        live.tools = tools;
+        live.tools_stale = false;
+        Ok(())
+    }
+
+    async fn connect(&self, server: &Server) -> Result<Live> {
+        let conn = match &server.transport {
+            Transport::Stdio { command, args, env } => {
+                let mut cmd = tokio::process::Command::new(command);
+                crate::safety::scrub_child_env(&mut cmd);
+                cmd.args(args)
+                    .envs(env.iter().cloned())
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true);
+                let mut child = cmd
+                    .spawn()
+                    .with_context(|| format!("could not start {command}"))?;
+                let stdin = child.stdin.take().context("no stdin")?;
+                let stdout = BufReader::new(child.stdout.take().context("no stdout")?);
+                let stderr_tail = Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(
+                    STDERR_RING_MAX,
+                )));
+                if let Some(stderr) = child.stderr.take() {
+                    let ring = stderr_tail.clone();
+                    tokio::spawn(async move {
+                        let mut reader = BufReader::new(stderr);
+                        let mut buf = String::new();
+                        while reader.read_line(&mut buf).await.unwrap_or(0) > 0 {
+                            push_stderr_line(&ring, &buf);
+                            buf.clear();
+                        }
+                    });
+                }
+                Conn::Stdio {
+                    _child: child,
+                    stdin,
+                    stdout,
+                    stderr_tail,
+                }
+            }
+            Transport::Http { .. } => Conn::Http { session: None },
+        };
+        let mut live = Live {
+            conn,
+            next_id: 0,
+            tools: vec![],
+            tools_stale: false,
+        };
+        self.request(
+            server,
+            &mut live,
+            "initialize",
+            json!({ "protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": { "name": "darling", "version": env!("CARGO_PKG_VERSION") } }),
+            server.startup_timeout,
+        )
+        .await?;
+        self.notify(server, &mut live, "notifications/initialized")
+            .await;
+        self.refresh_tools(server, &mut live).await?;
         Ok(live)
+    }
+
+    fn slot(&self, name: &str) -> Result<Arc<Mutex<Option<Live>>>> {
+        self.live
+            .get(name)
+            .cloned()
+            .ok_or_else(|| anyhow!("No MCP server slot for {name}"))
     }
 
     async fn with_live<T>(
@@ -543,15 +715,21 @@ impl Mcp {
         f: impl AsyncFnOnce(&Server, &mut Live) -> Result<T>,
     ) -> Result<T> {
         let server = self.server(name)?.clone();
-        let mut map = self.live.lock().await;
-        if !map.contains_key(&server.name) {
+        let slot = self.slot(&server.name)?;
+        let mut guard = slot.lock().await;
+        if guard.is_none() {
             let live = self.connect(&server).await?;
-            map.insert(server.name.clone(), live);
+            *guard = Some(live);
         }
-        let live = map.get_mut(&server.name).expect("just inserted");
+        let live = guard.as_mut().expect("just connected");
         let out = f(&server, live).await;
-        if out.is_err() && matches!(live.conn, Conn::Stdio { .. }) {
-            map.remove(&server.name); // a broken pipe reconnects next time
+        if let Err(ref e) = out {
+            let msg = format!("{e:#}");
+            let session_gone =
+                matches!(live.conn, Conn::Http { .. }) && msg.starts_with("session expired:");
+            if matches!(live.conn, Conn::Stdio { .. }) || session_gone {
+                *guard = None; // drop dead pipe or stale HTTP session so next call reconnects
+            }
         }
         out
     }
@@ -564,7 +742,10 @@ impl Mcp {
             .split_whitespace()
             .map(str::to_string)
             .collect();
-        self.with_live(server, async |_, live| {
+        self.with_live(server, async |s, live| {
+            if live.tools_stale {
+                self.refresh_tools(s, live).await?;
+            }
             Ok(live
                 .tools
                 .iter()
@@ -587,18 +768,49 @@ impl Mcp {
     }
 
     pub async fn call(&self, server: &str, tool: &str, args: Value) -> Result<Value> {
-        let tool = tool.to_string();
-        self.with_live(server, async move |s, live| {
-            self.request(
-                s,
-                live,
-                "tools/call",
-                json!({ "name": tool, "arguments": args }),
-                CALL_TIMEOUT,
-            )
-            .await
-        })
-        .await
+        let server_cfg = self.server(server)?.clone();
+        let slot = self.slot(&server_cfg.name)?;
+        let mut guard = slot.lock().await;
+        if guard.is_none() {
+            *guard = Some(self.connect(&server_cfg).await?);
+        }
+        let read_only = guard
+            .as_ref()
+            .and_then(|l| l.tools.iter().find(|t| t.name == tool))
+            .is_some_and(|t| t.read_only);
+        for attempt in 0..2 {
+            if guard.is_none() {
+                *guard = Some(self.connect(&server_cfg).await?);
+            }
+            let live = guard.as_mut().expect("connected");
+            let res = self
+                .request(
+                    &server_cfg,
+                    live,
+                    "tools/call",
+                    json!({ "name": tool, "arguments": args }),
+                    server_cfg.tool_timeout,
+                )
+                .await;
+            match res {
+                Ok(v) => return Ok(v),
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    let reconnectable = matches!(live.conn, Conn::Stdio { .. })
+                        || (matches!(live.conn, Conn::Http { .. })
+                            && msg.starts_with("session expired:"));
+                    if reconnectable {
+                        *guard = None;
+                    }
+                    // Only retry read-only calls automatically; never replay mutating actions.
+                    if attempt == 0 && reconnectable && read_only {
+                        continue;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        unreachable!()
     }
 }
 
@@ -693,6 +905,10 @@ done"#;
                 env: vec![],
             },
             source: "darling",
+            enabled_tools: vec![],
+            disabled_tools: vec![],
+            startup_timeout: CONNECT_TIMEOUT,
+            tool_timeout: CALL_TIMEOUT,
         };
         let m = Mcp::with_servers(vec![server], reqwest::Client::new());
         let tools = m.tools("fake", None).await.unwrap();
@@ -701,5 +917,36 @@ done"#;
         let r = m.call("fake", "echo", json!({})).await.unwrap();
         assert_eq!(result_text(&r), "pong");
         assert!(m.call("nope", "x", json!({})).await.is_err());
+    }
+
+    #[test]
+    fn filters_tools_parses_timeouts_and_redacts_stderr() {
+        let cfg = json!({
+            "command": "npx",
+            "args": ["srv"],
+            "enabled_tools": ["read_item", "list_items"],
+            "disabled_tools": ["list_items"],
+            "startup_timeout_sec": 20,
+            "tool_timeout_sec": 45
+        });
+        let s = server_from("demo", &cfg, "darling").unwrap();
+        assert_eq!(s.startup_timeout, Duration::from_secs(20));
+        assert_eq!(s.tool_timeout, Duration::from_secs(45));
+        assert!(tool_allowed(&s, "read_item"));
+        assert!(!tool_allowed(&s, "list_items"));
+        assert!(!tool_allowed(&s, "delete_item"));
+
+        assert!(is_session_expired(404, "not found"));
+        assert!(is_session_expired(400, "invalid mcp-session-id"));
+        assert!(!is_session_expired(400, "missing required argument"));
+
+        let ring = std::sync::Mutex::new(VecDeque::new());
+        for i in 0..25 {
+            push_stderr_line(&ring, &format!("line {i} sk-1234567890abcdefghijklmnop"));
+        }
+        let guard = ring.lock().unwrap();
+        assert_eq!(guard.len(), STDERR_RING_MAX);
+        assert!(guard.back().unwrap().contains("line 24"));
+        assert!(!guard.back().unwrap().contains("1234567890abcdefghijklmnop"));
     }
 }
