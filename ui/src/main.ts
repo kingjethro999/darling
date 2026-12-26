@@ -3,6 +3,7 @@ import { resolveSeason, SeasonFx, type Season, type ThemePref } from "./season";
 import { Spring } from "./spring";
 import { cancelSpring, place, prefersReducedMotion, springTo } from "./springs";
 import { backend } from "./backend";
+import { iconForTool, svgIcon, type IconName } from "./icons";
 import { connectedCount, keysOpen, openKeys } from "./keys";
 import { closeMedia, mediaOpen } from "./media";
 import { dismissPeek, setPanelMode, type PanelMode } from "./panels";
@@ -364,7 +365,18 @@ function applyStats(s: Stats) {
   $("#ro-mem").textContent =
     `${s.ram_used_gb.toFixed(1)} / ${s.ram_total_gb.toFixed(1)} GB`;
   $("#ro-disk").textContent = `${Math.round(s.disk_free_gb)} GB`;
-  $("#ro-net").textContent = `↓ ${fmtRate(s.down_kbs)}  ↑ ${fmtRate(s.up_kbs)}`;
+  const netEl = $("#ro-net");
+  netEl.classList.add("net-readout");
+  const mkRate = (icon: IconName, rate: string) => {
+    const span = document.createElement("span");
+    span.className = "net-pair";
+    span.append(svgIcon(icon), document.createTextNode(rate));
+    return span;
+  };
+  netEl.replaceChildren(
+    mkRate("arrowDown", fmtRate(s.down_kbs)),
+    mkRate("arrowUp", fmtRate(s.up_kbs)),
+  );
   $("#ro-load").textContent = `${s.load.toFixed(2)} · ${s.cores} cores`;
   const h = s.uptime_h;
   $("#ro-up").textContent =
@@ -673,6 +685,8 @@ const TOOL_LABELS: Record<string, string> = {
   memory: "Memory",
   delegate: "Deep team",
   dispatch: "Sub-agents",
+  agents: "Background agents",
+  ocr: "OCR",
   process: "Background process",
   ask_user: "Question",
   apply_patch: "Patch files",
@@ -689,6 +703,8 @@ const TOOL_LABELS: Record<string, string> = {
 
 const PHASE_LABELS: Record<string, string> = {
   planning: "Planning",
+  scouting: "Scouting",
+  coding: "Coding",
   working: "Working",
   reviewing: "Reviewing",
   fixing: "Fixing",
@@ -737,12 +753,26 @@ function argHint(name: string, a: Record<string, unknown>): string {
     : String(v ?? "");
 }
 
+function feedIconName(
+  kind: "user" | "tool" | "reply",
+  state: string,
+  toolName?: string,
+): IconName {
+  if (state === "fail") return "x";
+  if (state === "declined") return "alert";
+  if (kind === "user") return "chevronRight";
+  if (kind === "reply") return "sparkle";
+  if (state === "ok") return "check";
+  return iconForTool(toolName ?? "");
+}
+
 function addFeed(
   kind: "user" | "tool" | "reply",
   what: string,
   detail = "",
   state = "ok",
   id?: string,
+  toolName?: string,
 ) {
   // Only follow the bottom if the user is already there — never steal their scroll position.
   const nearBottom =
@@ -751,11 +781,19 @@ function addFeed(
   li.dataset.kind = kind;
   li.dataset.state = state;
   if (id) li.dataset.id = id;
-  li.innerHTML =
-    '<span class="dot"></span><span class="what"></span><time></time><span class="detail"></span>';
-  li.querySelector(".what")!.textContent = what;
-  li.querySelector(".detail")!.textContent = detail;
-  li.querySelector("time")!.textContent = now();
+  if (toolName) li.dataset.tool = toolName;
+  const iconWrap = document.createElement("span");
+  iconWrap.className = "feed-icon";
+  iconWrap.append(svgIcon(feedIconName(kind, state, toolName)));
+  const whatEl = document.createElement("span");
+  whatEl.className = "what";
+  whatEl.textContent = what;
+  const timeEl = document.createElement("time");
+  timeEl.textContent = now();
+  const detailEl = document.createElement("span");
+  detailEl.className = "detail";
+  detailEl.textContent = detail;
+  li.append(iconWrap, whatEl, timeEl, detailEl);
   feed.append(li);
   while (feed.children.length > (nearBottom ? 120 : 240))
     feed.firstElementChild?.remove();
@@ -821,7 +859,15 @@ function finishReply(text: string, error = false) {
 /** The deep team's current phase row, finished when the next phase starts. */
 let phaseRow: HTMLElement | null = null;
 function closePhase(state = "ok") {
-  if (phaseRow) phaseRow.dataset.state = state;
+  if (phaseRow) {
+    phaseRow.dataset.state = state;
+    const icon = phaseRow.querySelector(".feed-icon");
+    if (icon) {
+      icon.replaceChildren(
+        svgIcon(feedIconName("tool", state, phaseRow.dataset.tool)),
+      );
+    }
+  }
   phaseRow = null;
 }
 
@@ -848,7 +894,17 @@ function showChecklist(turn: number, items: CheckItem[], title?: string) {
     ...items.map((i) => {
       const row = document.createElement("li");
       row.dataset.status = i.status;
-      row.textContent = i.content;
+      const iconName: IconName =
+        i.status === "completed"
+          ? "check"
+          : i.status === "in_progress"
+            ? "circleDot"
+            : i.status === "cancelled"
+              ? "slash"
+              : "circle";
+      const label = document.createElement("span");
+      label.textContent = i.content;
+      row.append(svgIcon(iconName, "step-icon"), label);
       return row;
     }),
   );
@@ -903,6 +959,7 @@ backend.listen<AgentEvent>("agent", (e) => {
         argHint(e.name, e.args),
         "run",
         e.id,
+        e.name,
       );
       break;
     case "tool_end": {
@@ -914,6 +971,9 @@ backend.listen<AgentEvent>("agent", (e) => {
         e.summary === "Declined" ? "declined" : e.ok ? "ok" : "fail";
       if (li) {
         li.dataset.state = state;
+        const icon = li.querySelector(".feed-icon");
+        if (icon)
+          icon.replaceChildren(svgIcon(feedIconName("tool", state, e.name)));
         const d = li.querySelector(".detail")!;
         if (!e.ok || e.summary !== "Done") d.textContent = e.summary;
       }
@@ -1398,7 +1458,7 @@ async function lookForKeys() {
   seekStatus.textContent = "";
   if (!seekFound.some((k) => !k.saved)) {
     seekStage = "empty";
-    seekStatus.textContent = `${summary(result)} You can add keys in the next step or in Settings › AI Providers.`;
+    seekStatus.textContent = `${summary(result)} You can add keys in the next step or in Settings > AI Providers.`;
     $("#ob-skip").hidden = true;
     obGo.textContent = "Continue";
     return;
@@ -2206,7 +2266,7 @@ async function firstScreens(p: Prefs) {
   if (!p.onboarded) await openOnboarding("welcome");
   if (ui.noBrain) {
     finishReply(
-      "I need an AI provider to think: a free key, or a model on this computer. Open Settings › AI Providers.",
+      "I need an AI provider to think: a free key, or a model on this computer. Open Settings > AI Providers.",
       true,
     );
     await openKeys("setup");
@@ -2219,6 +2279,65 @@ async function firstScreens(p: Prefs) {
   }
 }
 
+// ------------------------------------------------------------------ background agents strip
+
+interface AgentJobView {
+  id: string;
+  task: string;
+  kind: string;
+  mode: string;
+  state: "running" | "done" | "failed" | "stopped";
+  phase?: string | null;
+  last_action?: string | null;
+  steps_run: number;
+  elapsed_secs: number;
+}
+
+const agentsBox = $("#agents-box");
+const agentList = $("#agent-list");
+
+function renderAgents(jobs: AgentJobView[]) {
+  const active = jobs.filter((j) => j.state === "running");
+  agentsBox.hidden = active.length === 0;
+  agentList.replaceChildren(
+    ...active.map((j) => {
+      const li = document.createElement("li");
+      li.className = "agent-row";
+      const icon = svgIcon(j.mode === "dispatch" ? "layers" : "bot");
+      const title = document.createElement("span");
+      title.className = "agent-title";
+      title.textContent = j.task;
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.className = "icon-btn agent-stop";
+      stopBtn.title = `Stop agent ${j.id}`;
+      stopBtn.setAttribute("aria-label", `Stop agent ${j.id}`);
+      stopBtn.append(svgIcon("stop"));
+      stopBtn.addEventListener("click", () => {
+        void backend.invoke("stop_agent", { id: j.id }).catch(() => {});
+      });
+      const meta = document.createElement("span");
+      meta.className = "agent-meta";
+      const mins = Math.floor(j.elapsed_secs / 60);
+      const secs = j.elapsed_secs % 60;
+      const elapsed = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+      const parts = [
+        j.id,
+        j.phase ?? "running",
+        j.steps_run ? `${j.steps_run} step${j.steps_run === 1 ? "" : "s"}` : "",
+        elapsed,
+      ].filter(Boolean);
+      meta.textContent = j.last_action
+        ? `${parts.join(" · ")} — ${j.last_action}`
+        : parts.join(" · ");
+      li.append(icon, title, stopBtn, meta);
+      return li;
+    }),
+  );
+}
+
+backend.listen<AgentJobView[]>("agents_updated", renderAgents);
+
 (async () => {
   try {
     const p = await backend.invoke<Prefs>("get_prefs");
@@ -2228,6 +2347,10 @@ async function firstScreens(p: Prefs) {
   } catch (e) {
     toast(`Backend unavailable: ${e}`, true);
   }
+  backend
+    .invoke<AgentJobView[]>("list_agents")
+    .then(renderAgents)
+    .catch(() => {});
   refreshState();
   void pollStats();
   if (onboard.hidden && !keysOpen()) input.focus();

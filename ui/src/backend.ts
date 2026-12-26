@@ -60,6 +60,8 @@ const previewKeys = () =>
       ["JINA_API_KEY", "Jina", "tool", "optional", ["jina_"]],
       ["YOU_API_KEY", "You.com", "tool", "optional", ["ydc-"]],
       ["TINYFISH_API_KEY", "TinyFish", "tool", "optional", ["sk-tinyfish-"]],
+      ["ZENROWS_API_KEY", "ZenRows", "tool", "optional", []],
+      ["OCR_API_KEY", "OCR.space", "tool", "optional", []],
     ] as const
   ).map(([env, name, kind, tier, prefixes]) => ({
     env,
@@ -268,6 +270,8 @@ function preview(): Backend {
           { id: "alsa_input.pci-analog", name: "Built-in Audio Analog Stereo" },
           { id: "alsa_input.usb-yeti", name: "Yeti Stereo Microphone" },
         ] as T;
+      if (cmd === "list_agents") return [] as T;
+      if (cmd === "stop_agent") return undefined as T;
       if (cmd === "set_volume") vol = Number(args?.percent);
       if (cmd === "set_brightness") bri = Number(args?.percent);
       if (

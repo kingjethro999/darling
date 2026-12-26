@@ -224,6 +224,10 @@
           <button class="text-btn" id="btn-clear">New session</button>
         </h2>
         <ol class="feed" id="feed"></ol>
+        <div class="agents-box" id="agents-box" hidden>
+          <h2 class="panel-title">Background agents</h2>
+          <ul id="agent-list"></ul>
+        </div>
         <div class="timers" id="timers" hidden>
           <h2 class="panel-title">Timers</h2>
           <ul id="timer-list"></ul>
@@ -338,7 +342,15 @@
       <div class="sheet-actions" id="confirm-actions">
         <button class="btn" id="confirm-deny">Deny <kbd>Esc</kbd></button>
         <button class="btn primary" id="confirm-ok">
-          Authorize <kbd>Ctrl ⏎</kbd>
+          Authorize
+          <kbd class="kbd-combo"
+            >Ctrl<svg
+              viewBox="0 0 16 16"
+              class="ui-icon kbd-icon"
+              aria-hidden="true"
+            >
+              <path d="M13 3v5a2 2 0 0 1-2 2H4m3-3-3 3 3 3" /></svg
+          ></kbd>
         </button>
       </div>
       <div class="sheet-actions" id="question-actions" hidden>

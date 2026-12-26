@@ -910,41 +910,83 @@ svg {
 }
 .feed li {
   display: grid;
-  grid-template-columns: 14px 1fr auto;
+  grid-template-columns: 16px 1fr auto;
   gap: 4px 10px;
   align-items: start;
   padding: 9px 4px;
   border-bottom: 1px solid var(--line);
   animation: slide-in 220ms var(--ease-out) both;
 }
-.feed .dot {
-  width: 7px;
-  height: 7px;
-  margin-top: 5px;
-  border-radius: 50%;
-  border: 1.5px solid var(--text-3);
+.ui-icon {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
 }
-.feed li[data-state="run"] .dot {
-  border-color: var(--accent);
+.kbd-combo {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.kbd-icon {
+  width: 11px;
+  height: 11px;
+}
+.key-get {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.btn-icon {
+  width: 12px;
+  height: 12px;
+}
+.net-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.net-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.net-pair .ui-icon {
+  width: 11px;
+  height: 11px;
+  color: var(--text-3);
+}
+.feed .feed-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  color: var(--text-3);
+}
+.feed li[data-state="run"] .feed-icon {
+  color: var(--accent);
   animation: pulse 900ms ease-in-out infinite;
 }
-.feed li[data-state="ok"] .dot {
-  background: var(--ok);
-  border-color: var(--ok);
+.feed li[data-state="ok"] .feed-icon {
+  color: var(--ok);
 }
-.feed li[data-state="fail"] .dot {
-  background: var(--red);
-  border-color: var(--red);
+.feed li[data-state="fail"] .feed-icon {
+  color: var(--red);
 }
-.feed li[data-state="declined"] .dot {
-  border-color: var(--amber);
+.feed li[data-state="declined"] .feed-icon {
+  color: var(--amber);
 }
-.feed li[data-kind="user"] .dot {
-  border-radius: 2px;
-  border-color: var(--text-2);
+.feed li[data-kind="user"] .feed-icon {
+  color: var(--text-2);
 }
-.feed li[data-kind="reply"] .dot {
-  border-color: var(--accent);
+.feed li[data-kind="reply"] .feed-icon {
+  color: var(--accent);
 }
 .feed .what {
   font-size: 12.5px;
@@ -990,47 +1032,84 @@ svg {
 }
 .feed .steps li {
   display: grid;
-  grid-template-columns: 12px 1fr;
-  gap: 8px;
+  grid-template-columns: 14px 1fr;
+  gap: 6px;
   padding: 0;
   border: 0;
   animation: none;
   font-size: 11.5px;
   color: var(--text-2);
   overflow-wrap: anywhere;
+  align-items: start;
   transition: color 240ms var(--ease-out);
 }
-.feed .steps li::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  margin-top: 4px;
-  border-radius: 2px;
-  border: 1.5px solid var(--text-3);
-  transition:
-    background-color 240ms var(--ease-out),
-    border-color 240ms var(--ease-out);
+.feed .steps li .step-icon {
+  width: 12px;
+  height: 12px;
+  margin-top: 2px;
+  color: var(--text-3);
 }
 .feed .steps li[data-status="in_progress"] {
   color: var(--text);
 }
-.feed .steps li[data-status="in_progress"]::before {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+.feed .steps li[data-status="in_progress"] .step-icon {
+  color: var(--accent);
 }
 .feed .steps li[data-status="completed"] {
   color: var(--text-3);
 }
-.feed .steps li[data-status="completed"]::before {
-  border-color: var(--ok);
-  background: var(--ok);
+.feed .steps li[data-status="completed"] .step-icon {
+  color: var(--ok);
 }
 .feed .steps li[data-status="cancelled"] {
   color: var(--text-3);
   text-decoration: line-through;
 }
-.feed .steps li[data-status="cancelled"]::before {
-  border-style: dashed;
+.agents-box {
+  display: grid;
+  gap: 10px;
+}
+.agents-box ul {
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+.agent-row {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  gap: 2px 8px;
+  align-items: center;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: rgba(130, 220, 255, 0.06);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+.agent-row .ui-icon {
+  color: var(--accent);
+}
+.agent-row .agent-title {
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-row .agent-meta {
+  grid-column: 2 / 4;
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-row .agent-stop {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--text-3);
+}
+.agent-row .agent-stop:hover {
+  color: var(--red);
 }
 
 .timers {

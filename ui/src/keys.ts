@@ -6,6 +6,7 @@
 // server) lets Darling think with no internet.
 
 import { backend } from "./backend";
+import { svgIcon } from "./icons";
 import {
   foundList,
   importKeys,
@@ -416,8 +417,9 @@ function row(k: KeyStatus): HTMLLIElement {
     const get = el(
       "button",
       "text-btn key-get",
-      free ? "Get free key ↗" : "Get key ↗",
+      free ? "Get free key" : "Get key",
     );
+    get.append(svgIcon("externalLink", "btn-icon"));
     get.type = "button";
     get.setAttribute(
       "aria-label",

@@ -3755,7 +3755,7 @@ impl Tools {
                     && !self
                         .approve(
                             info.destructive,
-                            format!("Run {server} → {tool}?"),
+                            format!("Run {tool} on {server}?"),
                             format!("{}\n\n{}", info.description, clip(&args.to_string(), 500)),
                         )
                         .await
@@ -4035,7 +4035,7 @@ impl Tools {
                 };
                 let sensitive = !is_url && safety::is_sensitive_path(&source);
                 let mut detail = format!(
-                    "{source}\n→ Cloudinary ({}){}\nAnyone with the link will be able to open it.",
+                    "Upload {source} to Cloudinary ({}){}\nAnyone with the link will be able to open it.",
                     acct.cloud,
                     s(a, "folder")
                         .map(|f| format!(", folder {f}"))
