@@ -84,6 +84,171 @@
 :root[data-season="christmas"] ::selection {
   background: rgba(246, 200, 110, 0.3);
 }
+
+/* Seasonal theme: New Year (auto-active Dec 31 through Jan 5). */
+:root[data-season="newyear"] {
+  --bg: #050711;
+  --surface: rgba(11, 16, 38, 0.74);
+  --surface-solid: #0a0f24;
+  --raised: rgba(14, 20, 46, 0.97);
+  --line: rgba(245, 210, 126, 0.14);
+  --line-strong: rgba(245, 210, 126, 0.32);
+  --text: #f2f5fc;
+  --text-2: #a8b5cf;
+  --text-3: #8090b0;
+  --accent: #f5d27e;
+  --accent-ink: #1a1405;
+  --accent-soft: rgba(245, 210, 126, 0.14);
+  --amber: #ffbe66;
+  --amber-soft: rgba(255, 190, 102, 0.14);
+  --red: #ff6978;
+  --ok: #9bbeff;
+}
+:root[data-season="newyear"] .topbar {
+  background: rgba(5, 7, 17, 0.64);
+  border-bottom-color: rgba(155, 190, 255, 0.24);
+}
+:root[data-season="newyear"] .panel::before {
+  border-color: rgba(155, 190, 255, 0.5);
+}
+:root[data-season="newyear"] .panel::after {
+  border-color: rgba(245, 210, 126, 0.44);
+}
+:root[data-season="newyear"] .composer {
+  background: rgba(10, 15, 36, 0.92);
+}
+:root[data-season="newyear"] .composer:focus-within {
+  border-color: rgba(245, 210, 126, 0.5);
+  box-shadow:
+    0 0 0 4px rgba(245, 210, 126, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 18px 50px rgba(0, 0, 0, 0.45);
+}
+:root[data-season="newyear"] .ring .value {
+  filter: drop-shadow(0 0 3px rgba(245, 210, 126, 0.5));
+}
+:root[data-season="newyear"] .track-ui .fill {
+  box-shadow: 0 0 6px rgba(245, 210, 126, 0.55);
+}
+:root[data-season="newyear"] .mic[data-state="listening"] {
+  box-shadow: 0 0 24px rgba(245, 210, 126, 0.42);
+}
+:root[data-season="newyear"] .mic::after {
+  background: rgba(245, 210, 126, 0.18);
+}
+:root[data-season="newyear"] ::selection {
+  background: rgba(245, 210, 126, 0.3);
+}
+
+/* Seasonal theme: Valentine's (auto-active Feb 10 through Feb 16). */
+:root[data-season="valentines"] {
+  --bg: #0f050a;
+  --surface: rgba(29, 11, 20, 0.74);
+  --surface-solid: #1b0a12;
+  --raised: rgba(34, 13, 24, 0.97);
+  --line: rgba(255, 118, 162, 0.16);
+  --line-strong: rgba(255, 118, 162, 0.34);
+  --text: #fcf2f5;
+  --text-2: #c9a7b3;
+  --text-3: #a67f8e;
+  --accent: #ff76a2;
+  --accent-ink: #240611;
+  --accent-soft: rgba(255, 118, 162, 0.15);
+  --amber: #ffc07d;
+  --amber-soft: rgba(255, 192, 125, 0.14);
+  --red: #ff5b6e;
+  --ok: #ffc2d4;
+}
+:root[data-season="valentines"] .topbar {
+  background: rgba(15, 5, 10, 0.64);
+  border-bottom-color: rgba(255, 194, 212, 0.22);
+}
+:root[data-season="valentines"] .panel::before {
+  border-color: rgba(255, 194, 212, 0.45);
+}
+:root[data-season="valentines"] .panel::after {
+  border-color: rgba(255, 118, 162, 0.46);
+}
+:root[data-season="valentines"] .composer {
+  background: rgba(27, 10, 18, 0.92);
+}
+:root[data-season="valentines"] .composer:focus-within {
+  border-color: rgba(255, 118, 162, 0.52);
+  box-shadow:
+    0 0 0 4px rgba(255, 118, 162, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 18px 50px rgba(0, 0, 0, 0.45);
+}
+:root[data-season="valentines"] .ring .value {
+  filter: drop-shadow(0 0 3px rgba(255, 118, 162, 0.5));
+}
+:root[data-season="valentines"] .track-ui .fill {
+  box-shadow: 0 0 6px rgba(255, 118, 162, 0.55);
+}
+:root[data-season="valentines"] .mic[data-state="listening"] {
+  box-shadow: 0 0 24px rgba(255, 118, 162, 0.42);
+}
+:root[data-season="valentines"] .mic::after {
+  background: rgba(255, 118, 162, 0.18);
+}
+:root[data-season="valentines"] ::selection {
+  background: rgba(255, 118, 162, 0.3);
+}
+
+/* Seasonal theme: Halloween (auto-active Oct 24 through Nov 1). */
+:root[data-season="halloween"] {
+  --bg: #0a0611;
+  --surface: rgba(22, 14, 36, 0.76);
+  --surface-solid: #140c21;
+  --raised: rgba(26, 16, 42, 0.97);
+  --line: rgba(255, 146, 56, 0.15);
+  --line-strong: rgba(255, 146, 56, 0.34);
+  --text: #f7f1ec;
+  --text-2: #bbaec9;
+  --text-3: #9687a8;
+  --accent: #ff9238;
+  --accent-ink: #241002;
+  --accent-soft: rgba(255, 146, 56, 0.15);
+  --amber: #ffba5c;
+  --amber-soft: rgba(255, 186, 92, 0.14);
+  --red: #ff5964;
+  --ok: #aa76ff;
+}
+:root[data-season="halloween"] .topbar {
+  background: rgba(10, 6, 17, 0.66);
+  border-bottom-color: rgba(170, 118, 255, 0.26);
+}
+:root[data-season="halloween"] .panel::before {
+  border-color: rgba(170, 118, 255, 0.52);
+}
+:root[data-season="halloween"] .panel::after {
+  border-color: rgba(255, 146, 56, 0.48);
+}
+:root[data-season="halloween"] .composer {
+  background: rgba(20, 12, 33, 0.92);
+}
+:root[data-season="halloween"] .composer:focus-within {
+  border-color: rgba(255, 146, 56, 0.52);
+  box-shadow:
+    0 0 0 4px rgba(255, 146, 56, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 18px 50px rgba(0, 0, 0, 0.45);
+}
+:root[data-season="halloween"] .ring .value {
+  filter: drop-shadow(0 0 3px rgba(255, 146, 56, 0.52));
+}
+:root[data-season="halloween"] .track-ui .fill {
+  box-shadow: 0 0 6px rgba(255, 146, 56, 0.55);
+}
+:root[data-season="halloween"] .mic[data-state="listening"] {
+  box-shadow: 0 0 24px rgba(255, 146, 56, 0.44);
+}
+:root[data-season="halloween"] .mic::after {
+  background: rgba(255, 146, 56, 0.2);
+}
+:root[data-season="halloween"] ::selection {
+  background: rgba(255, 146, 56, 0.3);
+}
 .season-fx {
   position: fixed;
   inset: 0;
@@ -1409,6 +1574,18 @@ kbd {
     --surface: #0a1511;
     --raised: #0d1a15;
   }
+  :root[data-season="newyear"] {
+    --surface: #0a0f24;
+    --raised: #0e142e;
+  }
+  :root[data-season="valentines"] {
+    --surface: #1b0a12;
+    --raised: #220d18;
+  }
+  :root[data-season="halloween"] {
+    --surface: #140c21;
+    --raised: #1a102a;
+  }
 }
 
 /* Near-solid surfaces and defined borders when the user asks for more contrast. */
@@ -1424,6 +1601,24 @@ kbd {
     --line-strong: rgba(246, 200, 110, 0.58);
     --text-2: #cde0d7;
     --text-3: #b4cdc2;
+  }
+  :root[data-season="newyear"] {
+    --line: rgba(245, 210, 126, 0.34);
+    --line-strong: rgba(245, 210, 126, 0.6);
+    --text-2: #cfd8ec;
+    --text-3: #b4c1df;
+  }
+  :root[data-season="valentines"] {
+    --line: rgba(255, 118, 162, 0.38);
+    --line-strong: rgba(255, 118, 162, 0.64);
+    --text-2: #e5cad3;
+    --text-3: #d2adba;
+  }
+  :root[data-season="halloween"] {
+    --line: rgba(255, 146, 56, 0.38);
+    --line-strong: rgba(255, 146, 56, 0.64);
+    --text-2: #d8cce6;
+    --text-3: #c1b1d4;
   }
 }
 

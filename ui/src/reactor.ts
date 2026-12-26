@@ -4,10 +4,40 @@ import type { Season } from "./season";
 export type ReactorState =
   "idle" | "listening" | "thinking" | "speaking" | "alert" | "offline";
 
-const ACCENT: [number, number, number] = [116, 226, 255];
-const CHRISTMAS_GOLD: [number, number, number] = [246, 200, 110];
 const AMBER: [number, number, number] = [255, 184, 77];
 const RED: [number, number, number] = [255, 95, 102];
+
+interface SeasonPalette {
+  accent: [number, number, number];
+  marker: string | null;
+  sweepSecondary: string | null;
+}
+
+const SEASON_PALETTES: Record<Season, SeasonPalette> = {
+  none: { accent: [116, 226, 255], marker: null, sweepSecondary: null },
+  christmas: {
+    accent: [246, 200, 110],
+    marker: "rgba(232,74,95,0.92)",
+    sweepSecondary: "232,74,95",
+  },
+  newyear: {
+    accent: [245, 210, 126],
+    marker: "rgba(155,190,255,0.92)",
+    sweepSecondary: "155,190,255",
+  },
+  valentines: {
+    accent: [255, 118, 162],
+    marker: "rgba(255,205,222,0.92)",
+    sweepSecondary: "255,205,222",
+  },
+  halloween: {
+    accent: [255, 146, 56],
+    marker: "rgba(170,118,255,0.92)",
+    sweepSecondary: "170,118,255",
+  },
+};
+
+const ACCENT: [number, number, number] = SEASON_PALETTES.none.accent;
 
 interface Params {
   spin: number; // ring rotation speed multiplier
@@ -68,7 +98,7 @@ export class Reactor {
   setSeason(season: Season) {
     if (season === this.season) return;
     this.season = season;
-    this.accentRgb = season === "christmas" ? CHRISTMAS_GOLD : ACCENT;
+    this.accentRgb = SEASON_PALETTES[season].accent;
     if (this.state !== "alert" && this.state !== "offline") {
       this.color.r.target = this.accentRgb[0];
       this.color.g.target = this.accentRgb[1];
@@ -186,8 +216,8 @@ export class Reactor {
     ctx.arc(0, 0, r3, 0, Math.PI * 2);
     ctx.stroke();
     const m = this.angle * 2.2;
-    ctx.fillStyle =
-      this.season === "christmas" ? "rgba(232,74,95,0.92)" : col(0.9);
+    const palette = SEASON_PALETTES[this.season];
+    ctx.fillStyle = palette.marker ?? col(0.9);
     ctx.beginPath();
     ctx.arc(Math.cos(m) * r3, Math.sin(m) * r3, 2.2, 0, Math.PI * 2);
     ctx.fill();
@@ -201,10 +231,9 @@ export class Reactor {
       ctx.beginPath();
       ctx.arc(0, 0, R * 0.67, 0, Math.PI * 0.42);
       ctx.stroke();
-      ctx.strokeStyle =
-        this.season === "christmas"
-          ? `rgba(232,74,95,${0.55 * sweep})`
-          : col(0.35 * sweep);
+      ctx.strokeStyle = palette.sweepSecondary
+        ? `rgba(${palette.sweepSecondary},${0.55 * sweep})`
+        : col(0.35 * sweep);
       ctx.beginPath();
       ctx.arc(0, 0, R * 0.67, Math.PI, Math.PI * 1.18);
       ctx.stroke();

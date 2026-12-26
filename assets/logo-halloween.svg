@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Darling Halloween mark: solid fills only. Nightshade disc, pumpkin-amber /
+       spectral-violet / ember orbiting arcs, pale-cream satellite bead, warm amber
+       core, and a minimal geometric crescent witch-hat accent on the upper-left rim. -->
+  <circle cx="256" cy="264" r="228" fill="#160E24"/>
+  <g fill="none" stroke-linecap="round" stroke-width="34">
+    <path d="M256 94 A170 170 0 0 1 423.4 293.5" stroke="#FF8A2B"/>
+    <path d="M403.2 349 A170 170 0 0 1 146.6 394.3" stroke="#9F6BFF"/>
+    <path d="M108.8 349 A170 170 0 0 1 197.8 104.2" stroke="#D9541E"/>
+  </g>
+  <circle cx="359" cy="191" r="16" fill="#FFF2CC"/>
+  <circle cx="256" cy="264" r="90" fill="#FF8A2B"/>
+  <circle cx="256" cy="264" r="32" fill="#FFF5E4"/>
+  <!-- Minimal geometric witch hat on the upper-left rim -->
+  <path d="M158 122 L206 28 L272 104 Z" fill="#2A1B42"/>
+  <path d="M174 92 L248 76 L260 90 L166 108 Z" fill="#FF8A2B"/>
+  <ellipse cx="212" cy="112" rx="92" ry="18" transform="rotate(-12 212 112)" fill="#2A1B42"/>
+</svg>

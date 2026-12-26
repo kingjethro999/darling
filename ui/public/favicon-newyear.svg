@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- App-icon tile (New Year): full-bleed midnight indigo field carrying the festive Darling mark. -->
+  <rect width="512" height="512" rx="112" fill="#060814"/>
+  <circle cx="256" cy="264" r="228" fill="#0B1026"/>
+  <g fill="none" stroke-linecap="round" stroke-width="34">
+    <path d="M256 94 A170 170 0 0 1 423.4 293.5" stroke="#F5D27E"/>
+    <path d="M403.2 349 A170 170 0 0 1 146.6 394.3" stroke="#DCE6F7"/>
+    <path d="M108.8 349 A170 170 0 0 1 197.8 104.2" stroke="#7AA2FF"/>
+  </g>
+  <circle cx="359" cy="191" r="16" fill="#FFE89E"/>
+  <circle cx="256" cy="264" r="90" fill="#F5D27E"/>
+  <circle cx="256" cy="264" r="32" fill="#FFFFFF"/>
+  <path d="M214 32 L226 68 L262 80 L226 92 L214 128 L202 92 L166 80 L202 68 Z" fill="#FFE89E"/>
+  <path d="M286 42 L292 60 L310 66 L292 72 L286 90 L280 72 L262 66 L280 60 Z" fill="#DCE6F7"/>
+</svg>

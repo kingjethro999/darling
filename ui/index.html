@@ -668,23 +668,21 @@
           edge. Media always expands to fill the stage.</span
         >
       </div>
-      <div class="field">
+      <label class="field">
         <span class="label">Theme</span>
-        <div class="segmented" id="set-theme" role="radiogroup">
-          <i class="seg-thumb" aria-hidden="true"></i>
-          <button type="button" role="radio" data-theme="auto">Seasonal</button>
-          <button type="button" role="radio" data-theme="default">
-            Classic
-          </button>
-          <button type="button" role="radio" data-theme="christmas">
-            Christmas
-          </button>
-        </div>
+        <select id="set-theme">
+          <option value="auto">Seasonal (auto)</option>
+          <option value="default">Classic</option>
+          <option value="christmas">Christmas</option>
+          <option value="newyear">New Year</option>
+          <option value="valentines">Valentine's</option>
+          <option value="halloween">Halloween</option>
+        </select>
         <span class="hint-text" id="set-theme-hint"
-          >Seasonal switches automatically for holidays (Christmas: Dec 10 to
-          Jan 5).</span
+          >Seasonal switches automatically: Christmas (Dec 10–30), New Year (Dec
+          31–Jan 5), Valentine's (Feb 10–16), Halloween (Oct 24–Nov 1).</span
         >
-      </div>
+      </label>
       <label class="switch" id="set-uncensored-row"
         ><span
           >Uncensored mode<span class="set-row-sub" id="set-uncensored-sub"

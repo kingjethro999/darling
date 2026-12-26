@@ -630,25 +630,41 @@ pub enum Season {
     #[default]
     None,
     Christmas,
+    NewYear,
+    Valentines,
+    Halloween,
 }
 
 /// How Darling chooses its HUD theme and app icon.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemePref {
-    /// Switch automatically on seasonal windows (Christmas: Dec 10 through Jan 5).
+    /// Switch automatically on seasonal windows (Christmas: Dec 10–30, New Year: Dec 31–Jan 5,
+    /// Valentine's: Feb 10–16, Halloween: Oct 24–Nov 1).
     #[default]
     Auto,
     /// Always use Darling's classic cyan HUD and icon.
     Default,
     /// Force the Christmas seasonal theme and icon.
     Christmas,
+    /// Force the New Year seasonal theme and icon.
+    NewYear,
+    /// Force the Valentine's seasonal theme and icon.
+    Valentines,
+    /// Force the Halloween seasonal theme and icon.
+    Halloween,
 }
 
 /// Which seasonal theme is active on the given 1-based `(month, day)`.
 pub fn active_season_on(month: u32, day: u32) -> Season {
-    if (month == 12 && day >= 10) || (month == 1 && day <= 5) {
+    if month == 12 && (10..=30).contains(&day) {
         Season::Christmas
+    } else if (month == 12 && day == 31) || (month == 1 && day <= 5) {
+        Season::NewYear
+    } else if month == 2 && (10..=16).contains(&day) {
+        Season::Valentines
+    } else if (month == 10 && day >= 24) || (month == 11 && day == 1) {
+        Season::Halloween
     } else {
         Season::None
     }
@@ -660,6 +676,9 @@ pub fn resolve_season(pref: ThemePref, month: u32, day: u32) -> Season {
         ThemePref::Auto => active_season_on(month, day),
         ThemePref::Default => Season::None,
         ThemePref::Christmas => Season::Christmas,
+        ThemePref::NewYear => Season::NewYear,
+        ThemePref::Valentines => Season::Valentines,
+        ThemePref::Halloween => Season::Halloween,
     }
 }
 
@@ -1341,17 +1360,42 @@ mod tests {
 
     #[test]
     fn seasonal_dates_and_overrides() {
+        // Christmas: Dec 10 - Dec 30
         assert_eq!(active_season_on(12, 9), Season::None);
         assert_eq!(active_season_on(12, 10), Season::Christmas);
         assert_eq!(active_season_on(12, 25), Season::Christmas);
-        assert_eq!(active_season_on(12, 31), Season::Christmas);
-        assert_eq!(active_season_on(1, 1), Season::Christmas);
-        assert_eq!(active_season_on(1, 5), Season::Christmas);
+        assert_eq!(active_season_on(12, 30), Season::Christmas);
+        // New Year: Dec 31 - Jan 5
+        assert_eq!(active_season_on(12, 31), Season::NewYear);
+        assert_eq!(active_season_on(1, 1), Season::NewYear);
+        assert_eq!(active_season_on(1, 5), Season::NewYear);
         assert_eq!(active_season_on(1, 6), Season::None);
+        // Valentine's: Feb 10 - Feb 16
+        assert_eq!(active_season_on(2, 9), Season::None);
+        assert_eq!(active_season_on(2, 10), Season::Valentines);
+        assert_eq!(active_season_on(2, 14), Season::Valentines);
+        assert_eq!(active_season_on(2, 16), Season::Valentines);
+        assert_eq!(active_season_on(2, 17), Season::None);
+        // Halloween: Oct 24 - Nov 1
+        assert_eq!(active_season_on(10, 23), Season::None);
+        assert_eq!(active_season_on(10, 24), Season::Halloween);
+        assert_eq!(active_season_on(10, 31), Season::Halloween);
+        assert_eq!(active_season_on(11, 1), Season::Halloween);
+        assert_eq!(active_season_on(11, 2), Season::None);
+        // Explicit overrides
         assert_eq!(resolve_season(ThemePref::Default, 12, 25), Season::None);
         assert_eq!(
             resolve_season(ThemePref::Christmas, 7, 4),
             Season::Christmas
+        );
+        assert_eq!(resolve_season(ThemePref::NewYear, 7, 4), Season::NewYear);
+        assert_eq!(
+            resolve_season(ThemePref::Valentines, 7, 4),
+            Season::Valentines
+        );
+        assert_eq!(
+            resolve_season(ThemePref::Halloween, 7, 4),
+            Season::Halloween
         );
         let legacy: Prefs = serde_json::from_str(r#"{"name":"Alex"}"#).unwrap();
         assert_eq!(legacy.theme, ThemePref::Auto);

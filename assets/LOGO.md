@@ -13,6 +13,15 @@ Master files (edit these, never the PNGs):
   variant (midnight pine disc, crimson/evergreen/gold arcs, snow-white bead,
   warm gold core, minimal geometric cap; exported to
   `src-tauri/icons/christmas.png` at 256px for dynamic window/tray switching).
+- `logo-newyear.svg` / `logo-icon-newyear.svg` — seasonal New Year variant
+  (midnight indigo disc, champagne-gold/silver/ice-blue arcs, starburst diamond;
+  exported to `src-tauri/icons/newyear.png` at 256px).
+- `logo-valentines.svg` / `logo-icon-valentines.svg` — seasonal Valentine's
+  variant (rosewood disc, rose-gold/blush/deep-rose arcs, geometric heart accent;
+  exported to `src-tauri/icons/valentines.png` at 256px).
+- `logo-halloween.svg` / `logo-icon-halloween.svg` — seasonal Halloween variant
+  (nightshade disc, pumpkin-amber/spectral-violet/ember arcs, witch-hat accent;
+  exported to `src-tauri/icons/halloween.png` at 256px).
 
 Geometry (512 grid): deep disc r=236 `#0A1620`; three 100-degree arc
 segments at r=176, stroke 34, round caps — spans -90..10deg (`#74E2FF`),

@@ -111,7 +111,7 @@ interface Prefs {
   uncensored_providers?: string[];
   /** Side panels: collapsible (default) or on hover. */
   panels?: PanelMode;
-  /** Seasonal theme preference (auto, default, christmas). */
+  /** Seasonal theme preference (auto, default, christmas, newyear, valentines, halloween). */
   theme?: ThemePref;
   /** Resolved active season from backend calendar date + preference. */
   season?: Season;
@@ -150,9 +150,8 @@ function applySeason(season: Season) {
   else document.documentElement.dataset.season = season;
   reactor.setSeason(season);
   seasonFx.setSeason(season);
-  const logoSrc = season === "christmas" ? "logo-christmas.svg" : "logo.svg";
-  const iconHref =
-    season === "christmas" ? "favicon-christmas.svg" : "favicon.svg";
+  const logoSrc = season === "none" ? "logo.svg" : `logo-${season}.svg`;
+  const iconHref = season === "none" ? "favicon.svg" : `favicon-${season}.svg`;
   document
     .querySelectorAll<HTMLImageElement>(".brand-logo, .onboard-logo")
     .forEach((img) => {
@@ -1193,7 +1192,6 @@ const segmenteds = new Map<HTMLElement, Segmented>([
   [$("#set-voice"), new Segmented($("#set-voice"))],
   [$("#set-wake-sens"), new Segmented($("#set-wake-sens"))],
   [$("#set-panels"), new Segmented($("#set-panels"))],
-  [$("#set-theme"), new Segmented($("#set-theme"))],
 ]);
 window.addEventListener("resize", () =>
   segmenteds.forEach((s) => s.sync(false)),
@@ -1264,13 +1262,7 @@ function applyPrefs(p: Prefs) {
     );
   segmenteds.get(panelsSeg)?.sync(true);
   const themePref: ThemePref = p.theme ?? "auto";
-  const themeSeg = $("#set-theme");
-  themeSeg
-    .querySelectorAll<HTMLButtonElement>("button")
-    .forEach((b) =>
-      b.setAttribute("aria-checked", String(b.dataset.theme === themePref)),
-    );
-  segmenteds.get(themeSeg)?.sync(true);
+  $<HTMLSelectElement>("#set-theme").value = themePref;
   applySeason(p.season ?? resolveSeason(themePref));
   const unc = $<HTMLInputElement>("#set-uncensored");
   unc.checked = !!p.uncensored;
@@ -1650,7 +1642,6 @@ function toggleSettings(open = settings.hidden) {
     segmenteds.get($("#set-voice"))?.sync(false);
     segmenteds.get($("#set-wake-sens"))?.sync(false);
     segmenteds.get($("#set-panels"))?.sync(false);
-    segmenteds.get($("#set-theme"))?.sync(false);
     void syncKeysSummary();
     void syncMics();
     // Materializes from the gear that summoned it — and exits back the same way.
@@ -1793,12 +1784,8 @@ $("#set-panels").addEventListener("click", (e) => {
   if (!b) return;
   void savePrefs({ panels: b.dataset.panels as PanelMode });
 });
-$("#set-theme").addEventListener("click", (e) => {
-  const b = (e.target as HTMLElement).closest<HTMLButtonElement>(
-    "button[data-theme]",
-  );
-  if (!b) return;
-  void savePrefs({ theme: b.dataset.theme as ThemePref });
+$("#set-theme").addEventListener("change", (e) => {
+  void savePrefs({ theme: (e.target as HTMLSelectElement).value as ThemePref });
 });
 $<HTMLInputElement>("#set-uncensored").addEventListener(
   "change",

@@ -1987,13 +1987,18 @@ fn season_icon(
     app: &AppHandle,
     season: jarvis_core::config::Season,
 ) -> Option<tauri::image::Image<'static>> {
-    match season {
-        jarvis_core::config::Season::Christmas => {
-            tauri::image::Image::from_bytes(include_bytes!("../icons/christmas.png"))
-                .ok()
-                .map(|i| i.to_owned())
-        }
-        jarvis_core::config::Season::None => app
+    let bytes: Option<&[u8]> = match season {
+        jarvis_core::config::Season::Christmas => Some(include_bytes!("../icons/christmas.png")),
+        jarvis_core::config::Season::NewYear => Some(include_bytes!("../icons/newyear.png")),
+        jarvis_core::config::Season::Valentines => Some(include_bytes!("../icons/valentines.png")),
+        jarvis_core::config::Season::Halloween => Some(include_bytes!("../icons/halloween.png")),
+        jarvis_core::config::Season::None => None,
+    };
+    match bytes {
+        Some(raw) => tauri::image::Image::from_bytes(raw)
+            .ok()
+            .map(|i| i.to_owned()),
+        None => app
             .default_window_icon()
             .map(|i| tauri::image::Image::new_owned(i.rgba().to_vec(), i.width(), i.height())),
     }
