@@ -8,6 +8,21 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **HUD motion, glass depth, and typography polish**: updated `--ease-out` to
+  `cubic-bezier(0.23, 1, 0.32, 1)` (adding `--ease-in-out` and
+  `--ease-drawer`), tightened entrance/feedback durations and overlay ring
+  contraction, gated `:hover` styles behind `@media (hover: hover) and
+(pointer: fine)`, added missing `:active` press states, added scroll edge
+  masks on the activity feed, subtle top-edge glass highlights on panels and
+  toasts, `text-wrap` balancing/pretty rules, and critically damped popover
+  and modal springs (returning focus to `#btn-settings` on close).
+- **Humanized HUD copy and updated shortcuts**: tightened onboarding,
+  Settings, AI Providers, and media fallback copy for consistent voice,
+  updated the Uncensored mode empty-state hint to mention OpenUncensored,
+  and added `Ctrl+Alt+Escape` stop hints to onboarding and Settings.
+
 ## [0.45.4] - 2026-12-26
 
 ### Added
