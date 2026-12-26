@@ -464,7 +464,11 @@ pub fn vk_for_key(key: &str) -> Option<(u16, bool)> {
     })
 }
 
-pub async fn send_combo_native(keys: &str) -> Out {
+fn ps_bool(b: bool) -> &'static str {
+    if b { "$true" } else { "$false" }
+}
+
+pub fn native_combo_cmds(keys: &str) -> Option<Vec<String>> {
     let mut cmds = vec![];
     for combo in keys.split_whitespace() {
         let parts: Vec<&str> = combo.split('+').collect();
@@ -474,30 +478,44 @@ pub async fn send_combo_native(keys: &str) -> Out {
         };
         let mut mv = vec![];
         for m in mods {
-            let Some((vk, ext)) = vk_for_key(m) else {
-                return send_keys(&sendkeys_combo(keys)).await;
-            };
-            mv.push((vk, ext));
+            mv.push(vk_for_key(m)?);
         }
-        let Some((kvk, kext)) = vk_for_key(main_key) else {
-            return send_keys(&sendkeys_combo(keys)).await;
-        };
+        let (kvk, kext) = vk_for_key(main_key)?;
         for (vk, ext) in &mv {
-            cmds.push(format!("([DarlingInput]::Key({vk}, {ext}, $false))"));
+            cmds.push(format!(
+                "([DarlingInput]::Key({vk}, {}, $false))",
+                ps_bool(*ext)
+            ));
         }
-        cmds.push(format!("([DarlingInput]::Key({kvk}, {kext}, $false))"));
-        cmds.push(format!("([DarlingInput]::Key({kvk}, {kext}, $true))"));
+        cmds.push(format!(
+            "([DarlingInput]::Key({kvk}, {}, $false))",
+            ps_bool(kext)
+        ));
+        cmds.push(format!(
+            "([DarlingInput]::Key({kvk}, {}, $true))",
+            ps_bool(kext)
+        ));
         for (vk, ext) in mv.iter().rev() {
-            cmds.push(format!("([DarlingInput]::Key({vk}, {ext}, $true))"));
+            cmds.push(format!(
+                "([DarlingInput]::Key({vk}, {}, $true))",
+                ps_bool(*ext)
+            ));
         }
     }
-    if cmds.is_empty() {
-        return Out {
-            ok: false,
-            stderr: format!("Unknown keys \"{keys}\""),
-            ..Out::default()
-        };
-    }
+    (!cmds.is_empty()).then_some(cmds)
+}
+
+pub async fn send_combo_native(keys: &str) -> Out {
+    let Some(cmds) = native_combo_cmds(keys) else {
+        if keys.trim().is_empty() {
+            return Out {
+                ok: false,
+                stderr: format!("Unknown keys \"{keys}\""),
+                ..Out::default()
+            };
+        }
+        return send_keys(&sendkeys_combo(keys)).await;
+    };
     let checks = cmds
         .iter()
         .map(|c| format!("if (-not {c}) {{ $ok = $false }}"))
@@ -1052,6 +1070,14 @@ mod tests {
         assert_eq!(sendkeys_combo("alt+F4"), "%{F4}");
         assert_eq!(sendkeys_combo("Escape"), "{ESC}");
         assert_eq!(sendkeys_text("1+1 (ok)\n"), "1{+}1 {(}ok{)}{ENTER}");
+        assert_eq!(vk_for_key("super"), Some((0x5B, true)));
+        let cmds = native_combo_cmds("super+r").unwrap();
+        assert_eq!(cmds.len(), 4);
+        assert!(cmds[0].contains("$true") && cmds[0].contains("$false"));
+        assert!(
+            cmds.iter()
+                .all(|c| !c.contains(", true,") && !c.contains(", false,"))
+        );
     }
 
     #[test]

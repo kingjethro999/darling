@@ -2735,9 +2735,16 @@ impl Tools {
         } else if cfg!(target_os = "macos") {
             crate::mac::send_combo(keys).await
         } else if crate::ui::is_wayland() {
-            let w = run("wtype", &["-k", keys], SHORT).await;
-            if w.ok {
-                w
+            let mut w_ok = false;
+            if let Some(wargs) = crate::ui::wtype_chord_args(keys) {
+                let refs: Vec<&str> = wargs.iter().map(String::as_str).collect();
+                w_ok = run("wtype", &refs, SHORT).await.ok;
+            }
+            if w_ok {
+                sys::Out {
+                    ok: true,
+                    ..sys::Out::default()
+                }
             } else {
                 let mut args = vec!["key", "--clearmodifiers"];
                 args.extend(keys.split_whitespace());

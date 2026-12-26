@@ -1022,6 +1022,40 @@ pub async fn scroll_at(x: i64, y: i64, down: bool, steps: u32) -> Value {
     }
 }
 
+/// Converts xdotool-style chords (`"ctrl+s Return"`) into `wtype` arguments on Wayland.
+pub fn wtype_chord_args(keys: &str) -> Option<Vec<String>> {
+    let mut out = vec![];
+    for combo in keys.split_whitespace() {
+        let parts: Vec<&str> = combo.split('+').collect();
+        let (mods, key_part) = parts.split_at(parts.len().saturating_sub(1));
+        let key = key_part.first().copied()?.trim();
+        if key.is_empty() {
+            return None;
+        }
+        let mut wmods = vec![];
+        for m in mods {
+            wmods.push(match m.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => "ctrl",
+                "alt" | "option" => "alt",
+                "shift" => "shift",
+                "super" | "meta" | "win" | "cmd" | "command" => "logo",
+                _ => return None,
+            });
+        }
+        for m in &wmods {
+            out.push("-M".into());
+            out.push((*m).into());
+        }
+        out.push("-k".into());
+        out.push(key.into());
+        for m in wmods.iter().rev() {
+            out.push("-m".into());
+            out.push((*m).into());
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 pub async fn type_here(text: &str) -> bool {
     #[cfg(windows)]
     {
@@ -1123,6 +1157,11 @@ mod tests {
     fn grid_maps_to_pixels() {
         assert_eq!(grid_to_screen(500.0, 500.0, 1920, 1080), (960, 540));
         assert_eq!(grid_to_screen(2000.0, -5.0, 1920, 1080), (1920, 0));
+        assert_eq!(
+            wtype_chord_args("ctrl+s Return").unwrap(),
+            vec!["-M", "ctrl", "-k", "s", "-m", "ctrl", "-k", "Return"]
+        );
+        assert!(wtype_chord_args("bogus+x").is_none());
     }
 
     #[test]
