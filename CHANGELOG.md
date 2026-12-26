@@ -8,6 +8,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.46.3] - 2026-12-26
+
 ### Added
 
 - **Seasonal themes & dynamic app icons (Christmas)**: added an extensible
@@ -20,8 +22,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `src-tauri/src/lib.rs`, matching HUD tokens and subtle reduced-motion-safe
   snowfall (`ui/src/season.ts`), festive reactor palette (`ui/src/reactor.ts`),
   and a `Seasonal` / `Classic` / `Christmas` selector in Settings.
-
-## [0.45.8] - 2026-12-26
 
 ### Changed
 
@@ -316,8 +316,8 @@ seconds"`), hands-free stage playback controls (`pause`, `play`, `go to
 
 - Initial import of the Darling desktop assistant codebase.
 
-[Unreleased]: https://github.com/kingjethro999/darling/compare/v0.45.8...HEAD
-[0.45.8]: https://github.com/kingjethro999/darling/compare/v0.45.4...v0.45.8
+[Unreleased]: https://github.com/kingjethro999/darling/compare/v0.46.3...HEAD
+[0.46.3]: https://github.com/kingjethro999/darling/compare/v0.45.4...v0.46.3
 [0.45.4]: https://github.com/kingjethro999/darling/compare/v0.44.5...v0.45.4
 [0.44.5]: https://github.com/kingjethro999/darling/compare/v0.33.3...v0.44.5
 [0.33.3]: https://github.com/kingjethro999/darling/compare/v0.29.3...v0.33.3
