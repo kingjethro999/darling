@@ -9,6 +9,12 @@
   </head>
   <body>
     <div class="app" id="app">
+      <canvas
+        class="season-fx"
+        id="season-fx"
+        aria-hidden="true"
+        hidden
+      ></canvas>
       <header class="topbar" data-tauri-drag-region>
         <div class="brand" data-tauri-drag-region>
           <img class="brand-logo" src="logo.svg" alt="" aria-hidden="true" />
@@ -660,6 +666,23 @@
         <span class="hint-text"
           >On hover hides side panels until your pointer reaches the window
           edge. Media always expands to fill the stage.</span
+        >
+      </div>
+      <div class="field">
+        <span class="label">Theme</span>
+        <div class="segmented" id="set-theme" role="radiogroup">
+          <i class="seg-thumb" aria-hidden="true"></i>
+          <button type="button" role="radio" data-theme="auto">Seasonal</button>
+          <button type="button" role="radio" data-theme="default">
+            Classic
+          </button>
+          <button type="button" role="radio" data-theme="christmas">
+            Christmas
+          </button>
+        </div>
+        <span class="hint-text" id="set-theme-hint"
+          >Seasonal switches automatically for holidays (Christmas: Dec 10 to
+          Jan 5).</span
         >
       </div>
       <label class="switch" id="set-uncensored-row"

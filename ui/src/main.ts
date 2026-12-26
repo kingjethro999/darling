@@ -1,4 +1,5 @@
 import { Reactor, type ReactorState } from "./reactor";
+import { resolveSeason, SeasonFx, type Season, type ThemePref } from "./season";
 import { Spring } from "./spring";
 import { cancelSpring, place, prefersReducedMotion, springTo } from "./springs";
 import { backend } from "./backend";
@@ -110,6 +111,10 @@ interface Prefs {
   uncensored_providers?: string[];
   /** Side panels: collapsible (default) or on hover. */
   panels?: PanelMode;
+  /** Seasonal theme preference (auto, default, christmas). */
+  theme?: ThemePref;
+  /** Resolved active season from backend calendar date + preference. */
+  season?: Season;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => {
@@ -138,6 +143,25 @@ const ui = {
 };
 
 const reactor = new Reactor($<HTMLCanvasElement>("#reactor"));
+const seasonFx = new SeasonFx($<HTMLCanvasElement>("#season-fx"));
+
+function applySeason(season: Season) {
+  if (season === "none") delete document.documentElement.dataset.season;
+  else document.documentElement.dataset.season = season;
+  reactor.setSeason(season);
+  seasonFx.setSeason(season);
+  const logoSrc = season === "christmas" ? "logo-christmas.svg" : "logo.svg";
+  const iconHref =
+    season === "christmas" ? "favicon-christmas.svg" : "favicon.svg";
+  document
+    .querySelectorAll<HTMLImageElement>(".brand-logo, .onboard-logo")
+    .forEach((img) => {
+      if (img.getAttribute("src") !== logoSrc) img.src = logoSrc;
+    });
+  const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (link && link.getAttribute("href") !== iconHref) link.href = iconHref;
+}
+applySeason(resolveSeason("auto"));
 const statusEl = $("#status");
 const statusText = $("#status-text");
 const stateLabel = $("#state-label");
@@ -1083,6 +1107,7 @@ async function savePrefs(
       | "persona"
       | "uncensored"
       | "panels"
+      | "theme"
     >
   > & { vocabulary?: string },
 ) {
@@ -1168,6 +1193,7 @@ const segmenteds = new Map<HTMLElement, Segmented>([
   [$("#set-voice"), new Segmented($("#set-voice"))],
   [$("#set-wake-sens"), new Segmented($("#set-wake-sens"))],
   [$("#set-panels"), new Segmented($("#set-panels"))],
+  [$("#set-theme"), new Segmented($("#set-theme"))],
 ]);
 window.addEventListener("resize", () =>
   segmenteds.forEach((s) => s.sync(false)),
@@ -1237,6 +1263,15 @@ function applyPrefs(p: Prefs) {
       b.setAttribute("aria-checked", String(b.dataset.panels === panelMode)),
     );
   segmenteds.get(panelsSeg)?.sync(true);
+  const themePref: ThemePref = p.theme ?? "auto";
+  const themeSeg = $("#set-theme");
+  themeSeg
+    .querySelectorAll<HTMLButtonElement>("button")
+    .forEach((b) =>
+      b.setAttribute("aria-checked", String(b.dataset.theme === themePref)),
+    );
+  segmenteds.get(themeSeg)?.sync(true);
+  applySeason(p.season ?? resolveSeason(themePref));
   const unc = $<HTMLInputElement>("#set-uncensored");
   unc.checked = !!p.uncensored;
   unc.disabled = !p.can_uncensor && !p.uncensored;
@@ -1615,6 +1650,7 @@ function toggleSettings(open = settings.hidden) {
     segmenteds.get($("#set-voice"))?.sync(false);
     segmenteds.get($("#set-wake-sens"))?.sync(false);
     segmenteds.get($("#set-panels"))?.sync(false);
+    segmenteds.get($("#set-theme"))?.sync(false);
     void syncKeysSummary();
     void syncMics();
     // Materializes from the gear that summoned it — and exits back the same way.
@@ -1756,6 +1792,13 @@ $("#set-panels").addEventListener("click", (e) => {
   );
   if (!b) return;
   void savePrefs({ panels: b.dataset.panels as PanelMode });
+});
+$("#set-theme").addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>(
+    "button[data-theme]",
+  );
+  if (!b) return;
+  void savePrefs({ theme: b.dataset.theme as ThemePref });
 });
 $<HTMLInputElement>("#set-uncensored").addEventListener(
   "change",

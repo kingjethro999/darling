@@ -1,9 +1,11 @@
 import { Spring } from "./spring";
+import type { Season } from "./season";
 
 export type ReactorState =
   "idle" | "listening" | "thinking" | "speaking" | "alert" | "offline";
 
 const ACCENT: [number, number, number] = [116, 226, 255];
+const CHRISTMAS_GOLD: [number, number, number] = [246, 200, 110];
 const AMBER: [number, number, number] = [255, 184, 77];
 const RED: [number, number, number] = [255, 95, 102];
 
@@ -27,6 +29,8 @@ const TARGETS: Record<ReactorState, Params> = {
 export class Reactor {
   private ctx: CanvasRenderingContext2D;
   private state: ReactorState | null = null;
+  private season: Season = "none";
+  private accentRgb: [number, number, number] = ACCENT;
   private spin = new Spring(1, { response: 0.9 });
   private glow = new Spring(0, { response: 0.6 });
   private bars = new Spring(0, { response: 0.35 });
@@ -61,6 +65,17 @@ export class Reactor {
     requestAnimationFrame(this.frame);
   }
 
+  setSeason(season: Season) {
+    if (season === this.season) return;
+    this.season = season;
+    this.accentRgb = season === "christmas" ? CHRISTMAS_GOLD : ACCENT;
+    if (this.state !== "alert" && this.state !== "offline") {
+      this.color.r.target = this.accentRgb[0];
+      this.color.g.target = this.accentRgb[1];
+      this.color.b.target = this.accentRgb[2];
+    }
+  }
+
   setState(s: ReactorState) {
     if (s === this.state) return; // tokens refresh state constantly; re-targeting is a no-op
     this.state = s;
@@ -69,7 +84,7 @@ export class Reactor {
     this.glow.target = p.glow;
     this.bars.target = p.bars;
     this.sweep.target = p.sweep;
-    const c = s === "alert" ? AMBER : s === "offline" ? RED : ACCENT;
+    const c = s === "alert" ? AMBER : s === "offline" ? RED : this.accentRgb;
     this.color.r.target = c[0];
     this.color.g.target = c[1];
     this.color.b.target = c[2];
@@ -171,7 +186,8 @@ export class Reactor {
     ctx.arc(0, 0, r3, 0, Math.PI * 2);
     ctx.stroke();
     const m = this.angle * 2.2;
-    ctx.fillStyle = col(0.9);
+    ctx.fillStyle =
+      this.season === "christmas" ? "rgba(232,74,95,0.92)" : col(0.9);
     ctx.beginPath();
     ctx.arc(Math.cos(m) * r3, Math.sin(m) * r3, 2.2, 0, Math.PI * 2);
     ctx.fill();
@@ -185,7 +201,10 @@ export class Reactor {
       ctx.beginPath();
       ctx.arc(0, 0, R * 0.67, 0, Math.PI * 0.42);
       ctx.stroke();
-      ctx.strokeStyle = col(0.35 * sweep);
+      ctx.strokeStyle =
+        this.season === "christmas"
+          ? `rgba(232,74,95,${0.55 * sweep})`
+          : col(0.35 * sweep);
       ctx.beginPath();
       ctx.arc(0, 0, R * 0.67, Math.PI, Math.PI * 1.18);
       ctx.stroke();

@@ -1,6 +1,7 @@
 import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { resolveSeason, type ThemePref } from "./season";
 
 type Handler<T> = (payload: T) => void;
 type WindowOp = "minimize" | "toggleMaximize" | "close";
@@ -167,6 +168,8 @@ function preview(): Backend {
     can_uncensor: true,
     uncensored_providers: ["Venice", "NoTrack", "APIsFreeLLM (free)"],
     panels: "collapsible",
+    theme: "auto" as ThemePref,
+    season: resolveSeason("auto"),
   };
   let vol = 42;
   let bri = 63;
@@ -206,6 +209,9 @@ function preview(): Backend {
             )
             .slice(0, 60);
         Object.assign(prefs, patch);
+        if (typeof patch.theme === "string") {
+          prefs.season = resolveSeason(patch.theme as ThemePref);
+        }
         return { ...prefs } as T;
       }
       if (cmd === "lock_admin") {
