@@ -77,9 +77,9 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-const ARCHIVE_MAX_LINES: usize = 5_000;
-const ARCHIVE_MAX_BYTES: u64 = 10 * 1024 * 1024;
-const ARCHIVE_KEEP_LINES: usize = 4_000;
+const ARCHIVE_MAX_LINES: usize = 50_000;
+const ARCHIVE_MAX_BYTES: u64 = 50 * 1024 * 1024;
+const ARCHIVE_KEEP_LINES: usize = 40_000;
 
 impl Archive {
     pub fn new(dir: &Path) -> Archive {
@@ -118,7 +118,7 @@ impl Archive {
             return;
         };
         let oversized = md.len() > ARCHIVE_MAX_BYTES;
-        if !oversized && md.len() < 400_000 {
+        if !oversized && md.len() < (ARCHIVE_MAX_LINES as u64) * 50 {
             return;
         }
         let Ok(text) = std::fs::read_to_string(&self.path) else {
@@ -128,7 +128,10 @@ impl Archive {
         if lines.len() <= ARCHIVE_MAX_LINES && !oversized {
             return;
         }
-        let start = lines.len().saturating_sub(ARCHIVE_KEEP_LINES);
+        let mut start = lines.len().saturating_sub(ARCHIVE_KEEP_LINES);
+        if oversized && start == 0 {
+            start = (lines.len() / 5).max(1).min(lines.len().saturating_sub(1));
+        }
         let tmp = self.path.with_extension("jsonl.tmp");
         let body = format!("{}\n", lines[start..].join("\n"));
         if std::fs::write(&tmp, body).is_ok() {
