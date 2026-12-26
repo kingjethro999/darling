@@ -148,8 +148,138 @@ static IRREVERSIBLE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
+const MAX_WRAPPER_DEPTH: usize = 8;
+
+/// Splits shell words respecting single/double quotes (does not interpret backslashes).
+fn split_shell_words(seg: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut in_word = false;
+    let (mut single, mut double) = (false, false);
+    for c in seg.chars() {
+        match c {
+            '\'' if !double => {
+                single = !single;
+                in_word = true;
+            }
+            '"' if !single => {
+                double = !double;
+                in_word = true;
+            }
+            c if c.is_whitespace() && !single && !double => {
+                if in_word {
+                    words.push(std::mem::take(&mut cur));
+                    in_word = false;
+                }
+            }
+            _ => {
+                cur.push(c);
+                in_word = true;
+            }
+        }
+    }
+    if single || double {
+        return None;
+    }
+    if in_word {
+        words.push(cur);
+    }
+    Some(words)
+}
+
+fn strip_exe_path(cmd: &str) -> &str {
+    cmd.rsplit('/').next().unwrap_or(cmd)
+}
+
+/// Unwraps `sudo`, `env VAR=val`, executable path prefixes (`/bin/rm`), and nested
+/// `sh`/`bash`/`zsh`/`dash -c/-lc` payloads up to `MAX_WRAPPER_DEPTH`.
+/// Returns `(forms, depth_exceeded)`; callers fail closed when `depth_exceeded` is true.
+pub fn unwrap_shell_wrappers(command: &str) -> (Vec<String>, bool) {
+    let mut forms = Vec::new();
+    let mut queue: Vec<(String, usize)> = vec![(command.trim().to_string(), 0)];
+    let mut depth_exceeded = false;
+    while let Some((cur, depth)) = queue.pop() {
+        if cur.is_empty() {
+            continue;
+        }
+        forms.push(cur.clone());
+        if depth >= MAX_WRAPPER_DEPTH {
+            depth_exceeded = true;
+            continue;
+        }
+        let Some(words) = split_shell_words(&cur) else {
+            continue;
+        };
+        let Some(first_raw) = words.first() else {
+            continue;
+        };
+        let first = strip_exe_path(first_raw);
+        let first_low = first.to_ascii_lowercase();
+        // Path-prefixed binary (e.g. `/bin/rm -rf /` -> `rm -rf /`).
+        if first_raw.contains('/') && words.len() >= 1 {
+            let mut stripped = vec![first.to_string()];
+            stripped.extend(words[1..].iter().cloned());
+            let joined = stripped.join(" ");
+            if joined != cur {
+                queue.push((joined, depth + 1));
+            }
+        }
+        // `sudo [flags] <cmd...>`
+        if first_low == "sudo" {
+            let mut idx = 1;
+            while idx < words.len() && words[idx].starts_with('-') {
+                let flag = words[idx].as_str();
+                if matches!(flag, "-u" | "-g" | "-C" | "-p" | "-r" | "-t" | "-U" | "-h") {
+                    idx += 2;
+                } else {
+                    idx += 1;
+                }
+            }
+            if idx < words.len() {
+                queue.push((words[idx..].join(" "), depth + 1));
+            }
+            continue;
+        }
+        // `env [flags] [KEY=VAL ...] <cmd...>`
+        if first_low == "env" {
+            let mut idx = 1;
+            while idx < words.len() && (words[idx].starts_with('-') || words[idx].contains('=')) {
+                let w = words[idx].as_str();
+                if matches!(w, "-u" | "-C" | "-S") {
+                    idx += 2;
+                } else {
+                    idx += 1;
+                }
+            }
+            if idx < words.len() {
+                queue.push((words[idx..].join(" "), depth + 1));
+            }
+            continue;
+        }
+        // `sh`/`bash`/`zsh`/`dash`/`ksh` `-c` / `-lc` `<payload>`
+        if matches!(first_low.as_str(), "sh" | "bash" | "zsh" | "dash" | "ksh")
+            && let Some(c_idx) = words
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find(|(_, w)| w.starts_with('-') && w.contains('c') && !w.starts_with("--"))
+                .map(|(i, _)| i)
+            && let Some(payload) = words.get(c_idx + 1)
+        {
+            queue.push((payload.clone(), depth + 1));
+        }
+    }
+    (forms, depth_exceeded)
+}
+
 pub fn is_irreversible_shell(command: &str) -> bool {
-    overwrites_file(command) || IRREVERSIBLE.iter().any(|r| r.is_match(command))
+    let (forms, exceeded) = unwrap_shell_wrappers(command);
+    if exceeded {
+        return true;
+    }
+    forms
+        .iter()
+        .any(|f| overwrites_file(f) || IRREVERSIBLE.iter().any(|r| r.is_match(f)))
 }
 
 /// A `>` redirect that truncates a file: not `>>` (append), not a numbered or `&` stream
@@ -185,18 +315,22 @@ fn overwrites_file(command: &str) -> bool {
 }
 
 pub fn is_blocked(command: &str) -> bool {
-    BLOCKED.iter().any(|r| r.is_match(command))
+    let (forms, exceeded) = unwrap_shell_wrappers(command);
+    if exceeded {
+        return true;
+    }
+    forms.iter().any(|f| BLOCKED.iter().any(|r| r.is_match(f)))
 }
 
 pub fn is_sensitive_path(p: &str) -> bool {
     SENSITIVE.iter().any(|r| r.is_match(p))
 }
 
-/// Splits a command into pipeline segments, quote-aware. `None` if anything outside quotes
-/// could chain, redirect or substitute (`;`, `&`, `||`, `<`, `>`, `$`, backticks, `\\`),
-/// except a `2>/dev/null` that only silences errors. `$` and backticks are refused inside
-/// double quotes too, since the shell still expands them there.
-fn pipeline_segments(command: &str) -> Option<Vec<String>> {
+/// Splits a command into compound segments on `|` and `&&`, quote-aware. `None` if anything
+/// outside quotes could chain unsafely, redirect or substitute (`;`, `||`, single `&`, `<`,
+/// `>`, `$`, backticks, `\\`, newlines), except a `2>/dev/null` that only silences errors.
+/// `$` and backticks are refused inside double quotes too, since the shell expands them there.
+fn compound_segments(command: &str) -> Option<Vec<String>> {
     let chars: Vec<char> = command.chars().collect();
     let (mut single, mut double) = (false, false);
     let mut segs = vec![String::new()];
@@ -217,6 +351,14 @@ fn pipeline_segments(command: &str) -> Option<Vec<String>> {
                 i += 1;
                 continue;
             }
+            '&' => {
+                if chars.get(i + 1) != Some(&'&') {
+                    return None;
+                }
+                segs.push(String::new());
+                i += 2;
+                continue;
+            }
             '2' if command[command.char_indices().nth(i).map_or(0, |(b, _)| b)..]
                 .starts_with("2>/dev/null")
                 && i.checked_sub(1).is_none_or(|j| chars[j].is_whitespace()) =>
@@ -224,7 +366,7 @@ fn pipeline_segments(command: &str) -> Option<Vec<String>> {
                 i += "2>/dev/null".len();
                 continue;
             }
-            ';' | '&' | '>' | '<' | '\\' => return None,
+            ';' | '>' | '<' | '\\' => return None,
             _ => {}
         }
         segs.last_mut().expect("non-empty").push(c);
@@ -249,41 +391,156 @@ const SAFE_GIT: &[&str] = &[
     "describe",
 ];
 
-/// True for read-only commands, alone or piped into each other (`grep -ri fund ~/x | head`),
-/// with no other shell operators and no sensitive paths.
+/// True for read-only commands, alone, piped (`grep -ri fund ~/x | head`), or chained with
+/// `&&` (`cd ~/proj && git -C . status`), with no other shell operators and no sensitive paths.
 pub fn is_safe_shell(command: &str) -> bool {
-    let Some(segs) = pipeline_segments(command) else {
+    let Some(segs) = compound_segments(command) else {
         return false;
     };
     let safe_segment = |seg: &str| {
-        let words: Vec<&str> = seg.split_whitespace().collect();
-        let Some(&first) = words.first() else {
+        let Some(words) = split_shell_words(seg) else {
             return false;
         };
+        let Some(first) = words.first().map(String::as_str) else {
+            return false;
+        };
+        if first == "cd" {
+            return words.len() == 2 && !is_sensitive_path(&words[1]);
+        }
         // `sed -n '120,180p' file`: printing a line range is read-only; any other sed
         // script (s///w, e, -i) could write or execute, so it still asks.
         if first == "sed" {
-            static RANGE: LazyLock<Regex> = LazyLock::new(|| {
-                Regex::new(r"^'?\$?[0-9]*(,\$?[0-9]*)?p'?$").expect("valid regex")
-            });
-            return words.get(1) == Some(&"-n")
+            static RANGE: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"^\$?[0-9]*(,\$?[0-9]*)?p$").expect("valid regex"));
+            return words.get(1).map(String::as_str) == Some("-n")
                 && words.get(2).is_some_and(|w| RANGE.is_match(w))
                 && words.len() >= 4
                 && words[3..].iter().all(|w| !w.starts_with('-'));
         }
         if first == "git" {
-            return words.get(1).is_some_and(|w| SAFE_GIT.contains(w))
-                && !words.iter().any(|w| w.starts_with("--output"));
+            let mut idx = 1;
+            while words.get(idx).map(String::as_str) == Some("-C") {
+                let Some(dir) = words.get(idx + 1) else {
+                    return false;
+                };
+                if is_sensitive_path(dir) {
+                    return false;
+                }
+                idx += 2;
+            }
+            let Some(sub) = words.get(idx).map(String::as_str) else {
+                return false;
+            };
+            if !SAFE_GIT.contains(&sub) {
+                return false;
+            }
+            let rest = &words[idx + 1..];
+            let dangerous_flag = rest.iter().any(|w| {
+                w == "--ext-diff"
+                    || w == "--textconv"
+                    || w == "-c"
+                    || w.starts_with("--output")
+                    || w.starts_with("--exec-path")
+                    || w.starts_with("--upload-pack")
+                    || w.starts_with("--receive-pack")
+            });
+            return !dangerous_flag
+                && !words
+                    .iter()
+                    .skip(1)
+                    .any(|w| w == "-c" || w.starts_with("--exec-path"));
         }
-        if !SAFE_COMMANDS.contains(&first.to_lowercase().as_str()) {
+        let low = first.to_ascii_lowercase();
+        if !SAFE_COMMANDS.contains(&low.as_str()) {
             return false;
         }
-        !(first == "find"
+        if low == "rg"
+            && words.iter().skip(1).any(|w| {
+                w == "--pre"
+                    || w.starts_with("--pre=")
+                    || w == "--pre-glob"
+                    || w.starts_with("--pre-glob=")
+            })
+        {
+            return false;
+        }
+        !(low == "find"
             && ["-delete", "-exec", "-execdir", "-ok", "-fprint", "-fls"]
                 .iter()
-                .any(|f| seg.contains(f)))
+                .any(|f| words.iter().any(|w| w == *f)))
     };
     segs.iter().all(|s| safe_segment(s)) && !is_sensitive_path(command)
+}
+
+/// Case-insensitive wildcard match supporting `*` (any sequence) and `?` (single char).
+pub fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    let t: Vec<char> = text.to_lowercase().chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti: usize = 0;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionDecision {
+    Allow,
+    Ask,
+    Deny,
+}
+
+/// Persistent wildcard allow/deny rules (`~/.config/darling/permissions.json`).
+/// Precedence: `Deny` > `Ask` > `Allow`. Hard blocks and sensitive paths always override `Allow`.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PermissionPolicy {
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+}
+
+impl PermissionPolicy {
+    pub fn load() -> Self {
+        let Some(dir) = dirs::config_dir() else {
+            return Self::default();
+        };
+        Self::load_from(&dir.join("darling").join("permissions.json"))
+    }
+
+    pub fn load_from(path: &std::path::Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn check(&self, target: &str) -> PermissionDecision {
+        if self.deny.iter().any(|p| wildcard_match(p, target)) {
+            PermissionDecision::Deny
+        } else if self.allow.iter().any(|p| wildcard_match(p, target)) {
+            PermissionDecision::Allow
+        } else {
+            PermissionDecision::Ask
+        }
+    }
 }
 
 /// Expands `~` and resolves relative paths against the home directory.
@@ -883,5 +1140,52 @@ mod tests {
                 .contains("bogus")
         );
         assert_eq!(terminal_hint("echo hi", "hi"), None);
+    }
+
+    #[test]
+    fn closes_shell_bypasses_and_allows_safe_chains() {
+        // Security bypasses must be caught.
+        assert!(!is_safe_shell("rg --pre=/bin/sh foo ."));
+        assert!(!is_safe_shell("rg --pre /bin/sh foo ."));
+        assert!(!is_safe_shell("rg --pre-glob='*' foo ."));
+        assert!(!is_safe_shell("git diff --ext-diff"));
+        assert!(!is_safe_shell("git log --textconv"));
+        assert!(!is_safe_shell("git -c core.pager=sh log"));
+        assert!(is_blocked("bash -c 'rm -rf /'"));
+        assert!(is_blocked("/bin/rm -rf /"));
+        assert!(is_blocked("env FOO=1 rm -rf ~"));
+        assert!(is_irreversible_shell("sh -lc 'rm file.txt'"));
+        assert!(is_irreversible_shell("env X=1 /bin/rm file.txt"));
+
+        // Harmless compound commands run unasked.
+        assert!(is_safe_shell(
+            "cd ~/proj && git -C ~/proj status | head -n 20"
+        ));
+        assert!(is_safe_shell("ls -la && pwd"));
+        assert!(!is_safe_shell("cd ~/.ssh && ls"));
+        assert!(!is_safe_shell("ls; id"));
+        assert!(!is_safe_shell("ls || id"));
+        assert!(!is_safe_shell("ls & id"));
+    }
+
+    #[test]
+    fn wildcard_permission_policy_precedence() {
+        assert!(wildcard_match("cargo test *", "cargo test -p jarvis-core"));
+        assert!(wildcard_match("mcp:github:*", "mcp:github:get_issue"));
+        assert!(!wildcard_match("git push *", "git status"));
+
+        let policy = PermissionPolicy {
+            allow: vec!["shell:cargo *".into(), "mcp:docs:*".into()],
+            deny: vec!["shell:cargo publish*".into()],
+        };
+        assert_eq!(
+            policy.check("shell:cargo test --lib"),
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            policy.check("shell:cargo publish --dry-run"),
+            PermissionDecision::Deny
+        );
+        assert_eq!(policy.check("shell:npm install"), PermissionDecision::Ask);
     }
 }

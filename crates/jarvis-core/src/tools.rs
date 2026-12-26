@@ -3125,7 +3125,13 @@ impl Tools {
                     .cloned()
                     .filter(Value::is_object)
                     .unwrap_or(json!({}));
+                let perm = safety::PermissionPolicy::load().check(&format!("mcp:{server}:{tool}"));
+                if perm == safety::PermissionDecision::Deny {
+                    return json!({ "ok": false, "blocked": true, "error": format!("Denied by permissions.json: mcp:{server}:{tool}") });
+                }
+                let allow_bypass = perm == safety::PermissionDecision::Allow && !info.destructive;
                 if !info.read_only
+                    && !allow_bypass
                     && !self
                         .approve(
                             info.destructive,
@@ -3462,7 +3468,15 @@ impl Tools {
             return err("path is required");
         }
         let p = expand_path(path);
+        let ps = p.to_string_lossy();
         let exists = p.exists();
+        let sensitive = safety::is_sensitive_path(&ps);
+        if exists
+            && !append
+            && let Err(msg) = self.check_fresh(&p)
+        {
+            return err(msg);
+        }
         let verb = if append {
             "Append to"
         } else if exists {
@@ -3470,11 +3484,19 @@ impl Tools {
         } else {
             "Create"
         };
+        let detail = if sensitive {
+            format!(
+                "Sensitive file — always requires approval.\n\n{}",
+                clip(content, 600)
+            )
+        } else {
+            clip(content, 700)
+        };
         if !self
             .approve(
-                exists && !append,
+                sensitive || (exists && !append),
                 format!("{verb} {}?", p.display()),
-                clip(content, 700),
+                detail,
             )
             .await
         {
@@ -3499,7 +3521,12 @@ impl Tools {
                 .open(&p)
                 .and_then(|mut f| f.write_all(content.as_bytes()))
         } else {
-            std::fs::write(&p, content)
+            let tmp = p.with_extension(format!("darling-tmp-{}", std::process::id()));
+            std::fs::write(&tmp, content).and_then(|()| {
+                std::fs::rename(&tmp, &p).inspect_err(|_| {
+                    let _ = std::fs::remove_file(&tmp);
+                })
+            })
         };
         if let Err(e) = res {
             if let Some(c) = checkpoint {
@@ -4424,7 +4451,17 @@ impl Tools {
                 "Admin access is locked. Ask the user to unlock it with their sudo password in Darling (the shield button), then try again.",
             ));
         }
-        if admin || !safety::is_safe_shell(command) {
+        let perm = safety::PermissionPolicy::load().check(&format!("shell:{command}"));
+        if perm == safety::PermissionDecision::Deny {
+            return Err(
+                json!({ "ok": false, "blocked": true, "error": "Denied by permissions.json. Not executed." }),
+            );
+        }
+        let sensitive = safety::is_sensitive_path(command);
+        let irreversible = safety::is_irreversible_shell(command);
+        let rule_allows =
+            perm == safety::PermissionDecision::Allow && !admin && !sensitive && !irreversible;
+        if (admin || !safety::is_safe_shell(command)) && !rule_allows {
             let title = if admin {
                 "Run as administrator?"
             } else {
@@ -4437,14 +4474,16 @@ impl Tools {
             if let Some(r) = reason {
                 detail.push_str(&format!("\n\n{r}"));
             }
-            let irreversible = safety::is_irreversible_shell(command);
             // Autopilot would run this unasked: a second opinion can only add the question.
             let flagged =
                 !irreversible && self.autopilot() && self.second_look(command, cwd, reason).await;
             if flagged {
                 detail.push_str("\n\nA safety check thinks this may be hard to undo, so Darling is asking first.");
             }
-            if !self.approve(irreversible || flagged, title, detail).await {
+            if !self
+                .approve(irreversible || flagged || sensitive, title, detail)
+                .await
+            {
                 return Err(denied());
             }
         }
