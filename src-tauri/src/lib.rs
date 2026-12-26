@@ -1907,7 +1907,7 @@ fn log_file() -> Option<std::fs::File> {
 
 /// The hotkeys: talk, show or hide, and hold to dictate.
 #[cfg(desktop)]
-fn hotkeys() -> (Shortcut, Shortcut, Shortcut) {
+fn hotkeys() -> (Shortcut, Shortcut, Shortcut, Shortcut) {
     (
         Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space),
         Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD),
@@ -1915,13 +1915,24 @@ fn hotkeys() -> (Shortcut, Shortcut, Shortcut) {
             Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT),
             Code::Space,
         ),
+        Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Escape),
     )
+}
+
+#[cfg(desktop)]
+fn emergency_stop(app: &AppHandle) {
+    app.state::<AppState>().cancel();
+    if let Some(w) = app.get_webview_window("overlay") {
+        let _ = w.hide();
+    }
+    let _ = app.emit("agent", json!({ "kind": "cancelled" }));
+    let _ = app.emit("notice", "Stopped (Ctrl+Alt+Escape).");
 }
 
 /// One Darling per desktop session, and the global hotkeys.
 #[cfg(desktop)]
 fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
-    let (talk, toggle, dictate) = hotkeys();
+    let (talk, toggle, dictate, stop) = hotkeys();
     builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app)
@@ -1946,6 +1957,8 @@ fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
                         toggle_listening(app);
                     } else if shortcut == &toggle {
                         toggle_main(app);
+                    } else if shortcut == &stop {
+                        emergency_stop(app);
                     }
                 })
                 .build(),
@@ -1955,11 +1968,12 @@ fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
 /// Registers the hotkeys and builds the tray (Darling keeps running when the window closes).
 #[cfg(desktop)]
 fn desktop_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let (talk, toggle, dictate) = hotkeys();
+    let (talk, toggle, dictate, stop) = hotkeys();
     for (sc, name) in [
         (talk, "Ctrl+Alt+Space"),
         (toggle, "Ctrl+Alt+D"),
         (dictate, "Ctrl+Alt+Shift+Space"),
+        (stop, "Ctrl+Alt+Escape"),
     ] {
         if let Err(e) = app.global_shortcut().register(sc) {
             tracing::warn!("could not register {name}: {e}");
@@ -1967,9 +1981,10 @@ fn desktop_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
     }
     let show = MenuItemBuilder::with_id("show", "Show Darling").build(app)?;
     let listen = MenuItemBuilder::with_id("listen", "Listen  (Ctrl+Alt+Space)").build(app)?;
+    let stop_item = MenuItemBuilder::with_id("stop", "Stop  (Ctrl+Alt+Escape)").build(app)?;
     let quit = MenuItemBuilder::with_id("quit", "Quit Darling").build(app)?;
     let menu = MenuBuilder::new(app)
-        .items(&[&show, &listen])
+        .items(&[&show, &listen, &stop_item])
         .separator()
         .items(&[&quit])
         .build()?;
@@ -1984,6 +1999,7 @@ fn desktop_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
                 show_main(app);
                 toggle_listening(app);
             }
+            "stop" => emergency_stop(app),
             "quit" => app.exit(0),
             _ => {}
         })
