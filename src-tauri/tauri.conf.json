@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Darling",
-  "version": "0.46.5",
+  "version": "0.46.6",
   "identifier": "dev.darling.desktop",
   "build": {
     "beforeDevCommand": "npm run ui:dev",
@@ -36,14 +36,15 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["deb", "nsis"],
+    "targets": ["deb", "rpm", "appimage", "nsis", "msi", "dmg"],
     "category": "Utility",
     "shortDescription": "Darling \u2014 desktop AI assistant",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
-      "icons/icon.png"
+      "icons/icon.png",
+      "icons/icon.ico"
     ],
     "windows": {
       "nsis": {
@@ -62,7 +63,8 @@
           "poppler-utils",
           "x11-xserver-utils"
         ]
-      }
+      },
+      "rpm": {}
     },
     "resources": {
       "../assets/melspectrogram.onnx": "wakeword/melspectrogram.onnx",

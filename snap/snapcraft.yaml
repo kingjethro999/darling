@@ -1,0 +1,87 @@
+name: darling
+title: Darling
+base: core24
+adopt-info: darling
+summary: Desktop AI assistant with real system control
+description: |
+  Darling is a desktop AI assistant with voice wake word ("Hey Darling"),
+  system telemetry, desktop automation, local/cloud model routing, and
+  multi-step tool execution.
+
+  Classic confinement is required because Darling launches user-requested
+  desktop applications, inspects accessibility trees, drives X11/Wayland
+  window controls, and executes shell commands approved by the user.
+license: MIT
+icon: src-tauri/icons/icon.png
+website: https://github.com/kingjethro999/darling
+source-code: https://github.com/kingjethro999/darling
+issues: https://github.com/kingjethro999/darling/issues
+grade: stable
+confinement: classic
+
+apps:
+  darling:
+    command: usr/bin/jarvis
+    desktop: usr/share/applications/darling.desktop
+
+parts:
+  darling:
+    plugin: nil
+    source: .
+    build-packages:
+      - build-essential
+      - curl
+      - file
+      - libayatana-appindicator3-dev
+      - libgtk-3-dev
+      - librsvg2-dev
+      - libssl-dev
+      - libwebkit2gtk-4.1-dev
+      - libxdo-dev
+      - pkg-config
+    stage-packages:
+      - ffmpeg
+      - gir1.2-atspi-2.0
+      - libayatana-appindicator3-1
+      - libgtk-3-0t64
+      - librsvg2-2
+      - libwebkit2gtk-4.1-0
+      - libxdo3
+      - pipewire-bin
+      - poppler-utils
+      - python3-gi
+      - wmctrl
+      - x11-xserver-utils
+      - xdotool
+    override-build: |
+      set -euo pipefail
+      craftctl set version="$(tr -d '[:space:]' < VERSION)"
+
+      export HOME="${CRAFT_PART_BUILD}/home"
+      mkdir -p "$HOME"
+
+      if ! command -v node >/dev/null 2>&1; then
+        curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+        apt-get install -y nodejs
+      fi
+
+      if ! command -v cargo >/dev/null 2>&1; then
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+      fi
+      export PATH="${HOME}/.cargo/bin:${PATH}"
+
+      npm ci
+      npm run ui:build
+      cargo build --release --manifest-path Cargo.toml -p jarvis
+
+      # Tauri resolves Linux resource_dir() to <exe_dir>/../lib/<productName> (Darling).
+      install -Dm755 target/release/jarvis "${CRAFT_PART_INSTALL}/usr/bin/jarvis"
+      install -Dm644 src-tauri/packaging/darling.desktop "${CRAFT_PART_INSTALL}/usr/share/applications/darling.desktop"
+      install -Dm644 src-tauri/icons/icon.png "${CRAFT_PART_INSTALL}/usr/share/icons/hicolor/512x512/apps/darling.png"
+      mkdir -p "${CRAFT_PART_INSTALL}/usr/lib/Darling/wakeword"
+      install -m644 \
+        assets/melspectrogram.onnx \
+        assets/embedding_model.onnx \
+        assets/hey_darling.onnx \
+        assets/hey_darling.onnx.data \
+        "${CRAFT_PART_INSTALL}/usr/lib/Darling/wakeword/"

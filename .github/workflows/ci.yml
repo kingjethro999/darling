@@ -95,6 +95,8 @@ jobs:
         run: python3 scripts/test_version_bump.py
       - name: Release-notes extractor tests
         run: python3 scripts/test_release_notes.py
+      - name: Updater-manifest tests
+        run: python3 scripts/test_updater_manifest.py
 
   installers:
     # Both install scripts run on users' machines straight from main, so they must at least
@@ -102,10 +104,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Check install.sh
+      - name: Check shell scripts
         run: |
-          bash -n install.sh
-          shellcheck -S warning install.sh
+          bash -n install.sh scripts/build_apt_repo.sh
+          shellcheck -S warning install.sh scripts/build_apt_repo.sh
       - name: Parse install.ps1
         shell: pwsh
         run: |

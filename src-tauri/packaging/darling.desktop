@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Darling
+Comment=Desktop AI assistant with real system control
+Exec=jarvis
+Icon=darling
+Terminal=false
+Type=Application
+Categories=Utility;
+StartupNotify=true
+StartupWMClass=jarvis

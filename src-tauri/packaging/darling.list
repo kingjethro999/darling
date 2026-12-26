@@ -1,0 +1,1 @@
+deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/darling-archive-keyring.gpg] https://kingjethro999.github.io/darling/apt stable main
