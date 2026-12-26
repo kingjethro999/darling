@@ -184,7 +184,11 @@ impl Host for TauriHost {
     }
 
     fn highlight(&self, rect: [i64; 4], label: &str) {
-        show_highlight(&self.app, rect, label);
+        show_highlight(&self.app, rect, label, 420);
+    }
+
+    fn highlight_for(&self, rect: [i64; 4], label: &str, duration_ms: u64) {
+        show_highlight(&self.app, rect, label, duration_ms);
     }
 
     fn agent_done(&self, job: &jarvis_core::agents::Job) {
@@ -636,15 +640,19 @@ fn connectivity_loop(app: AppHandle) {
 
 /// On a phone there is no other app's control to ring.
 #[cfg(mobile)]
-fn show_highlight(_app: &AppHandle, _rect: [i64; 4], _label: &str) {}
+fn show_highlight(_app: &AppHandle, _rect: [i64; 4], _label: &str, _duration_ms: u64) {}
 
 /// The transparent, click-through ring around the control Darling is about to use
-/// (Skydive draws on screen while it works; this is the smallest useful version). The
-/// window is created on first use and hidden again after 420 ms, before the action runs.
+/// (or is pointing out with `ui guide`). Created on first use and hidden again after
+/// `duration_ms` unless a newer highlight superseded it.
 #[cfg(desktop)]
-fn show_highlight(app: &AppHandle, rect: [i64; 4], label: &str) {
+fn show_highlight(app: &AppHandle, rect: [i64; 4], label: &str, duration_ms: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering};
     use tauri::{PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
+    static HIGHLIGHT_GEN: AtomicU64 = AtomicU64::new(0);
     const PAD: i64 = 6;
+    let token = HIGHLIGHT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    let hold_ms = duration_ms.clamp(200, 10_000);
     let w = match app.get_webview_window("overlay") {
         Some(w) => w,
         None => {
@@ -680,8 +688,10 @@ fn show_highlight(app: &AppHandle, rect: [i64; 4], label: &str) {
     ));
     let _ = w.show();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(420)).await;
-        let _ = w.hide();
+        tokio::time::sleep(Duration::from_millis(hold_ms)).await;
+        if HIGHLIGHT_GEN.load(Ordering::Relaxed) == token {
+            let _ = w.hide();
+        }
     });
 }
 

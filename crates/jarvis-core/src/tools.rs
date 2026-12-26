@@ -31,6 +31,11 @@ pub trait Host: Send + Sync {
     /// Rings the screen rectangle `[x, y, w, h]` Darling is about to act on, for about
     /// half a second; it must be gone again before the action (it can't take the click).
     fn highlight(&self, _rect: [i64; 4], _label: &str) {}
+    /// Rings `[x, y, w, h]` with `label` for `duration_ms` milliseconds without taking
+    /// input focus or clicks (used by `ui guide` to point out controls on screen).
+    fn highlight_for(&self, rect: [i64; 4], label: &str, _duration_ms: u64) {
+        self.highlight(rect, label);
+    }
     /// Switch the speaking voice (persisted by the host).
     fn set_voice(&self, voice: Voice);
     /// Turn Uncensored mode on or off (persisted by the host). Returns whether it took effect.
@@ -315,8 +320,8 @@ pub fn schemas() -> Value {
         ),
         f(
             "ui",
-            "Operate an app. read: controls as [id] role \"name\". click/type(text,enter)/focus/scroll by id; key; click_at x,y (0-1000 grid) + what; wait(ms); steps: several in a row.",
-            json!({"type":"object","properties":{"action":{"type":"string","enum":["read","click","type","focus","scroll","key","click_at","wait","steps"]},"window":{"type":"string"},"id":{"type":"number"},"text":{"type":"string"},"enter":{"type":"boolean"},"keys":{"type":"string"},"down":{"type":"boolean"},"x":{"type":"number"},"y":{"type":"number"},"what":{"type":"string"},"ms":{"type":"number"},"steps":{"type":"array","items":{"type":"object"}}},"required":["action"]})
+            "Operate or point inside an app. read: controls as [id] role \"name\". click/type(text,enter)/focus/scroll/guide by id; key; click_at or guide at x,y (0-1000 grid) + what; wait(ms); steps: several in a row. Use guide to highlight a control on screen without clicking it.",
+            json!({"type":"object","properties":{"action":{"type":"string","enum":["read","click","type","focus","scroll","key","click_at","guide","wait","steps"]},"window":{"type":"string"},"id":{"type":"number"},"text":{"type":"string"},"enter":{"type":"boolean"},"keys":{"type":"string"},"down":{"type":"boolean"},"x":{"type":"number"},"y":{"type":"number"},"what":{"type":"string"},"ms":{"type":"number"},"steps":{"type":"array","items":{"type":"object"}}},"required":["action"]})
         ),
         f(
             "type_text",
@@ -1758,6 +1763,79 @@ impl Tools {
             let ms = n(a, "ms").unwrap_or(400.0).clamp(50.0, 5_000.0) as u64;
             sleep(Duration::from_millis(ms)).await;
             return json!({ "ok": true, "waited_ms": ms });
+        }
+        if action == "guide" {
+            const GUIDE_HIGHLIGHT_MS: u64 = 3_500;
+            if let Some(id) = n(a, "id").map(|v| v as usize).filter(|&id| id > 0) {
+                let snap = self
+                    .ui_snap
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let Some(snap) = snap else {
+                    return err(
+                        "Read the window first (ui read), then guide to a control by its id.",
+                    );
+                };
+                let Some(el) = snap.elements.iter().find(|e| e.id == id).cloned() else {
+                    return err(format!(
+                        "No control [{id}] in the last read of {}. Read the window again.",
+                        snap.window
+                    ));
+                };
+                let Some(rect) = el.rect.filter(|r| r[2] > 0 && r[3] > 0) else {
+                    return err("That control has no screen position to highlight.");
+                };
+                let _ = sys::focus(&snap.window).await;
+                let label = s(a, "what")
+                    .filter(|w| !w.trim().is_empty())
+                    .unwrap_or(&el.name);
+                self.host.highlight_for(rect, label, GUIDE_HIGHLIGHT_MS);
+                return json!({
+                    "ok": true,
+                    "verified": true,
+                    "guided": label,
+                    "rect": rect,
+                    "window": snap.window
+                });
+            }
+            if let (Some(x), Some(y)) = (n(a, "x"), n(a, "y")) {
+                let (px, py) = match s(a, "window") {
+                    Some(q) => {
+                        let Some(win) = sys::match_windows(&sys::windows().await, q)
+                            .into_iter()
+                            .next()
+                        else {
+                            return err(format!("No open window matches \"{q}\"."));
+                        };
+                        let Some(r) = sys::window_rect(&win).await else {
+                            return err("Couldn't find where that window is on screen.");
+                        };
+                        let _ = sys::focus(&win.title).await;
+                        let (dx, dy) =
+                            ui::grid_to_screen(x, y, r[2].max(1) as u32, r[3].max(1) as u32);
+                        (r[0] + dx, r[1] + dy)
+                    }
+                    None => {
+                        let Some((w, h)) = ui::screen_size().await else {
+                            return err("Couldn't read the screen size.");
+                        };
+                        ui::grid_to_screen(x, y, w, h)
+                    }
+                };
+                let label = s(a, "what")
+                    .filter(|w| !w.trim().is_empty())
+                    .unwrap_or("Here");
+                self.host
+                    .highlight_for([px - 28, py - 28, 56, 56], label, GUIDE_HIGHLIGHT_MS);
+                return json!({
+                    "ok": true,
+                    "verified": true,
+                    "guided": label,
+                    "at": [px, py]
+                });
+            }
+            return err("guide needs an id from ui read, or x and y on a 0-1000 grid.");
         }
         if action != "read" && self.ui_user_took_over().await {
             *self.ui_pointer.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -4901,5 +4979,74 @@ mod tests {
         assert_eq!(n(&a, "a"), Some(40.0));
         assert_eq!(n(&a, "b"), Some(55.0));
         assert_eq!(n(&a, "c"), None);
+    }
+
+    #[tokio::test]
+    async fn ui_guide_highlights_without_clicking() {
+        use std::sync::Mutex;
+
+        struct SpyHost(Mutex<Vec<([i64; 4], String, u64)>>);
+        impl Host for SpyHost {
+            fn confirm(&self, _title: String, _detail: String) -> BoxFut<bool> {
+                Box::pin(async { false })
+            }
+            fn set_hud_visible(&self, _visible: bool) {}
+            fn set_voice(&self, _voice: Voice) {}
+            fn highlight_for(&self, rect: [i64; 4], label: &str, duration_ms: u64) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((rect, label.to_string(), duration_ms));
+            }
+        }
+
+        let ui_schema = quick_schemas()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["function"]["name"] == "ui")
+            .unwrap()
+            .to_string();
+        assert!(ui_schema.contains("\"guide\""), "{ui_schema}");
+
+        let dir = std::env::temp_dir().join(format!("darling-guide-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = Config::load(None);
+        cfg.data_dir = dir.clone();
+        cfg.prefs_path = dir.join("prefs.json");
+        let spy = Arc::new(SpyHost(Mutex::new(Vec::new())));
+        let tools = Tools::new(
+            Arc::new(cfg),
+            Arc::new(Llm::new(vec![])),
+            spy.clone(),
+            Arc::new(Sudo::new().unwrap()),
+        );
+        let snap = crate::ui::parse_snapshot(&json!({
+            "ok": true,
+            "window": "Settings",
+            "app": "settings",
+            "elements": [{
+                "key": {"pid": 1, "w": 0, "path": [0]},
+                "role": "toggle button",
+                "name": "Dark mode",
+                "states": [],
+                "rect": [100, 200, 80, 32]
+            }],
+            "text": []
+        }))
+        .unwrap();
+        let _ = tools.ui_remember(snap);
+        let res = tools
+            .ui_one(&json!({"action": "guide", "id": 1}), true, true)
+            .await;
+        assert_eq!(res["ok"], json!(true), "{res}");
+        assert_eq!(res["guided"], json!("Dark mode"));
+        let calls = spy.0.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, [100, 200, 80, 32]);
+        assert_eq!(calls[0].1, "Dark mode");
+        assert_eq!(calls[0].2, 3_500);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
