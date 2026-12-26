@@ -176,7 +176,12 @@ def state_names(ss):
 def rects_intersect(a, b):
     if not a or not b:
         return True
-    return a[0] < b[0] + b[2] and a[0] + a[2] > b[0] and a[1] < b[1] + b[3] and a[1] + a[3] > b[1]
+    return (
+        a[0] < b[0] + b[2]
+        and a[0] + a[2] > b[0]
+        and a[1] < b[1] + b[3]
+        and a[1] + a[3] > b[1]
+    )
 
 
 def attrs_of(a):
@@ -382,7 +387,9 @@ def act(args):
             names = actions(node)
             for pref in ("toggle", "click", "press", "activate", "select"):
                 if pref in names:
-                    out["ok"] = bool(safe(lambda: node.do_action(names.index(pref)), False))
+                    out["ok"] = bool(
+                        safe(lambda: node.do_action(names.index(pref)), False)
+                    )
                     out["via"] = pref
                     break
             else:
@@ -409,7 +416,9 @@ def act(args):
         else:
             names = actions(node)
             if "select" in names:
-                out["ok"] = bool(safe(lambda: node.do_action(names.index("select")), False))
+                out["ok"] = bool(
+                    safe(lambda: node.do_action(names.index("select")), False)
+                )
                 out["via"] = "select-action"
             else:
                 out["ok"] = False
@@ -417,7 +426,11 @@ def act(args):
                 out["rect"] = extents(node)
     elif op in ("expand", "collapse"):
         names = actions(node)
-        want_names = (op, "toggle", "open", "click", "press") if op == "expand" else (op, "toggle", "close", "click", "press")
+        want_names = (
+            (op, "toggle", "open", "click", "press")
+            if op == "expand"
+            else (op, "toggle", "close", "click", "press")
+        )
         for pref in want_names:
             if pref in names:
                 out["ok"] = bool(safe(lambda: node.do_action(names.index(pref)), False))
@@ -458,13 +471,15 @@ def list_windows():
     for app, j, w in windows():
         ss = safe(w.get_state_set)
         pid = safe(app.get_process_id, 0) or 0
-        out.append({
-            "id": f"0x{((pid << 8) + j):x}",
-            "class": safe(app.get_name, "") or "",
-            "title": safe(w.get_name, "") or "",
-            "active": bool(ss and ss.contains(S.ACTIVE)),
-            "rect": extents(w),
-        })
+        out.append(
+            {
+                "id": f"0x{((pid << 8) + j):x}",
+                "class": safe(app.get_name, "") or "",
+                "title": safe(w.get_name, "") or "",
+                "active": bool(ss and ss.contains(S.ACTIVE)),
+                "rect": extents(w),
+            }
+        )
     return {"ok": True, "windows": out}
 
 

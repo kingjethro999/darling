@@ -8,10 +8,59 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.47.8] - 2026-12-26
+## [0.48.6] - 2026-12-26
 
 ### Added
 
+- **Built-in obfuscated OCR.space integration (`ocr.rs`, `keys.rs`, `config.rs`, `diag.rs`, `tools.rs`)**:
+  added SHA-256 keystream + byte-shift obfuscated free OCR.space support
+  (decoded into `zeroize::Zeroizing<String>`, never stored in plaintext) with
+  smart pairing for text-only models in `look_at_screen`, image `read_file`, and
+  scanned-PDF fallback. Users can override with their own Pro/Premium
+  `OCR_API_KEY` from `https://ocr.space/ocrapi` in **Settings → AI Providers**,
+  and OCR keys are redacted from diagnostics.
+- **Cross-platform desktop automation (RDA) overhaul (`variants/auto` audit)**:
+  - DPI/Retina & multi-monitor virtual-desktop coordinate alignment, X11
+    visual-mask pixel decoding, and Wayland screenshot fallback (`grim` →
+    `gnome-screenshot` → `spectacle`) in `screen.rs`.
+  - Windows native `SendInput` (`DarlingInput`) with `MOUSEEVENTF_VIRTUALDESK`,
+    `KEYEVENTF_UNICODE`, `KEYEVENTF_EXTENDEDKEY`, `Win`/`Super`, UIPI detection,
+    Per-Monitor V2 DPI, `DWMWA_EXTENDED_FRAME_BOUNDS`, foreground-lock lift,
+    PowerShell `$true`/`$false` combos, and bounded
+    `TreeWalker.ControlViewWalker` UIA in `win.rs`.
+  - macOS private `CGEventSource` with explicit modifier reset,
+    `kCGMouseEventClickState`, CoreGraphics Unicode typing,
+    `AXManualAccessibility` + `AXIdentifier`, and Screen Recording TCC
+    preflight in `mac.rs`, `src-tauri/Info.plist`, and `diag.rs`.
+  - Linux Wayland AT-SPI windowing fallback (`sys.rs`, `ui_atspi.py`) and
+    `ydotool`/`wtype` input ordering with multi-key chord arguments (`ui.rs`,
+    `tools.rs`).
+  - Multi-attribute `Selector` (glob matching), stale-handle single re-resolve
+    (`act_resilient`), `wait_for`, `right_click`/`double_click`/`hover`/`drag`,
+    `toggle`/`select`/`expand`/`collapse`/`set_value`/`scroll_into_view`, `×N`
+    duplicate collapse, `content_protected(true)` highlight overlay
+    (`src-tauri/src/lib.rs`), and opportunistic OCR.space fusion on thin/canvas
+    trees.
+- **Upgraded inner team, parallel dispatch, and live background agents**:
+  - `dispatch.rs`: raised `MAX_TASKS` to `6`, added `Kind::Review` and
+    `Kind::Plan`, `timeout_sec`, `duration_ms`/`files_touched`, and
+    `background: true` dispatch.
+  - `team.rs`: added structured `Plan` with up to 3 parallel read-only scout
+    tracks (`scouting` phase), worker `dispatch` access, a read-only
+    tool-equipped Reviewer loop (`REVIEW_STEPS = 6`), and up to 2 fix rounds.
+  - `agents.rs`, `src-tauri/src/lib.rs`: added live `JobView` progress tracking,
+    `team`/`quick` modes, persisted history (`agents_history.json`, last 20),
+    `list_agents`/`stop_agent` IPC commands, `"agents_updated"` events, and the
+    right-panel `#agents-box` live **Background Agents** strip.
+- **Proactive engine (`proactive.rs`, `watch.rs`, `calendar.rs`, `src-tauri/src/lib.rs`)**:
+  added persisted daily briefings, 10-minute calendar heads-ups, completion
+  notices for background shell commands (`>= 20s`), connectivity-restored alerts
+  after `>= 120s` offline, fast battery drain & full-charge alerts, 90% / 95%
+  disk alerts, and 23:00–07:00 quiet hours for non-urgent speech.
+- **Crisp inline SVG icon system (`ui/src/icons.ts`)**: added 23 geometric
+  1.5px-stroke inline SVG icons (plus `iconForTool`) and replaced text-glyph
+  icons (`→`, `↗`, `↓`, `↑`, `⏎`, `›`, bare dots/squares) across the HUD and
+  confirmation copy.
 - **More seasonal themes & dynamic app/tray icons**: added **New Year**
   (Dec 31–Jan 5), **Valentine's** (Feb 10–16), and **Halloween** (Oct 24–Nov 1)
   alongside **Christmas** (now Dec 10–30 so windows never overlap), each with
@@ -65,6 +114,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     mtime sort); mtime/TTL-cached `Skills` discovery with bundled script security
     scanning; and bounded `sessions.jsonl` retention with `tools` search,
     30-day half-life recency decay, and scheduled-job demotion.
+
+### Changed
+
+- **Tauri updater signing public key (`src-tauri/packaging/updater.pubkey`, `src-tauri/tauri.conf.json`)**:
+  switched to the passwordless CI signing keypair for automated release signing.
 
 ### Fixed
 

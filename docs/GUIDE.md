@@ -93,6 +93,10 @@ Want to run setup again later? Say "run setup again", or open **Settings** and c
 for better results: Tavily, Exa, You.com, TinyFish, Firecrawl or Jina. When a page
 comes back almost empty, Darling reads it again through one of them (or ZenRows,
 using `ZENROWS_API_KEY`, for JavaScript-rendered and anti-bot protected pages).
+Built-in free **OCR.space** OCR is also included out of the box for text-only
+models, scanned PDFs, and canvas apps; you can override it with your own Pro or
+Premium `OCR_API_KEY` from [ocr.space/ocrapi](https://ocr.space/ocrapi) in
+**Settings → AI Providers**.
 
 Keys live only on your computer, in `~/.config/darling/.env` (on a Mac,
 `~/Library/Application Support/darling/.env`), readable by your account only. Change
@@ -156,9 +160,14 @@ Say it the way you would to a person. Some examples:
 **Inside apps**
 
 - "Click Save" · "fill in the name field with Ada Lovelace" · "pick Monday in the date picker"
-- Darling reads the app's buttons and fields, acts on them, and checks the result.
-  A ring flashes around each control just before it acts. Move your mouse at any time
-  to take back control: Darling stops at once.
+- Darling works across Linux (X11 and Wayland), Windows, and macOS. It reads an app's
+  buttons and fields via native accessibility trees, matches them with multi-attribute
+  selectors (`role`, `name`, `id`, `class`, `placeholder`), waits for UI state
+  (`wait_for`), and supports `toggle`, `select`, `expand`, `collapse`, `set_value`,
+  `scroll_into_view`, `right_click`, `double_click`, `hover`, and `drag`. A ring flashes
+  around each control just before it acts. Canvas apps or thin accessibility trees
+  automatically fall back to OCR.space fusion. Move your mouse at any time to take back
+  control: Darling stops at once.
 - On GNOME, Chrome, VS Code and other Chromium or Electron apps show their controls
   only after `gsettings set org.gnome.desktop.interface toolkit-accessibility true`
   and a restart of that app.
@@ -193,8 +202,9 @@ Say it the way you would to a person. Some examples:
 **Bigger jobs, in parallel**
 
 - "Compare these three laptops and check my calendar for Friday": when a request has
-  independent parts, Darling sends up to four helpers off at once and puts their
-  answers together. Each helper sees only its part and can't touch your screen.
+  independent parts, Darling sends up to six helpers off at once (including `review`
+  and `plan` roles, and optional background dispatch) and puts their answers together.
+  Each helper sees only its part and can't touch your screen.
 
 **The web**
 
@@ -212,13 +222,15 @@ Say it the way you would to a person. Some examples:
 - "What's in my Downloads folder?" · "read notes.txt on my desktop"
 - "Summarise the PDF in Downloads" · "what does contract.docx say about notice?" ·
   "what's in this photo?": Darling reads PDFs, Word, LibreOffice and PowerPoint files,
-  and looks at PNG and JPEG pictures. Scanned PDFs have no text; open them and ask it to
-  read the screen instead.
+  and looks at PNG and JPEG pictures. When using a text-only model, Darling
+  automatically falls back to OCR.space for scanned PDFs and photos.
 - "Write a shopping list to a file" · "find the PDF about taxes"
 - "Fix the failing test in ~/projects/app": coding jobs go to the deep team, which
-  plans, edits, runs the tests and reviews the result. It follows the project's own
-  `AGENTS.md` or `CLAUDE.md` when there is one (and those in the folders below it).
-  The plan shows in the activity panel as a checklist, ticked off as each step is done.
+  plans with up to 3 parallel read-only scout tracks, edits, runs the tests, and has a
+  read-only tool-equipped reviewer verify the result (with up to 2 fix rounds). It
+  follows the project's own `AGENTS.md` or `CLAUDE.md` when there is one (and those in
+  the folders below it). The plan shows in the activity panel as a checklist, ticked off
+  as each step is done.
 - "Start the dev server and check the page loads": a server, a watcher or a long build
   runs in the background while Darling keeps working, and it can read the output, type
   into it or stop it. "What's running?" · "stop the dev server". What it types into one
@@ -237,7 +249,10 @@ Say it the way you would to a person. Some examples:
 - "Remind me to call mum at 6" · "every weekday at 8, sum up the tech news"
 - "Add buy milk to my list" · "what's on my list?" · "snooze that till tonight"
 - Reminders survive restarts; a missed one comes back once.
-- The first time you talk to Darling each day, it starts with one line on what's on today.
+- The first time you talk to Darling each day, it opens with a brief daily overview
+  (and gives 10-minute calendar heads-ups, completion alerts for long background
+  commands, and connectivity-restored notices). Non-urgent speech respects quiet hours
+  (23:00–07:00).
 
 **Email and cloud storage** (with your own accounts, see below)
 
@@ -280,8 +295,10 @@ Say it the way you would to a person. Some examples:
 
 **Background work**
 
-- "Research laptops under 800 dollars in the background". Keep talking while it works;
-  the report arrives when it's done.
+- "Research laptops under 800 dollars in the background". Keep talking while it works
+  in `team` or `quick` mode; watch live phase, step count, and last action (or stop it)
+  in the **Background Agents** strip in the right panel. History persists across
+  restarts, and the report arrives when it's done.
 
 **Memory**
 
