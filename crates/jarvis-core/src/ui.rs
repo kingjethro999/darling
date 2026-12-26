@@ -4,7 +4,7 @@
 //! The approach Google's answer on Skydive called "accessibility first, vision second", and
 //! EricTechPro's `read_window` / `act_in_app` without its Linux gap: on Linux the AT-SPI bus
 //! (through a small Python helper on PyGObject, which Ubuntu ships), on Windows UI
-//! Automation (through PowerShell). The model sees a compact indexed list, `[3] button
+//! Automation (through PowerShell), and on macOS System Events Accessibility (through JXA). The model sees a compact indexed list, `[3] button
 //! "Save"`, and acts by id, so it never guesses pixel coordinates; Darling keeps each
 //! control's real handle and checks it is still the same control before acting. Every
 //! action reads the window again, so the model sees what actually happened. When an app
@@ -276,11 +276,10 @@ async fn helper(cmd: &str, args: &Value) -> Value {
     })
 }
 
-/// macOS: reading and working the controls inside apps needs the Accessibility API, which
-/// Darling doesn't drive yet; keys and clicks on the screen still work.
+/// macOS: System Events Accessibility tree via JavaScript for Automation (`osascript`).
 #[cfg(target_os = "macos")]
-async fn helper(_cmd: &str, _args: &Value) -> Value {
-    json!({ "ok": false, "error": "Reading and clicking the controls inside apps isn't available on macOS yet. Use press_keys for the app's shortcuts, or look_at_screen and then click_at." })
+async fn helper(cmd: &str, args: &Value) -> Value {
+    crate::mac::ui_helper(cmd, args).await
 }
 
 #[cfg(windows)]

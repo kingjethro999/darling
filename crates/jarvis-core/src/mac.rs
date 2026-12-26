@@ -780,6 +780,216 @@ pub fn say_args(text: &str, male: bool) -> Vec<String> {
     ]
 }
 
+// ---------------------------------------------------------------- accessibility (UI tree)
+
+/// JavaScript for Automation that reads or acts on a window's macOS Accessibility tree
+/// via `System Events` (same JSON contract as Linux's `ui_atspi.py` and Windows' UIA).
+pub fn ui_jxa(cmd: &str, args_json: &str) -> String {
+    let cmd_lit = serde_json::to_string(cmd).unwrap_or_else(|_| "\"\"".into());
+    let args_lit = serde_json::to_string(args_json).unwrap_or_else(|_| "\"{}\"".into());
+    format!(
+        r#"
+(function() {{
+  const CMD = {cmd_lit};
+  const ARGS = JSON.parse({args_lit});
+  const se = Application('System Events');
+  const SKIP = {{ 'darling': true, 'jarvis': true, 'finder desktop': true }};
+  const ROLE_MAP = {{
+    'AXButton': 'push button',
+    'AXTextField': 'entry',
+    'AXTextArea': 'text',
+    'AXSecureTextField': 'password text',
+    'AXSearchField': 'search box',
+    'AXComboBox': 'combo box',
+    'AXPopUpButton': 'combo box',
+    'AXCheckBox': 'check box',
+    'AXRadioButton': 'radio button',
+    'AXMenuItem': 'menu item',
+    'AXMenuButton': 'menu',
+    'AXLink': 'link',
+    'AXTab': 'page tab',
+    'AXSlider': 'slider',
+    'AXRow': 'tree item',
+    'AXCell': 'table cell',
+    'AXSwitch': 'switch',
+    'AXIncrementor': 'spin button',
+    'AXDisclosureTriangle': 'toggle button'
+  }};
+  const TEXT_ROLES = {{ 'AXStaticText': true, 'AXHeading': true }};
+  const MAX_ELEMENTS = 250;
+  const MAX_NODES = 4000;
+  const MAX_TEXT = 2500;
+  function safe(f, d) {{ try {{ const v = f(); return v === undefined || v === null ? d : v; }} catch (e) {{ return d; }} }}
+  function rectOf(el) {{
+    const p = safe(() => el.position(), null);
+    const s = safe(() => el.size(), null);
+    if (!p || !s || p.length < 2 || s.length < 2) return null;
+    return [Math.round(p[0]), Math.round(p[1]), Math.round(s[0]), Math.round(s[1])];
+  }}
+  function statesOf(el) {{
+    const out = [];
+    if (safe(() => el.focused(), false)) out.push('focused');
+    if (safe(() => el.selected(), false)) out.push('selected');
+    if (safe(() => el.enabled(), true) === false) out.push('disabled');
+    return out;
+  }}
+  function labelOf(el) {{
+    const candidates = [
+      safe(() => el.title(), ''),
+      safe(() => el.description(), ''),
+      safe(() => el.name(), '')
+    ];
+    for (const c of candidates) {{
+      const s = String(c || '').trim();
+      if (s) return s;
+    }}
+    return '';
+  }}
+  function findWindow(query) {{
+    const q = String(query || '').trim().toLowerCase();
+    const procs = safe(() => se.applicationProcesses.whose({{ backgroundOnly: false }})(), []);
+    let hits = [];
+    for (const p of procs) {{
+      const appName = String(safe(() => p.name(), '') || '');
+      if (SKIP[appName.toLowerCase()]) continue;
+      const front = safe(() => p.frontmost(), false);
+      if (!q && !front) continue;
+      const wins = safe(() => p.windows(), []);
+      const pid = safe(() => p.unixId(), 0);
+      for (let i = 0; i < wins.length; i++) {{
+        const w = wins[i];
+        const title = String(safe(() => w.name(), '') || '');
+        if (title.toLowerCase().includes('darling')) continue;
+        if (!q) return {{ pid, wIndex: i + 1, app: appName, title, win: w }};
+        if ((title && (title.toLowerCase().includes(q) || q.includes(title.toLowerCase()))) || appName.toLowerCase().includes(q)) {{
+          hits.push({{ score: front ? 0 : 1, pid, wIndex: i + 1, app: appName, title, win: w }});
+        }}
+      }}
+    }}
+    if (hits.length) {{
+      hits.sort((a, b) => a.score - b.score);
+      return hits[0];
+    }}
+    return null;
+  }}
+  function resolveKey(key) {{
+    const p = se.applicationProcesses.whose({{ unixId: key.pid }})()[0];
+    if (!p) return null;
+    let cur = p.windows()[key.w - 1];
+    if (!cur) return null;
+    for (const idx of (key.path || [])) {{
+      const kids = safe(() => cur.uiElements(), []);
+      if (idx < 0 || idx >= kids.length) return null;
+      cur = kids[idx];
+    }}
+    return cur;
+  }}
+  if (CMD === 'read') {{
+    const target = findWindow(ARGS.window || '');
+    if (!target) return JSON.stringify({{ ok: false, error: 'No matching window found.' }});
+    const budgetMs = Math.max(1000, Math.min(10000, Number(ARGS.budget || 5) * 1000));
+    const deadline = Date.now() + budgetMs;
+    const elements = [];
+    const texts = [];
+    let nodes = 0;
+    let textLen = 0;
+    let partial = false;
+    function walk(node, path, depth) {{
+      if (depth > 16 || elements.length >= MAX_ELEMENTS || nodes >= MAX_NODES || Date.now() > deadline) {{
+        partial = true;
+        return;
+      }}
+      const kids = safe(() => node.uiElements(), []);
+      for (let i = 0; i < kids.length; i++) {{
+        if (elements.length >= MAX_ELEMENTS || nodes >= MAX_NODES || Date.now() > deadline) {{
+          partial = true;
+          return;
+        }}
+        const c = kids[i];
+        nodes++;
+        const axRole = String(safe(() => c.role(), '') || '');
+        const name = labelOf(c).slice(0, 120);
+        const p = path.concat([i]);
+        const mapped = ROLE_MAP[axRole];
+        if (mapped && (name || axRole === 'AXTextField' || axRole === 'AXTextArea' || axRole === 'AXSecureTextField' || axRole === 'AXSearchField' || axRole === 'AXComboBox')) {{
+          const item = {{
+            key: {{ pid: target.pid, w: target.wIndex, path: p }},
+            role: mapped,
+            name: name,
+            states: statesOf(c),
+            rect: rectOf(c),
+            secret: axRole === 'AXSecureTextField'
+          }};
+          if (axRole === 'AXSecureTextField') {{
+            item.value = '(hidden)';
+          }} else if (axRole === 'AXTextField' || axRole === 'AXTextArea' || axRole === 'AXSearchField' || axRole === 'AXComboBox' || axRole === 'AXSlider' || axRole === 'AXIncrementor') {{
+            const v = safe(() => c.value(), null);
+            if (v !== null && v !== '') item.value = String(v).slice(0, 200);
+          }}
+          elements.push(item);
+        }} else if (TEXT_ROLES[axRole] && textLen < MAX_TEXT) {{
+          const t = String(safe(() => c.value(), '') || name || '').replace(/\s+/g, ' ').trim();
+          if (t && (!texts.length || texts[texts.length - 1] !== t)) {{
+            texts.push(t.slice(0, 300));
+            textLen += t.length;
+          }}
+        }}
+        walk(c, p, depth + 1);
+      }}
+    }}
+    walk(target.win, [], 0);
+    return JSON.stringify({{ ok: true, window: target.title, app: target.app, elements, text: texts, partial }});
+  }}
+  if (CMD === 'act') {{
+    const el = safe(() => resolveKey(ARGS.key), null);
+    if (!el) return JSON.stringify({{ ok: false, error: 'That control is no longer there. Read the window again.' }});
+    const axRole = String(safe(() => el.role(), '') || '');
+    const role = ROLE_MAP[axRole] || axRole;
+    const name = labelOf(el).slice(0, 120);
+    const expect = ARGS.expect || {{}};
+    if ((expect.role && role !== expect.role) || (expect.name && name.trim() !== String(expect.name).trim())) {{
+      return JSON.stringify({{ ok: false, error: 'That window changed since the last read. Read it again.' }});
+    }}
+    const rect = rectOf(el);
+    if (ARGS.op === 'click') {{
+      try {{ el.click(); return JSON.stringify({{ ok: true, via: 'ax' }}); }} catch (e) {{ return JSON.stringify({{ ok: false, via: 'none', rect }}); }}
+    }}
+    if (ARGS.op === 'focus') {{
+      try {{ el.focused = true; return JSON.stringify({{ ok: true, via: 'ax' }}); }} catch (e) {{ return JSON.stringify({{ ok: false, via: 'none', rect }}); }}
+    }}
+    if (ARGS.op === 'set_text') {{
+      if (axRole === 'AXSecureTextField') return JSON.stringify({{ ok: false, error: 'Darling never types into password fields.' }});
+      try {{ el.value = String(ARGS.text || ''); return JSON.stringify({{ ok: true, via: 'ax' }}); }} catch (e) {{ return JSON.stringify({{ ok: false, via: 'none', rect }}); }}
+    }}
+    return JSON.stringify({{ ok: false, error: 'Unknown ui action: ' + ARGS.op }});
+  }}
+  return JSON.stringify({{ ok: false, error: 'Unknown ui command: ' + CMD }});
+}})();
+"#
+    )
+}
+
+/// Runs the macOS Accessibility tree helper (`read` or `act`) via `osascript -l JavaScript`.
+pub async fn ui_helper(cmd: &str, args: &Value) -> Value {
+    let script = ui_jxa(cmd, &args.to_string());
+    let o = run(
+        "osascript",
+        &["-l", "JavaScript", "-e", &script],
+        Duration::from_secs(15),
+    )
+    .await;
+    if o.timed_out {
+        return json!({ "ok": false, "error": "The app took too long to answer the Accessibility request." });
+    }
+    serde_json::from_str(o.stdout.lines().last().unwrap_or("")).unwrap_or_else(|_| {
+        let msg = explain(&o);
+        json!({
+            "ok": false,
+            "error": if msg.is_empty() { "Accessibility helper failed." } else { &msg }
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -939,5 +1149,50 @@ en0   1500  192.168.1     192.168.1.5        900     -    123456      800     - 
             })
             .contains("Accessibility")
         );
+    }
+
+    #[test]
+    fn ui_jxa_embeds_command_and_escapes_args() {
+        let s = ui_jxa("read", r#"{"window":"Safari \"Main\"\\Tab","budget":3}"#);
+        assert!(s.contains(r#"const CMD = "read";"#));
+        assert!(s.contains(r#"Safari \\\"Main\\\"\\\\Tab"#) || s.contains("Safari"));
+        assert!(s.contains("AXSecureTextField"));
+        assert!(s.contains("item.value = '(hidden)'"));
+        assert!(s.contains("Darling never types into password fields."));
+    }
+
+    #[test]
+    fn mac_snapshot_parses_through_ui() {
+        let sample = json!({
+            "ok": true,
+            "window": "Inbox — Mail",
+            "app": "Mail",
+            "elements": [
+                {
+                    "key": { "pid": 42, "w": 1, "path": [0, 2] },
+                    "role": "push button",
+                    "name": "Compose",
+                    "states": ["focused"],
+                    "rect": [10, 20, 80, 24],
+                    "secret": false
+                },
+                {
+                    "key": { "pid": 42, "w": 1, "path": [0, 3] },
+                    "role": "password text",
+                    "name": "Password",
+                    "value": "(hidden)",
+                    "states": [],
+                    "rect": [10, 60, 160, 24],
+                    "secret": true
+                }
+            ],
+            "text": ["2 unread messages"],
+            "partial": false
+        });
+        let snap = crate::ui::parse_snapshot(&sample).expect("snapshot parses");
+        assert_eq!(snap.app, "Mail");
+        assert_eq!(snap.elements.len(), 2);
+        assert!(snap.elements[1].secret);
+        assert_eq!(snap.elements[1].value.as_deref(), Some("(hidden)"));
     }
 }
