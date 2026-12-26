@@ -2343,7 +2343,62 @@ impl Tools {
                 }
                 v
             }
-            Err(e) => err(format!("{e:#}")),
+            Err(vision_err) => {
+                // Smart pairing: when no vision model is available (or fails), run OCR and
+                // hand the extracted text + 0-1000 coordinates to a text-only model.
+                let opts = crate::ocr::OcrOpts {
+                    overlay: true,
+                    scale: true,
+                    ..Default::default()
+                };
+                match crate::ocr::parse_base64(
+                    self.llm.http(),
+                    &shot.data_url,
+                    self.cfg.ocr_key.as_deref(),
+                    &opts,
+                )
+                .await
+                {
+                    Ok(ocr_res) => {
+                        let context = crate::ocr::format_for_llm(&ocr_res, shot.width, shot.height);
+                        let msgs = [
+                            json!({
+                                "role": "system",
+                                "content": "You are answering a question about a screenshot using OCR output with 0-1000 word coordinates. Answer concisely and quote visible text accurately."
+                            }),
+                            json!({
+                                "role": "user",
+                                "content": format!("{question}\n\n{context}")
+                            }),
+                        ];
+                        let answer = self
+                            .llm
+                            .complete(crate::config::Role::Quick, &msgs)
+                            .await
+                            .map(|r| r.content)
+                            .unwrap_or_else(|_| ocr_res.text.clone());
+                        let mut v = json!({
+                            "ok": true,
+                            "via": "ocr+text-model",
+                            "answer": answer,
+                            "ocr_text": ocr_res.text,
+                            "screenshot": shot.path,
+                        });
+                        if !ocr_res.custom_key {
+                            v["ocr_note"] = json!(crate::ocr::PRO_UPGRADE_HINT);
+                        }
+                        if let Some(w) = window {
+                            v["note"] = json!(format!(
+                                "Positions are on a 0-1000 grid of this window; to click one, use ui click_at with window \"{w}\"."
+                            ));
+                        }
+                        v
+                    }
+                    Err(ocr_err) => err(format!(
+                        "Vision failed ({vision_err:#}); OCR fallback failed ({ocr_err:#})"
+                    )),
+                }
+            }
         }
     }
 
@@ -2561,7 +2616,57 @@ impl Tools {
                         Ok(answer) => {
                             json!({ "ok": true, "path": ps, "size": format!("{w}x{h}"), "answer": answer })
                         }
-                        Err(e) => err(format!("No vision model could look at it: {e}")),
+                        Err(vision_err) => {
+                            let opts = crate::ocr::OcrOpts {
+                                engine: 2,
+                                scale: true,
+                                is_table: true,
+                                ..Default::default()
+                            };
+                            match crate::ocr::parse_base64(
+                                self.llm.http(),
+                                &url,
+                                self.cfg.ocr_key.as_deref(),
+                                &opts,
+                            )
+                            .await
+                            {
+                                Ok(ocr_res) => {
+                                    let context = crate::ocr::format_for_llm(&ocr_res, w, h);
+                                    let msgs = [
+                                        json!({
+                                            "role": "system",
+                                            "content": "Answer the user's question about an image using its OCR-extracted text. Be accurate and quote exact text."
+                                        }),
+                                        json!({
+                                            "role": "user",
+                                            "content": format!("{q}\n\n{context}")
+                                        }),
+                                    ];
+                                    let answer = self
+                                        .llm
+                                        .complete(crate::config::Role::Quick, &msgs)
+                                        .await
+                                        .map(|r| r.content)
+                                        .unwrap_or_else(|_| ocr_res.text.clone());
+                                    let mut v = json!({
+                                        "ok": true,
+                                        "via": "ocr+text-model",
+                                        "path": ps,
+                                        "size": format!("{w}x{h}"),
+                                        "answer": answer,
+                                        "ocr_text": ocr_res.text,
+                                    });
+                                    if !ocr_res.custom_key {
+                                        v["ocr_note"] = json!(crate::ocr::PRO_UPGRADE_HINT);
+                                    }
+                                    v
+                                }
+                                Err(ocr_err) => err(format!(
+                                    "No vision model could look at it ({vision_err}), and OCR fallback failed ({ocr_err:#})"
+                                )),
+                            }
+                        }
                     },
                     Ok(Err(e)) => err(e.to_string()),
                     Err(e) => err(e.to_string()),
@@ -2571,7 +2676,30 @@ impl Tools {
                 let text = match kind {
                     crate::docs::Kind::Pdf => match crate::docs::pdf_text(&p, 80).await {
                         Ok(t) => t,
-                        Err(e) => return err(e.to_string()),
+                        Err(pdf_err) => {
+                            let opts = crate::ocr::OcrOpts {
+                                engine: 2,
+                                scale: true,
+                                is_table: true,
+                                ..Default::default()
+                            };
+                            match crate::ocr::parse_file(
+                                self.llm.http(),
+                                &p,
+                                self.cfg.ocr_key.as_deref(),
+                                &opts,
+                            )
+                            .await
+                            {
+                                Ok(ocr_res) if !ocr_res.text.trim().is_empty() => ocr_res.text,
+                                Ok(_) => return err(pdf_err.to_string()),
+                                Err(ocr_err) => {
+                                    return err(format!(
+                                        "{pdf_err} (OCR fallback failed: {ocr_err:#})"
+                                    ));
+                                }
+                            }
+                        }
                     },
                     _ => {
                         let doc = p.clone();

@@ -34,6 +34,8 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         ),
         (r(r"\bnvapi-[A-Za-z0-9_-]{20,}"), "[REDACTED_NVIDIA_KEY]"),
         (r(r"\btvly-[A-Za-z0-9_-]{16,}"), "[REDACTED_TAVILY_KEY]"),
+        (r(r"\bK[0-9]{10,24}\b"), "[REDACTED_OCR_KEY]"),
+        (r(r"(?i)\bapikey\s*[:=]\s*\S+"), "apikey=[REDACTED]"),
         (r(r"\bAIza[0-9A-Za-z_-]{35}"), "[REDACTED_GOOGLE_KEY]"),
         (r(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
         (r(r"\bgh[pousr]_[A-Za-z0-9]{36,}"), "[REDACTED_GH_TOKEN]"),
@@ -146,16 +148,6 @@ pub async fn report(cfg: &Config, online: bool, wake_ready: bool) -> String {
                 std::env::var(var).unwrap_or_else(|_| "-".into())
             ));
         }
-        let a11y = cmd(
-            "gsettings",
-            &[
-                "get",
-                "org.gnome.desktop.interface",
-                "toolkit-accessibility",
-            ],
-        )
-        .await;
-        out.push_str(&format!("GNOME toolkit-accessibility: {a11y}\n"));
         let a11y = cmd(
             "gsettings",
             &[
@@ -349,6 +341,9 @@ mod tests {
         }
         assert!(r.contains("https://[REDACTED]@host.example/x"));
         assert!(r.contains("[REDACTED_GROQ_KEY]") || r.contains("GROQ_API_KEY=[REDACTED]"));
+        let ocr_redacted = redact("apikey: K1234567890123456789");
+        assert!(!ocr_redacted.contains("K1234567890123456789"));
+        assert!(ocr_redacted.contains("[REDACTED"));
     }
 
     #[test]

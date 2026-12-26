@@ -844,6 +844,9 @@ pub struct Config {
     pub gemini_tts_model: String,
     /// The user's AI tools for web search and page reading.
     pub web: crate::web::WebKeys,
+    /// Optional user override for OCR.space (`OCR_API_KEY`); when unset, Darling uses its
+    /// obfuscated built-in free key.
+    pub ocr_key: Option<String>,
     /// The user's mail account for `email` (Gmail app password or SMTP_*), if set.
     pub email: Option<crate::email::Account>,
     /// The user's calendars (private iCal addresses), read by `calendar`.
@@ -1091,6 +1094,9 @@ impl Config {
             gemini_tts_model: get("DARLING_GEMINI_TTS_MODEL")
                 .unwrap_or_else(|| "gemini-2.5-flash-preview-tts".into()),
             web: crate::web::WebKeys::from_vars(&get),
+            ocr_key: get("OCR_API_KEY")
+                .or_else(|| get("OCRSPACE_API_KEY"))
+                .or_else(|| get("OCR_SPACE_API_KEY")),
             email: crate::email::Account::from_vars(&get),
             cloud: crate::cloud::Account::from_vars(&get),
             notes_dir: crate::notes::Notes::default_dir(&get),

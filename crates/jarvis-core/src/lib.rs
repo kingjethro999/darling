@@ -29,6 +29,7 @@ pub mod media;
 pub mod memory;
 pub mod notes;
 pub mod nvidia;
+pub mod ocr;
 pub mod patch;
 pub mod procs;
 pub mod runaway;

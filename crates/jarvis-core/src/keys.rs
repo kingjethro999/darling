@@ -229,6 +229,17 @@ pub const CATALOG: &[KeySpec] = &[
         aliases: &["ZENROWS_KEY"],
         len: (30, 80),
     },
+    KeySpec {
+        env: "OCR_API_KEY",
+        name: "OCR.space",
+        purpose: "Built-in free OCR works out of the box for text-only models and scanned PDFs. Get a Pro or Premium key at ocr.space/ocrapi to override the built-in key and unlock higher limits.",
+        url: "https://ocr.space/ocrapi",
+        kind: Kind::Tool,
+        tier: Tier::Optional,
+        prefixes: &[],
+        aliases: &["OCRSPACE_API_KEY", "OCR_SPACE_API_KEY"],
+        len: (10, 64),
+    },
 ];
 
 pub fn spec(env: &str) -> Option<&'static KeySpec> {
@@ -679,8 +690,8 @@ mod tests {
         );
         assert_eq!(
             CATALOG.iter().filter(|s| s.kind == Kind::Tool).count(),
-            7,
-            "Tavily, Firecrawl, Exa, Jina, You.com, TinyFish and ZenRows"
+            8,
+            "Tavily, Firecrawl, Exa, Jina, You.com, TinyFish, ZenRows and OCR.space"
         );
         // Providers come before tools, so the sheet can list them in catalog order.
         let first_tool = CATALOG.iter().position(|s| s.kind == Kind::Tool).unwrap();
