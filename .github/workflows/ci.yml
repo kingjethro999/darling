@@ -10,7 +10,7 @@ jobs:
   rust:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install system dependencies
         run: |
           # The runner image ships third-party apt repos Darling doesn't need; when one of
@@ -32,7 +32,7 @@ jobs:
     # Darling's Windows back end (PowerShell, UAC, FFmpeg dshow) must keep compiling and passing.
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test core on Windows
@@ -51,7 +51,7 @@ jobs:
     # Mac: test the core there and check the desktop shell builds.
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test core on macOS
@@ -68,7 +68,7 @@ jobs:
   frontend:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -88,7 +88,7 @@ jobs:
   version-sync:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: VERSION mirrors agree
         run: python3 scripts/version_bump.py --check
       - name: Bump-logic unit tests
@@ -103,7 +103,7 @@ jobs:
     # parse; shellcheck also catches the classic shell mistakes.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check shell scripts
         run: |
           bash -n install.sh scripts/build_apt_repo.sh
