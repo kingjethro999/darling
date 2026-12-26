@@ -8,6 +8,37 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **More seasonal themes & dynamic app/tray icons**: added **New Year**
+  (Dec 31–Jan 5), **Valentine's** (Feb 10–16), and **Halloween** (Oct 24–Nov 1)
+  alongside **Christmas** (now Dec 10–30 so windows never overlap), each with
+  solid-color geometric SVG marks, 256×256 PNG window/tray icons, matching HUD
+  color tokens (including reduced-transparency and high-contrast overrides),
+  per-season reactor palettes, subtle reduced-motion-safe ambient canvas
+  particles (`ui/src/season.ts`), and a Theme dropdown in Settings.
+- **5-hour automatic updates with auto-restart**: Darling checks for updates
+  shortly after launch and every 5 hours while active (foreground or background
+  tray). Supports signed `tauri-plugin-updater` updates (when `updater.pubkey`
+  is configured) and SHA-256-verified GitHub Releases updates against
+  `SHA256SUMS` (AppImage atomic swap, `.deb` / `.rpm` when Admin is unlocked,
+  and Windows NSIS silent reinstall), then restarts automatically once idle.
+  Added **Automatic updates** toggle, **Check now** button in Settings, and a
+  **Check for Updates** tray item (plus `DARLING_DISABLE_AUTO_UPDATE=1`).
+- **Multi-format, multi-architecture release CI & packaging**:
+  - `.github/workflows/release.yml` now builds native Linux `x86_64` and
+    `aarch64` (`.deb`, `.rpm`, `.AppImage`, `.tar.gz`), Windows (`.exe`,
+    `.msi`), and macOS (`.dmg`, `.app.tar.gz`) packages, generates `latest.json`
+    when signing secrets are set (`scripts/generate_updater_manifest.py`),
+    maintains a dual-arch GPG-signed GitHub Pages APT repository
+    (`scripts/build_apt_repo.sh`, `src-tauri/packaging/`), and includes an
+    optional Snap Store publish job (`snap/snapcraft.yaml`).
+  - `install.sh` now supports both `x86_64` and `aarch64`, auto-selects
+    `.deb`, `.rpm`, or portable `.AppImage` (with `--appimage`), and keeps
+    `SHA256SUMS` verification.
+  - Added `docs/PACKAGING.md` with one-time setup steps for APT GPG signing,
+    Tauri updater signing, and Snap Store registration.
+
 ## [0.46.3] - 2026-12-26
 
 ### Added

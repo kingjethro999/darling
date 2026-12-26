@@ -14,11 +14,13 @@
 
 ## Install
 
-**Linux** (Ubuntu/Debian, GNOME on X11):
+**Linux** (`x86_64` and `aarch64` — auto-picks `.deb`, `.rpm`, or portable `.AppImage`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kingjethro999/darling/main/install.sh | bash
 ```
+
+Pass `--appimage` to install the portable AppImage into `~/.local/bin/darling` without root access. Direct downloads for `.deb`, `.rpm`, `.AppImage`, and universal `.tar.gz` are attached to every [Release](https://github.com/kingjethro999/darling/releases). Once a release publishes the signed APT repository, Ubuntu/Debian installs also receive updates through `sudo apt update && sudo apt upgrade` — see [docs/PACKAGING.md](docs/PACKAGING.md).
 
 **Windows** 10/11 (PowerShell):
 
@@ -26,7 +28,11 @@ curl -fsSL https://raw.githubusercontent.com/kingjethro999/darling/main/install.
 irm https://raw.githubusercontent.com/kingjethro999/darling/main/install.ps1 | iex
 ```
 
+Both `.exe` (NSIS) and `.msi` installers are attached to every [Release](https://github.com/kingjethro999/darling/releases).
+
 **macOS** (Apple silicon): download `Darling_<version>_aarch64.dmg` from [Releases](https://github.com/kingjethro999/darling/releases), drag Darling to Applications, and open it with right-click → **Open** the first time (the app isn't signed yet). Install FFmpeg for the microphone with `brew install ffmpeg`. macOS then asks you to allow the microphone, Accessibility (controlling the computer), Automation (controlling other apps) and Screen Recording (reading the screen) as Darling first needs each.
+
+Darling checks for updates on launch and every 5 hours while running (foreground or tray), installs updates automatically when supported, and restarts to apply them. You can toggle this or click **Check now** under **Settings**.
 
 New here? The **[setup and usage guide](docs/GUIDE.md)** walks through installing, the first run, talking to Darling, what to ask for, and fixing common problems.
 

@@ -92,7 +92,9 @@ def extract_notes(text: str, target: str, repo: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("version", help="Release tag/version (e.g. v0.33.3 or Unreleased)")
+    parser.add_argument(
+        "version", help="Release tag/version (e.g. v0.33.3 or Unreleased)"
+    )
     parser.add_argument(
         "--changelog",
         default="CHANGELOG.md",
