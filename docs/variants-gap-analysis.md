@@ -126,6 +126,20 @@ file-level refinements from `~/Desktop/variants/core`:
 | Semantic tool-result compaction stubs                             | Hermes `agent/context_compressor_prune.py`   | Done: `llm::semantic_tool_stub` in `fit_budget` preserving exit codes & error line   |
 | Multilingual subtitle-credit stripping & CJK spacing cleanup      | Hex `subtitle_credits.rs` & `cjk_spacing.rs` | Done: `voice::strip_trailing_credits` (FR/DE/TR/RU/ZH), `voice::tidy_cjk_spacing`    |
 
+### Sixth pass (2026-12-26): Skydive desktop parity & ZenRows reader
+
+Closed the remaining desktop-control and JS-rendering web-reader gaps compared against
+OpenAI Skydive and the variants:
+
+| Capability                              | OpenAI Skydive / Variants                      | Darling (status)                                                                                               |
+| --------------------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Accessibility tree (`ui read`/`ui act`) | Native OS accessibility (macOS & Windows)      | Done: Linux AT-SPI (`ui_atspi.py`), Windows UIA (`win.rs`), macOS JXA System Events (`mac.rs`)                 |
+| Visual guidance ("Show me" mode)        | Dedicated cursor & on-screen pointer overlays  | Done: `ui guide` 3.5 s click-through ring by `id` or `x,y` grid with generation-safe overlay timer (`lib.rs`)  |
+| Hardware takeover & emergency stop      | Mouse movement override + double-`Esc` abort   | Done: mouse move `> 40 px` aborts (`ui::took_over`) + global `Ctrl+Alt+Escape` hotkey and tray item (`lib.rs`) |
+| Safety pauses & password blackout       | Pause before sensitive actions, hide secrets   | Done: `ui::risky` approval gates, AT-SPI/`AXSecureTextField` secret refusal, screenshot blackout (`screen.rs`) |
+| Wayland resilience & diagnostics        | Host desktop compatibility                     | Done: `ui::is_wayland()`, `ydotool` fallback for click/scroll/type, GNOME `toolkit-accessibility` in `diag.rs` |
+| Web page readers (no bundled Chromium)  | External/headless rendering for JS-heavy pages | Done: direct `reqwest` (SSRF-guarded) + Firecrawl, Jina, TinyFish, You.com, and ZenRows (`ZENROWS_API_KEY`)    |
+
 ## The projects
 
 | #    | Repo                                          |   Stars | Issues (open/closed) | Stack                                   | Last push         | What it is                                                                                                                                                         |

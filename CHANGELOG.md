@@ -8,6 +8,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.45.4] - 2026-12-26
+
 ### Added
 
 - **ZenRows JS-rendered page reader (`ZENROWS_API_KEY`)**: added ZenRows to
@@ -27,6 +29,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ui::is_wayland()` with actionable fallback errors when `xdotool` fails to
   click/scroll native Wayland windows, and included GNOME
   `toolkit-accessibility` status in `diag::report`.
+- **Global `Ctrl+Alt+Escape` emergency stop**: added a global hotkey and tray
+  menu item (`Stop  (Ctrl+Alt+Escape)`) in `src-tauri/src/lib.rs` that
+  cancels the active turn, hides the highlight overlay, and emits a notice.
+- **`ydotool` Wayland fallback**: added automatic `ydotool` fallback for
+  Linux `click_point`, `scroll_at`, and `type_here` in `ui.rs` when
+  `xdotool` fails on Wayland.
 
 ## [0.44.5] - 2026-12-26
 
@@ -278,7 +286,8 @@ seconds"`), hands-free stage playback controls (`pause`, `play`, `go to
 
 - Initial import of the Darling desktop assistant codebase.
 
-[Unreleased]: https://github.com/kingjethro999/darling/compare/v0.44.5...HEAD
+[Unreleased]: https://github.com/kingjethro999/darling/compare/v0.45.4...HEAD
+[0.45.4]: https://github.com/kingjethro999/darling/compare/v0.44.5...v0.45.4
 [0.44.5]: https://github.com/kingjethro999/darling/compare/v0.33.3...v0.44.5
 [0.33.3]: https://github.com/kingjethro999/darling/compare/v0.29.3...v0.33.3
 [0.29.3]: https://github.com/kingjethro999/darling/compare/v0.27.0...v0.29.3

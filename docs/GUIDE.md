@@ -129,6 +129,7 @@ when Groq is busy.
 | Type                 | Press **/** in the window, or click the bar at the bottom, type, then Enter.            |
 | Dictate into any app | Hold **Ctrl+Alt+Shift+Space**, speak, let go: your words are typed where the cursor is. |
 | Interrupt            | Say "Hey Darling" while it talks, or press **Esc**.                                     |
+| Emergency stop       | Press **Ctrl+Alt+Escape** from anywhere (or tray **Stop**) to cancel immediately.       |
 | Close a picture      | Say "close it", press **Esc**, or click ✕ on the picture or video.                      |
 | Show or hide         | **Ctrl+Alt+D**. Closing the window keeps Darling running in the tray.                   |
 
