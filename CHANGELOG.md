@@ -8,6 +8,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.45.8] - 2026-12-26
+
 ### Changed
 
 - **HUD motion, glass depth, and typography polish**: updated `--ease-out` to
@@ -301,7 +303,8 @@ seconds"`), hands-free stage playback controls (`pause`, `play`, `go to
 
 - Initial import of the Darling desktop assistant codebase.
 
-[Unreleased]: https://github.com/kingjethro999/darling/compare/v0.45.4...HEAD
+[Unreleased]: https://github.com/kingjethro999/darling/compare/v0.45.8...HEAD
+[0.45.8]: https://github.com/kingjethro999/darling/compare/v0.45.4...v0.45.8
 [0.45.4]: https://github.com/kingjethro999/darling/compare/v0.44.5...v0.45.4
 [0.44.5]: https://github.com/kingjethro999/darling/compare/v0.33.3...v0.44.5
 [0.33.3]: https://github.com/kingjethro999/darling/compare/v0.29.3...v0.33.3
