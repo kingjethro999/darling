@@ -138,10 +138,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          path: artifacts
           merge-multiple: true
+      - name: Flatten downloaded artifacts
+        shell: bash
+        run: |
+          find artifacts -mindepth 2 -type f -exec mv -f {} artifacts/ \;
+          find artifacts -mindepth 1 -type d -empty -delete
+          ls -la artifacts
       - name: Checksums
         shell: bash
         run: |
+          cd artifacts
           shopt -s nullglob
           files=(*.deb *.rpm *.AppImage *.tar.gz *-setup.exe *.msi *.dmg)
           [ "${#files[@]}" -gt 0 ] || { echo "No release artifacts found" >&2; exit 1; }
@@ -150,32 +158,35 @@ jobs:
       - name: Extract release notes
         run: python3 scripts/release_notes.py "${GITHUB_REF_NAME}" > release-notes.md
       - name: Generate Tauri updater manifest (when signed)
+        shell: bash
         run: |
           python3 scripts/generate_updater_manifest.py \
-            --dir . \
+            --dir artifacts \
             --tag "${GITHUB_REF_NAME}" \
             --repo "${GITHUB_REPOSITORY}" \
             --notes-file release-notes.md \
-            --out latest.json
+            --out artifacts/latest.json
+          if [ -f artifacts/latest.json ]; then
+            cat artifacts/latest.json
+          fi
       - uses: softprops/action-gh-release@v2
         with:
           body_path: release-notes.md
           generate_release_notes: false
           files: |
-            *.deb
-            *.rpm
-            *.AppImage
-            *.AppImage.sig
-            *.tar.gz
-            *-setup.exe
-            *-setup.exe.sig
-            *.msi
-            *.msi.sig
-            *.dmg
-            *.app.tar.gz
-            *.app.tar.gz.sig
-            latest.json
-            SHA256SUMS
+            artifacts/*.deb
+            artifacts/*.rpm
+            artifacts/*.AppImage
+            artifacts/*.AppImage.sig
+            artifacts/*.tar.gz
+            artifacts/*-setup.exe
+            artifacts/*-setup.exe.sig
+            artifacts/*.msi
+            artifacts/*.msi.sig
+            artifacts/*.dmg
+            artifacts/*.app.tar.gz.sig
+            artifacts/latest.json
+            artifacts/SHA256SUMS
 
   publish-apt-repo:
     needs: build
@@ -202,6 +213,13 @@ jobs:
         with:
           path: incoming
           merge-multiple: true
+      - name: Flatten downloaded packages
+        if: steps.check_gpg.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          find incoming -mindepth 2 -type f -exec mv -f {} incoming/ \;
+          find incoming -mindepth 1 -type d -empty -delete
+          ls -la incoming
       - name: Fetch existing gh-pages APT pool (if present)
         if: steps.check_gpg.outputs.enabled == 'true'
         run: |

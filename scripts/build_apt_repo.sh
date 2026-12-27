@@ -42,9 +42,9 @@ if [ -n "$EXISTING_POOL" ] && [ -d "$EXISTING_POOL" ]; then
   find "$EXISTING_POOL" -maxdepth 1 -name '*.deb' -exec cp -n {} "$OUT_DIR/pool/main/" \;
 fi
 
-shopt -s nullglob
+mapfile -t debs < <(find "$DEBS_DIR" -type f -name '*.deb' | sort)
 copied=0
-for deb in "$DEBS_DIR"/*.deb; do
+for deb in "${debs[@]}"; do
   cp -f "$deb" "$OUT_DIR/pool/main/"
   copied=$((copied + 1))
 done

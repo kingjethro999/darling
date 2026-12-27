@@ -8,7 +8,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.48.6] - 2026-12-26
+## [0.48.7] - 2026-12-26
 
 ### Added
 
@@ -122,6 +122,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Release artifact & APT repo flattening (`release.yml`, `scripts/build_apt_repo.sh`)**:
+  flattened downloaded `actions/upload-artifact@v4` subdirectories before
+  checksum generation, `latest.json` manifest creation, GitHub Release upload,
+  and APT pool indexing.
 - **LLM context compaction, sanitization, overflow & caching (`llm.rs`, `memory.rs`)**:
   fixed single-user-turn `fit_budget` compaction (protects the live assistant
   tool round and deduplicates identical older outputs), added
