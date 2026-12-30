@@ -156,8 +156,12 @@ class CustomSelect {
     this.list.className = "custom-select-list";
     this.list.id = `${select.id}-list`;
     this.list.setAttribute("role", "listbox");
-    const label = select.getAttribute("aria-label") ??
-      select.closest(".field")?.querySelector<HTMLElement>(".label")?.textContent?.trim() ??
+    const label =
+      select.getAttribute("aria-label") ??
+      select
+        .closest(".field")
+        ?.querySelector<HTMLElement>(".label")
+        ?.textContent?.trim() ??
       select.id;
     this.trigger.setAttribute("aria-label", label);
     this.list.setAttribute("aria-label", label);
@@ -170,10 +174,14 @@ class CustomSelect {
     this.render();
 
     this.trigger.addEventListener("click", () => this.setOpen(!this.open));
-    this.trigger.addEventListener("keydown", (event) => this.onTriggerKey(event));
+    this.trigger.addEventListener("keydown", (event) =>
+      this.onTriggerKey(event),
+    );
     this.list.addEventListener("keydown", (event) => this.onListKey(event));
     this.list.addEventListener("click", (event) => {
-      const option = (event.target as HTMLElement).closest<HTMLButtonElement>("[role=option]");
+      const option = (event.target as HTMLElement).closest<HTMLButtonElement>(
+        "[role=option]",
+      );
       if (!option) return;
       this.choose(option.dataset.value ?? "");
     });
@@ -182,32 +190,41 @@ class CustomSelect {
       if (!this.wrapper.contains(event.target as Node)) this.setOpen(false);
     });
     window.addEventListener("resize", () => this.positionList());
-    this.wrapper.closest(".popover")?.addEventListener("scroll", () => this.positionList());
+    this.wrapper
+      .closest(".popover")
+      ?.addEventListener("scroll", () => this.positionList());
   }
 
-  refresh() { this.render(); }
+  refresh() {
+    this.render();
+  }
 
   private render() {
-    const selected = [...this.select.options].find((option) => option.value === this.select.value);
-    this.valueText.textContent = selected?.textContent?.trim() ?? "Choose an option";
+    const selected = [...this.select.options].find(
+      (option) => option.value === this.select.value,
+    );
+    this.valueText.textContent =
+      selected?.textContent?.trim() ?? "Choose an option";
     this.trigger.disabled = this.select.disabled;
-    this.list.replaceChildren(...[...this.select.options].map((option) => {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "custom-select-option";
-      row.setAttribute("role", "option");
-      row.setAttribute("aria-selected", String(option.selected));
-      row.disabled = option.disabled;
-      row.dataset.value = option.value;
-      const check = document.createElement("span");
-      check.className = "custom-select-check";
-      check.setAttribute("aria-hidden", "true");
-      check.textContent = option.selected ? "✓" : "";
-      const label = document.createElement("span");
-      label.textContent = option.textContent?.trim() ?? "";
-      row.append(check, label);
-      return row;
-    }));
+    this.list.replaceChildren(
+      ...[...this.select.options].map((option) => {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "custom-select-option";
+        row.setAttribute("role", "option");
+        row.setAttribute("aria-selected", String(option.selected));
+        row.disabled = option.disabled;
+        row.dataset.value = option.value;
+        const check = document.createElement("span");
+        check.className = "custom-select-check";
+        check.setAttribute("aria-hidden", "true");
+        check.textContent = option.selected ? "✓" : "";
+        const label = document.createElement("span");
+        label.textContent = option.textContent?.trim() ?? "";
+        row.append(check, label);
+        return row;
+      }),
+    );
   }
 
   private setOpen(open: boolean) {
@@ -217,13 +234,18 @@ class CustomSelect {
     if (!open) return;
     this.render();
     this.positionList();
-    this.list.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
+    this.list
+      .querySelector<HTMLButtonElement>('[aria-selected="true"]')
+      ?.focus();
   }
 
   private positionList() {
     if (!this.open) return;
     const rect = this.trigger.getBoundingClientRect();
-    const wanted = Math.min(280, Math.max(96, this.select.options.length * 40 + 8));
+    const wanted = Math.min(
+      280,
+      Math.max(96, this.select.options.length * 40 + 8),
+    );
     const below = window.innerHeight - rect.bottom - 12;
     const above = rect.top - 12;
     const openAbove = below < Math.min(wanted, 200) && above > below;
@@ -231,7 +253,9 @@ class CustomSelect {
     this.list.style.left = `${rect.left}px`;
     this.list.style.width = `${rect.width}px`;
     this.list.style.maxHeight = `${height}px`;
-    this.list.style.top = openAbove ? `${Math.max(8, rect.top - height - 4)}px` : `${rect.bottom + 4}px`;
+    this.list.style.top = openAbove
+      ? `${Math.max(8, rect.top - height - 4)}px`
+      : `${rect.bottom + 4}px`;
   }
 
   private choose(value: string) {
@@ -244,18 +268,32 @@ class CustomSelect {
   }
 
   private onTriggerKey(event: KeyboardEvent) {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === " ") {
+    if (
+      event.key === "ArrowDown" ||
+      event.key === "ArrowUp" ||
+      event.key === " "
+    ) {
       event.preventDefault();
       this.setOpen(true);
-      if (event.key === "ArrowUp") this.list.querySelector<HTMLButtonElement>("[role=option]:last-child")?.focus();
+      if (event.key === "ArrowUp")
+        this.list
+          .querySelector<HTMLButtonElement>("[role=option]:last-child")
+          ?.focus();
     }
   }
 
   private onListKey(event: KeyboardEvent) {
-    const options = [...this.list.querySelectorAll<HTMLButtonElement>("[role=option]:not(:disabled)")];
-    const current = options.indexOf(document.activeElement as HTMLButtonElement);
+    const options = [
+      ...this.list.querySelectorAll<HTMLButtonElement>(
+        "[role=option]:not(:disabled)",
+      ),
+    ];
+    const current = options.indexOf(
+      document.activeElement as HTMLButtonElement,
+    );
     let next = current;
-    if (event.key === "ArrowDown") next = Math.min(options.length - 1, current + 1);
+    if (event.key === "ArrowDown")
+      next = Math.min(options.length - 1, current + 1);
     else if (event.key === "ArrowUp") next = Math.max(0, current - 1);
     else if (event.key === "Home") next = 0;
     else if (event.key === "End") next = options.length - 1;
@@ -279,14 +317,18 @@ class CustomSelect {
 
 const customSelects = new Map<string, CustomSelect>();
 function installCustomSelects() {
-  document.querySelectorAll<HTMLSelectElement>(".popover select").forEach((select) => {
-    customSelects.set(select.id, new CustomSelect(select));
-  });
+  document
+    .querySelectorAll<HTMLSelectElement>(".popover select")
+    .forEach((select) => {
+      customSelects.set(select.id, new CustomSelect(select));
+    });
 }
 
 const appearanceSelect = $<HTMLSelectElement>("#set-appearance");
 const savedAppearance = localStorage.getItem("darling.appearance");
-appearanceSelect.value = ["system", "light", "dark"].includes(savedAppearance ?? "")
+appearanceSelect.value = ["system", "light", "dark"].includes(
+  savedAppearance ?? "",
+)
   ? savedAppearance!
   : "system";
 if (appearanceSelect.value === "system")
@@ -294,7 +336,8 @@ if (appearanceSelect.value === "system")
 else document.documentElement.dataset.appearance = appearanceSelect.value;
 appearanceSelect.addEventListener("change", () => {
   const value = appearanceSelect.value;
-  if (value === "system") document.documentElement.removeAttribute("data-appearance");
+  if (value === "system")
+    document.documentElement.removeAttribute("data-appearance");
   else document.documentElement.dataset.appearance = value;
   localStorage.setItem("darling.appearance", value);
 });
@@ -2255,7 +2298,8 @@ function renderChoices(choices: string[]) {
 }
 
 function presentConfirm(req: ConfirmReq, keepScrim: boolean) {
-  if (!activeConfirm) confirmReturnFocus = document.activeElement as HTMLElement;
+  if (!activeConfirm)
+    confirmReturnFocus = document.activeElement as HTMLElement;
   activeConfirm = req;
   const asking = req.choices !== undefined;
   ui.confirming = true;
@@ -2402,7 +2446,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Tab") {
     const focusable = Array.from(
       sheet.querySelectorAll<HTMLElement>(
-        'button:not(:disabled), input:not(:disabled), summary',
+        "button:not(:disabled), input:not(:disabled), summary",
       ),
     ).filter((el) => !el.closest("[hidden]") && el.offsetParent !== null);
     const first = focusable[0];
@@ -2507,7 +2551,8 @@ async function firstScreens(p: Prefs) {
 }
 
 function applyDesignPreview(p: Prefs, scenario: string | null): Prefs {
-  if (location.hostname !== "127.0.0.1" && location.hostname !== "localhost") return p;
+  if (location.hostname !== "127.0.0.1" && location.hostname !== "localhost")
+    return p;
   if (!scenario) return p;
   const previewPrefs = { ...p, onboarded: true, admin: true };
   const appearance = new URLSearchParams(location.search).get("appearance");
@@ -2597,7 +2642,9 @@ installCustomSelects();
 (async () => {
   try {
     const p = await backend.invoke<Prefs>("get_prefs");
-    const scenario = new URLSearchParams(location.search).get("darling-preview");
+    const scenario = new URLSearchParams(location.search).get(
+      "darling-preview",
+    );
     applyPrefs(applyDesignPreview(p, scenario));
     requestAnimationFrame(() => {
       requestAnimationFrame(() => void backend.invoke("ui_ready"));

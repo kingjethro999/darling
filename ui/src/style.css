@@ -2143,9 +2143,18 @@ kbd {
   transform-origin: 50% 0;
   box-sizing: border-box;
 }
-.popover > * { min-width: 0; }
-.popover .segmented { width: 100%; box-sizing: border-box; }
-.popover .segmented button { min-width: 0; padding-inline: 8px; font-size: 13px; }
+.popover > * {
+  min-width: 0;
+}
+.popover .segmented {
+  width: 100%;
+  box-sizing: border-box;
+}
+.popover .segmented button {
+  min-width: 0;
+  padding-inline: 8px;
+  font-size: 13px;
+}
 
 .custom-select {
   position: relative;
@@ -2179,7 +2188,9 @@ kbd {
   font: 400 var(--type-body)/var(--line-body) var(--font-interface);
   cursor: default;
 }
-.custom-select-trigger:hover { border-color: var(--line-strong); }
+.custom-select-trigger:hover {
+  border-color: var(--line-strong);
+}
 .custom-select-trigger:focus-visible,
 .custom-select-option:focus-visible {
   outline: 2px solid var(--accent-fill);
@@ -2201,7 +2212,7 @@ kbd {
   border-right: 1.5px solid currentColor;
   border-bottom: 1.5px solid currentColor;
   transform: rotate(45deg) translateY(-2px);
-  opacity: .72;
+  opacity: 0.72;
 }
 .custom-select-list {
   position: fixed;
@@ -2215,7 +2226,9 @@ kbd {
   background: var(--content-bg);
   box-shadow: var(--shadow-sheet);
 }
-.custom-select-list[hidden] { display: none; }
+.custom-select-list[hidden] {
+  display: none;
+}
 .custom-select-option {
   width: 100%;
   min-height: 36px;
@@ -2233,7 +2246,9 @@ kbd {
 .custom-select-option[aria-selected="true"] {
   background: var(--accent-soft);
 }
-.custom-select-option[aria-selected="true"] { color: var(--accent-fill); }
+.custom-select-option[aria-selected="true"] {
+  color: var(--accent-fill);
+}
 .custom-select-check {
   width: 14px;
   flex: none;
@@ -2879,7 +2894,9 @@ kbd {
 .app {
   --left-base: var(--sidebar-system);
   --right-base: var(--sidebar-activity);
-  grid-template-rows: var(--titlebar-height) minmax(0, 1fr) var(--command-row-height);
+  grid-template-rows: var(--titlebar-height) minmax(0, 1fr) var(
+      --command-row-height
+    );
   grid-template-areas:
     "top top top"
     "left stage right"
@@ -3116,7 +3133,9 @@ kbd {
   background: var(--amber-soft);
   font-weight: 700;
 }
-.approval-copy { min-width: 0; }
+.approval-copy {
+  min-width: 0;
+}
 .sheet-grab {
   display: none;
 }
@@ -3130,7 +3149,9 @@ kbd {
   font: 400 var(--type-body)/var(--line-body) var(--font-interface);
 }
 .sheet.question .approval-icon,
-.sheet.question .approval-note { display: none; }
+.sheet.question .approval-note {
+  display: none;
+}
 .approval-details {
   margin-top: var(--space-3);
   color: var(--secondary-label);
