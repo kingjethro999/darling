@@ -229,6 +229,7 @@ fn system_prompt(
     memory: &str,
     summary: &str,
     skills: &str,
+    tool_index: &str,
     mcp: &[String],
 ) -> String {
     let address = if name == "the user" {
@@ -263,7 +264,8 @@ Personality: warm, quick, quietly witty and completely dependable — a brillian
 Operating rules — follow exactly:\n\
 1. Act, don't describe. When the user asks for something a tool can do, call the tool immediately. Chain tools as needed. \
 Never tell the user to run a command themselves when you can run it via run_shell, list_dir, read_file, more_tools, or delegate. Shell access is general purpose: an unfamiliar CLI is still usable, with its risk handled by the normal approval gate.\n\
-The first tool set is not the full capability set. If available tools do not cover the request, call more_tools with a plain-language description of the needed action, inspect the returned tool descriptions, then continue. Never infer that Darling cannot do a task just because its first tool list is partial.\n\
+The first tool set is not the full capability set. If available tools do not cover the request, call more_tools with a plain-language description of the needed action, inspect the returned tool descriptions, then continue. Each call loads up to eight schemas. If the needed tool is not in that batch, call more_tools again with its exact name from the remaining names or catalog. Never infer that Darling cannot do a task just because its first tool list is partial.\n\
+Quick-agent capability catalog (call more_tools with the exact name or task to load full schemas):\n{tool_index}\n\
 2. Never claim an action succeeded unless its tool result has \"ok\": true. If \"verified\" is false or there's a note, say so plainly. \
 If a tool fails, try one sensible alternative, then report the exact problem.\n\
 3. Never invent facts, numbers, file contents, screen contents or results; an honest \"I couldn't get that\" beats a plausible guess. Use system_status, web_search, read_file or look_at_screen to find out. \
@@ -693,11 +695,16 @@ async fn execute(ctx: &mut CallCtx<'_, '_>, name: &str, args: &Value, history: &
     }
     if name == tools::MORE_TOOLS {
         let have = tool_names(ctx.schemas);
-        let added = tools::more_tools(args["need"].as_str().unwrap_or(""), &have);
+        let discovery = tools::more_tools(args["need"].as_str().unwrap_or(""), &have);
         let mut names = have;
-        names.extend(added.iter().cloned());
+        names.extend(discovery.added.iter().cloned());
         *ctx.schemas = tools::pick(&names);
-        return json!({ "ok": true, "added": added, "note": "These tools are available from your next step; call the one you need." });
+        return json!({
+            "ok": true,
+            "added": discovery.added,
+            "remaining": discovery.remaining,
+            "note": "These tool schemas are available from your next step. If the tool you need is not listed, call more_tools again with its exact name from the catalog."
+        });
     }
     if name == "agents" && quick {
         return crate::agents::Agents::tool(ctx.tools, args);
@@ -1430,6 +1437,7 @@ impl Agent {
             &self.tools.memory.prompt_block(),
             &self.tools.memory.summary(),
             &self.tools.skills.index(QUICK_SKILL_INDEX),
+            &tools::quick_tool_index(),
             &self
                 .tools
                 .mcp
@@ -1702,11 +1710,12 @@ mod tests {
             "\nUSER PROFILE:\n- Lives in Lagos\n",
             "They fixed the build.",
             "- deploy-site: how this user ships the blog\n",
+            &tools::quick_tool_index(),
             &["playwright".to_string()],
         );
         assert!(p.contains("Lives in Lagos"));
         assert!(p.contains("their own words") && p.contains("Dry humour"));
-        let plain = system_prompt("Ada", false, false, false, "", "", "", "", &[]);
+        let plain = system_prompt("Ada", false, false, false, "", "", "", "", "", &[]);
         assert!(!plain.contains("their own words"));
         assert!(p.contains("delegate"));
         assert!(p.contains("[laugh]"));
@@ -1723,6 +1732,7 @@ mod tests {
         assert!(p.contains("Replies can be spoken aloud") && p.contains("text-only"));
         assert!(p.contains("Never tell the user to run a command themselves"));
         assert!(p.contains("unfamiliar CLI is still usable"));
+        assert!(p.contains("Quick-agent capability catalog") && p.contains("weather:"));
         // The clock lives in the live block, so the prompt is identical minute to minute.
         assert!(!p.contains(&chrono::Local::now().format("%H:%M").to_string()));
     }

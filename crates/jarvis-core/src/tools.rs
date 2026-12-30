@@ -405,12 +405,12 @@ pub fn schemas() -> Value {
         ),
         f(
             "set_uncensored",
-            "Turn Uncensored mode on or off (uses only uncensored providers while on).",
+            "Turn Uncensored mode on or off; switch to uncensored providers such as OpenUncensored, Venice or NoTrack.",
             json!({"type":"object","properties":{"on":{"type":"boolean"}},"required":["on"]})
         ),
         f(
             "power",
-            "Lock, turn the screen off (any key or mouse wakes it), suspend, logout, reboot or shutdown.",
+            "Lock, blank or turn the monitor/display screen off (any key or mouse wakes it), suspend, logout, reboot or shutdown.",
             json!({"type":"object","properties":{"action":{"type":"string","enum":["lock","screen_off","suspend","logout","reboot","shutdown"]}},"required":["action"]})
         ),
         f(
@@ -470,17 +470,17 @@ pub fn schemas() -> Value {
         ),
         f(
             "show",
-            "Show/play media inside Darling (side panels collapse) or control it: pause, play, seek (position e.g. \"59:02\"), skip, rewind, mute, unmute, speed, fullscreen, close.",
+            "Show or play a video, picture, song or other media inside Darling (side panels collapse), or control it: pause, play, seek (position e.g. \"59:02\"), skip, rewind, mute, unmute, speed, fullscreen, close.",
             json!({"type":"object","properties":{"path":{"type":"string"},"title":{"type":"string"},"caption":{"type":"string"},"start":{"type":["number","string"],"description":"seconds or \"59:02\""},"position":{"type":"string","description":"e.g. \"59:02\" or \"1:02:15\""},"delta":{"type":"number","description":"seconds to skip/rewind"},"speed":{"type":"number","description":"0.25–4.0"},"action":{"type":"string","enum":["show","close","pause","play","seek","skip","rewind","mute","unmute","speed","fullscreen"]}}})
         ),
         f(
             "find_media",
-            "Find the user's videos, music or pictures by name in folders and drives (supports season/episode). TV episodes come newest first unless filtered.",
+            "Find the user's videos, music, songs, pictures or photos by name in folders and drives (supports season/episode). TV episodes come newest first unless filtered.",
             json!({"type":"object","properties":{"query":{"type":"string","description":"words of the name, e.g. game of thrones"},"kind":{"type":"string","enum":["video","audio","image"]},"season":{"type":"number"},"episode":{"type":"number"}},"required":["query"]})
         ),
         f(
             "make_image",
-            "Create or edit a picture (opens inside Darling). Pass reference_images (paths or \"current\") to edit/keep characters via OpenUncensored. Saved in Pictures/Darling.",
+            "Create or draw an image, picture, logo or illustration, or edit a picture (opens inside Darling). Pass reference_images (paths or \"current\") to edit/keep characters via OpenUncensored. Saved in Pictures/Darling.",
             json!({"type":"object","properties":{"prompt":{"type":"string"},"aspect":{"type":"string","description":"e.g. 1:1, 16:9, 9:16"},"reference_images":{"type":"array","items":{"type":"string"},"description":"paths or \"current\""},"model":{"type":"string"}},"required":["prompt"]})
         ),
         f(
@@ -525,7 +525,7 @@ pub fn quick_schemas() -> Value {
             ),
             f(
                 "dispatch",
-                "Run independent parts in parallel (max 6); background=true returns a job id.",
+                "Compare or research independent parts in parallel (max 6); background=true returns a job id.",
                 json!({"type":"object","properties":{"background":{"type":"boolean"},"tasks":{"type":"array","items":{"type":"object","properties":{"goal":{"type":"string"},"context":{"type":"string"},"kind":{"type":"string","enum":["research","code","files","media","review","plan","general"]},"timeout_sec":{"type":"number"}},"required":["goal"]}}},"required":["tasks"]}),
             ),
             f(
@@ -550,7 +550,7 @@ pub fn quick_schemas() -> Value {
             ),
             f(
                 MORE_TOOLS,
-                "Get tools you don't have yet (files, shell, apps, power, network…). Say what you need to do.",
+                "Load additional tool schemas by exact name from the built-in capability catalog or by describing the task in plain language.",
                 json!({"type":"object","properties":{"need":{"type":"string"}},"required":["need"]}),
             ),
             crate::checklist::schema(),
@@ -561,6 +561,13 @@ pub fn quick_schemas() -> Value {
 }
 
 pub const MORE_TOOLS: &str = "more_tools";
+const MORE_TOOLS_BATCH: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolDiscovery {
+    pub added: Vec<String>,
+    pub remaining: Vec<String>,
+}
 
 /// Sent on every quick request: enough for conversation, the desktop, the web and memory.
 const CORE: &[&str] = &[
@@ -593,468 +600,6 @@ const CORE: &[&str] = &[
     MORE_TOOLS,
 ];
 
-/// Tool groups added when the request mentions them (isair's keyword router). Single
-/// words match at the start of a word ("install" matches "installing"); phrases match
-/// anywhere.
-const GROUPS: &[(&[&str], &[&str])] = &[
-    (
-        &["list_dir", "read_file", "write_file", "open_path"],
-        &[
-            "file",
-            "folder",
-            "director",
-            "document",
-            "desktop",
-            "download",
-            "picture",
-            "music",
-            "video",
-            "note",
-            "save",
-            "write",
-            "read",
-            "open",
-            "path",
-            "txt",
-            "pdf",
-            "csv",
-            "json",
-            "~/",
-            "/home",
-            ":\\",
-            "project",
-            "repo",
-            "code",
-            "codebase",
-            "software",
-            "workspace",
-            "pc",
-            "computer",
-        ],
-    ),
-    (
-        &["run_shell", "processes", "kill_process", "find_apps"],
-        &[
-            "run",
-            "command",
-            "terminal",
-            "shell",
-            "install",
-            "uninstall",
-            "update",
-            "upgrade",
-            "package",
-            "apt",
-            "winget",
-            "process",
-            "kill",
-            "running",
-            "git",
-            "gh",
-            "github",
-            "cli",
-            "repo",
-            "project",
-            "oss",
-            "open source",
-            "open-source",
-            "software",
-            "codebase",
-            "pc",
-            "computer",
-            "npm",
-            "cargo",
-            "python",
-            "docker",
-            "service",
-            "port",
-            "disk",
-            "space",
-            "script",
-            "build",
-            "apps",
-            "program",
-            "slow",
-            "cpu",
-            "ram",
-        ],
-    ),
-    (
-        &["network", "power", "set_brightness"],
-        &[
-            "wifi",
-            "wi-fi",
-            "bluetooth",
-            "internet",
-            "network",
-            "shutdown",
-            "shut down",
-            "reboot",
-            "restart",
-            "lock",
-            "suspend",
-            "sleep",
-            "log out",
-            "logout",
-            "brightness",
-            "bright",
-            "dim",
-            "screen",
-            "display",
-            "monitor",
-            "blank",
-        ],
-    ),
-    (
-        &["clipboard", "notify", "take_screenshot", "set_voice"],
-        &[
-            "clipboard",
-            "copy",
-            "paste",
-            "copied",
-            "notif",
-            "screenshot",
-            "capture",
-            "voice",
-            "sound like",
-            "speak",
-        ],
-    ),
-    (
-        &["weather"],
-        &[
-            "weather",
-            "rain",
-            "temperature",
-            "forecast",
-            "sunny",
-            "cold",
-            "hot outside",
-            "umbrella",
-            "snow",
-            "wind",
-            "humid",
-            "degrees",
-            "time in",
-            "time is it in",
-            "sunrise",
-            "sunset",
-        ],
-    ),
-    (
-        &["calendar"],
-        &[
-            "calendar",
-            "meeting",
-            "appointment",
-            "agenda",
-            "am i busy",
-            "am i free",
-            "free on",
-            "what do i have",
-            "plans",
-            "event",
-            "schedule",
-        ],
-    ),
-    (
-        &["focus"],
-        &[
-            "focus",
-            "concentrate",
-            "distract",
-            "pomodoro",
-            "deep work",
-            "stay on task",
-            "keep me on track",
-        ],
-    ),
-    (
-        &["notes"],
-        &[
-            "note",
-            "jot",
-            "write down",
-            "write this down",
-            "journal",
-            "diary",
-            "obsidian",
-            "vault",
-            "notebook",
-        ],
-    ),
-    (
-        &["shortcuts"],
-        &[
-            "shortcut",
-            "when i say",
-            "whenever i say",
-            "if i say",
-            "routine",
-            "macro",
-            "command for",
-        ],
-    ),
-    (
-        &["guide"],
-        &[
-            "how do i",
-            "how to",
-            "how can i",
-            "what can you",
-            "can you do",
-            "help",
-            "setup",
-            "set up",
-            "guide",
-            "tutorial",
-            "settings",
-            "darling",
-            "wake word",
-            "your key",
-            "api key",
-            "not working",
-            "doesn't work",
-            "uninstall",
-            "shortcut",
-            "hotkey",
-        ],
-    ),
-    (
-        &["email"],
-        &["email", "e-mail", "mail", "gmail", "inbox", "send"],
-    ),
-    (
-        &["set_uncensored"],
-        &[
-            "uncensored",
-            "venice",
-            "notrack",
-            "unfiltered",
-            "no filter",
-            "apisfreellm",
-        ],
-    ),
-    (
-        &["undo", "list_dir", "read_file"],
-        &[
-            "undo",
-            "revert",
-            "roll back",
-            "rollback",
-            "put it back",
-            "put back",
-            "change it back",
-            "restore",
-        ],
-    ),
-    (
-        &["cloud"],
-        &["upload", "cloud", "cloudinary", "share", "storage", "link"],
-    ),
-    (
-        &["process"],
-        &[
-            "server",
-            "process",
-            "localhost",
-            "port",
-            "background",
-            "logs",
-            "watch",
-            "npm run",
-            "dev ",
-        ],
-    ),
-    (
-        &["checklist"],
-        &[
-            "step",
-            "checklist",
-            "then",
-            "after that",
-            "and also",
-            "first",
-            "finally",
-            "set up",
-            "setup",
-            "install",
-            "migrate",
-            "upgrade",
-        ],
-    ),
-    (
-        &["dispatch"],
-        &[
-            "compare",
-            "comparison",
-            "versus",
-            " vs ",
-            "research",
-            "look into",
-            "find out",
-            "both",
-            "each of",
-            "all of",
-            "several",
-            "at the same time",
-            "in parallel",
-            "simultaneous",
-            "and also",
-            "meanwhile",
-        ],
-    ),
-    (
-        &["show", "find_media"],
-        &[
-            "play",
-            "sing",
-            "lullaby",
-            "show me",
-            "open the picture",
-            "open the photo",
-            "photo",
-            "picture",
-            "image",
-            "music",
-            "season",
-            "seek",
-            "rewind",
-            "fast forward",
-            "go to",
-            "jump to",
-            "fullscreen",
-            "playback speed",
-            "close the video",
-            "close the picture",
-            "stop the video",
-        ],
-    ),
-    (
-        &["edit_media"],
-        &[
-            "crop",
-            "resize",
-            "trim",
-            "cut the video",
-            "rotate",
-            "flip",
-            "grayscale",
-            "black and white",
-            "blur",
-            "sharpen",
-            "brightness",
-            "contrast",
-            "ffmpeg",
-            "to gif",
-            "make a gif",
-            "extract frame",
-            "screenshot from video",
-            "extract audio",
-            "convert",
-            "edit the photo",
-            "edit the image",
-            "edit the picture",
-            "edit the video",
-        ],
-    ),
-    (
-        &["make_video"],
-        &[
-            "animate",
-            "make a video",
-            "image to video",
-            "generate a video",
-            "turn this image into a video",
-            "turn this picture into a video",
-            "make it move",
-            "video from",
-        ],
-    ),
-    (
-        &["make_image"],
-        &[
-            "image",
-            "picture",
-            "logo",
-            "draw",
-            "illustrat",
-            "poster",
-            "icon",
-            "wallpaper",
-            "artwork",
-            "sketch",
-            "photo of",
-            "design a",
-            "design me",
-            "generate a",
-            "banner",
-            "flyer",
-        ],
-    ),
-    (
-        &["inspect_media", "find_media", "show"],
-        &[
-            "video",
-            "episode",
-            "movie",
-            "film",
-            "clip",
-            "audio",
-            "recording",
-            "podcast",
-            "song",
-            "watch",
-            "listen",
-            "transcri",
-            "subtitle",
-            "quantum",
-            "qubit",
-            "resonator",
-            "rabi",
-            "ramsey",
-        ],
-    ),
-    (
-        &["translate"],
-        &[
-            "translat",
-            "language",
-            "in french",
-            "in spanish",
-            "in german",
-            "in chinese",
-            "in japanese",
-            "in arabic",
-        ],
-    ),
-    (
-        &["predict", "list_dir"],
-        &[
-            "predict",
-            "churn",
-            "classif",
-            "regression",
-            "csv",
-            "spreadsheet",
-            "which customers",
-            "likely to",
-            "estimate the",
-        ],
-    ),
-    (
-        &["agents"],
-        &[
-            "background",
-            "agent",
-            "meanwhile",
-            "while i",
-            "in parallel",
-            "keep working",
-        ],
-    ),
-];
-
 fn words_of(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !(c.is_alphanumeric() || c == '-'))
@@ -1063,54 +608,62 @@ fn words_of(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn mentions(text: &str, words: &[String], trigger: &str) -> bool {
-    if trigger.contains(' ') || !trigger.chars().all(|c| c.is_alphanumeric() || c == '-') {
-        text.contains(trigger)
-    } else {
-        words.iter().any(|w| w.starts_with(trigger))
-    }
-}
-
 /// Requests longer than this (characters) also get `dispatch` and `checklist`.
 const LONG_REQUEST: usize = 140;
 
-/// Names of the tools to send for this request: the everyday set, matching specialist
-/// groups, and every tool already called in history. Keep shell and project inspection
-/// tools in the everyday set so unfamiliar CLI and project tasks do not depend on matching
-/// a hand-maintained keyword list.
+/// Names of the everyday tools to send initially, the long-task helpers when useful,
+/// and every tool already called in history. Specialist schemas are selected through
+/// `more_tools` from the generated catalog in the system prompt, not keyword allowlists.
 pub fn route(text: &str, history: &[Value]) -> Vec<String> {
-    let lower = text.to_lowercase();
-    let words = words_of(text);
     let mut names: Vec<String> = CORE.iter().map(|s| s.to_string()).collect();
-    let mut add = |n: &str| {
-        if !names.iter().any(|x| x == n) {
-            names.push(n.to_string());
+    let mut add = |name: &str| {
+        if !names.iter().any(|existing| existing == name) {
+            names.push(name.to_string());
         }
     };
-    for (tools, triggers) in GROUPS {
-        if triggers.iter().any(|t| mentions(&lower, &words, t)) {
-            tools.iter().for_each(|t| add(t));
-        }
-    }
-    // A long request usually has parts that can run side by side, and several steps.
-    if lower.chars().count() > LONG_REQUEST {
+    if text.chars().count() > LONG_REQUEST {
         add("dispatch");
         add("checklist");
     }
-    for m in history {
-        for c in m["tool_calls"].as_array().into_iter().flatten() {
-            if let Some(n) = c["function"]["name"].as_str() {
-                add(n);
+    for message in history {
+        for call in message["tool_calls"].as_array().into_iter().flatten() {
+            if let Some(name) = call["function"]["name"].as_str() {
+                add(name);
             }
         }
     }
     let known = quick_schemas();
-    names.retain(|n| {
+    names.retain(|name| {
         known
             .as_array()
-            .is_some_and(|a| a.iter().any(|t| t["function"]["name"] == *n.as_str()))
+            .is_some_and(|all| all.iter().any(|tool| tool["function"]["name"] == *name))
     });
     names
+}
+
+/// A compact index generated from every built-in tool schema exposed to the quick agent.
+/// This gives the model a map of capabilities without paying for every full argument schema.
+pub fn quick_tool_index() -> String {
+    quick_schemas()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| {
+            let function = &tool["function"];
+            let name = function["name"].as_str()?;
+            let description = function["description"].as_str().unwrap_or("");
+            let summary: String = description
+                .split(['\n', '.'])
+                .next()
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(88)
+                .collect();
+            Some(format!("{name}: {summary}"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The quick schemas restricted to `names`, in catalogue order.
@@ -1130,9 +683,11 @@ pub fn pick(names: &[String]) -> Value {
     )
 }
 
-/// `more_tools`: the tools (not yet in `have`) that fit what the model says it needs.
-/// When nothing matches, return the complete remaining catalog so the model is never stuck.
-pub fn more_tools(need: &str, have: &[String]) -> Vec<String> {
+/// `more_tools`: find missing tools using their names and generated descriptions. The model
+/// can also pass an exact tool name from `quick_tool_index`. Return at most one schema batch
+/// so broad discovery cannot exceed a small model's context window, plus the remaining names
+/// so the model can request any additional tool it needs.
+pub fn more_tools(need: &str, have: &[String]) -> ToolDiscovery {
     let lower = need.to_lowercase();
     let words = words_of(need);
     let all = quick_schemas();
@@ -1140,43 +695,55 @@ pub fn more_tools(need: &str, have: &[String]) -> Vec<String> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|t| {
-            let n = t["function"]["name"].as_str()?;
-            (!have.iter().any(|h| h == n)).then(|| {
+        .filter_map(|tool| {
+            let name = tool["function"]["name"].as_str()?;
+            (!have.iter().any(|existing| existing == name)).then(|| {
                 (
-                    n.to_string(),
+                    name.to_string(),
                     format!(
-                        "{n} {}",
-                        t["function"]["description"].as_str().unwrap_or("")
+                        "{name} {}",
+                        tool["function"]["description"].as_str().unwrap_or("")
                     )
                     .to_lowercase(),
                 )
             })
         })
         .collect();
-    let mut hits: Vec<String> = vec![];
-    for (tools, triggers) in GROUPS {
-        if triggers.iter().any(|t| mentions(&lower, &words, t)) {
-            for t in tools.iter() {
-                if missing.iter().any(|(n, _)| n == t) && !hits.iter().any(|h| h == t) {
-                    hits.push(t.to_string());
-                }
-            }
-        }
-    }
-    for (n, hay) in &missing {
-        let score = words
+    let mut ranked: Vec<(usize, String)> = missing
+        .iter()
+        .map(|(name, description)| {
+            let score = if lower.split_whitespace().any(|part| part == name) {
+                usize::MAX
+            } else {
+                words
+                    .iter()
+                    .filter(|word| word.len() > 3 && description.contains(word.as_str()))
+                    .count()
+            };
+            (score, name.clone())
+        })
+        .filter(|(score, _)| *score > 0)
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let added: Vec<String> = if ranked.is_empty() {
+        missing
             .iter()
-            .filter(|w| w.len() > 3 && hay.contains(w.as_str()))
-            .count();
-        if score > 0 && !hits.contains(n) {
-            hits.push(n.clone());
-        }
-    }
-    if hits.is_empty() {
-        return missing.into_iter().map(|(n, _)| n).collect();
-    }
-    hits
+            .take(MORE_TOOLS_BATCH)
+            .map(|(name, _)| name.clone())
+            .collect()
+    } else {
+        ranked
+            .into_iter()
+            .take(MORE_TOOLS_BATCH)
+            .map(|(_, name)| name)
+            .collect()
+    };
+    let remaining = missing
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| !added.contains(name))
+        .collect();
+    ToolDiscovery { added, remaining }
 }
 
 /// The deep team's tools: everything in [`schemas`] plus coding, skills and MCP.
@@ -5506,9 +5073,7 @@ mod tests {
         }
     }
 
-    /// Tool schemas ride along on every request; keep them small enough for free-tier token limits.
-    /// Tool schemas ride along on every request; the routed core set must stay small
-    /// enough for free-tier token limits (Groq's ~5.5k prompt budget).
+    /// Keep the initial tool set small enough for free-tier prompt budgets.
     #[test]
     fn schemas_fit_token_budget() {
         let chars = pick(&route("hello there", &[])).to_string().len();
@@ -5521,15 +5086,30 @@ mod tests {
     }
 
     #[test]
-    fn undo_requests_get_the_undo_tool() {
-        assert!(route("undo that", &[]).contains(&"undo".to_string()));
-        assert!(route("put it back the way it was", &[]).contains(&"undo".to_string()));
-        assert!(!route("what's the time", &[]).contains(&"undo".to_string()));
+    fn undo_is_available_through_tool_discovery() {
+        let core = route("undo that", &[]);
+        assert!(
+            more_tools("undo", &core)
+                .added
+                .contains(&"undo".to_string())
+        );
+        assert!(
+            more_tools("put it back the way it was", &core)
+                .added
+                .contains(&"undo".to_string())
+        );
     }
 
     #[test]
-    fn specialist_requests_get_their_tools() {
-        let has = |text: &str, tool: &str| route(text, &[]).iter().any(|t| t == tool);
+    fn specialist_requests_discover_their_tools() {
+        let has = |text: &str, tool: &str| {
+            let core = route(text, &[]);
+            core.iter().any(|name| name == tool)
+                || more_tools(text, &core)
+                    .added
+                    .iter()
+                    .any(|name| name == tool)
+        };
         assert!(has("make me a logo for my restaurant Ember", "make_image"));
         assert!(has("draw a cat wearing a crown", "make_image"));
         assert!(has(
@@ -5580,7 +5160,7 @@ mod tests {
     }
 
     #[test]
-    fn router_adds_groups_history_and_more_tools() {
+    fn router_keeps_core_and_history_tools_and_discovers_more() {
         let core = route("what's the weather in Lagos", &[]);
         assert!(core.contains(&"web_search".into()) && core.contains(&MORE_TOOLS.into()));
         assert!(core.contains(&"run_shell".into()) && core.contains(&"read_file".into()));
@@ -5593,17 +5173,19 @@ mod tests {
         ];
         assert!(route("and the other one", &hist).contains(&"kill_process".into()));
         let more = more_tools("I need to turn off bluetooth", &core);
-        assert!(more.contains(&"network".into()));
-        assert!(!more.contains(&"web_search".into()));
-        // Nothing matches: everything missing comes back, never an empty dead end.
+        assert!(more.added.contains(&"network".into()));
+        assert!(!more.added.contains(&"web_search".into()));
+        // Nothing matches: a bounded batch comes back with remaining names for another lookup.
         let all = more_tools("zzzz", &core);
-        assert!(all.contains(&"run_shell".into()) && all.contains(&"power".into()));
+        assert_eq!(all.added.len(), MORE_TOOLS_BATCH);
+        assert!(!all.remaining.is_empty());
+        assert!(all.added.iter().all(|name| !core.contains(name)));
         let picked = pick(&core);
         assert_eq!(picked.as_array().unwrap().len(), core.len());
     }
 
     #[test]
-    fn projects_github_and_singing_route_tools() {
+    fn project_tools_are_core_and_specialists_are_discoverable() {
         let pc = route(
             "understand my pc, projects etc, tell me the kind of person you think i am",
             &[],
@@ -5618,10 +5200,14 @@ mod tests {
         for t in ["run_shell", "list_dir"] {
             assert!(gh.contains(&t.into()), "gh missing {t}: {gh:?}");
         }
-        let sing = route("sing me a song", &[]);
-        for t in ["show", "find_media"] {
-            assert!(sing.contains(&t.into()), "sing missing {t}: {sing:?}");
+        let catalog = quick_tool_index();
+        for name in ["find_media", "show", "power", "translate", "make_image"] {
+            assert!(catalog.contains(name), "catalog missing {name}");
         }
+        let core = route("sing me a song", &[]);
+        let discovered = more_tools("sing me a song", &core);
+        assert!(discovered.added.contains(&"show".into()));
+        assert!(discovered.added.contains(&"find_media".into()));
     }
 
     #[test]
@@ -5691,9 +5277,24 @@ mod tests {
 
     #[test]
     fn uncensored_toggle_routes_only_on_request() {
-        assert!(route("turn on uncensored mode", &[]).contains(&"set_uncensored".to_string()));
-        assert!(route("switch to venice", &[]).contains(&"set_uncensored".to_string()));
-        assert!(!route("what's the weather", &[]).contains(&"set_uncensored".to_string()));
+        let core = route("turn on uncensored mode", &[]);
+        assert!(
+            more_tools("turn on uncensored mode", &core)
+                .added
+                .contains(&"set_uncensored".to_string())
+        );
+        let core = route("switch to venice", &[]);
+        assert!(
+            more_tools("switch to venice", &core)
+                .added
+                .contains(&"set_uncensored".to_string())
+        );
+        let core = route("what's the weather", &[]);
+        assert!(
+            !more_tools("what's the weather", &core)
+                .added
+                .contains(&"set_uncensored".to_string())
+        );
     }
 
     #[test]
@@ -5709,8 +5310,18 @@ mod tests {
 
     #[test]
     fn power_routes_on_screen_off_phrasing() {
-        assert!(route("please blank my monitor", &[]).contains(&"power".to_string()));
-        assert!(route("turn the display off for a bit", &[]).contains(&"power".to_string()));
+        let core = route("please blank my monitor", &[]);
+        assert!(
+            more_tools("please blank my monitor", &core)
+                .added
+                .contains(&"power".to_string())
+        );
+        let core = route("turn the display off for a bit", &[]);
+        assert!(
+            more_tools("turn the display off for a bit", &core)
+                .added
+                .contains(&"power".to_string())
+        );
     }
 
     #[test]

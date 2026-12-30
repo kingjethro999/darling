@@ -171,6 +171,41 @@ Clean-room architecture audit of all nine desktop automation repositories in
 | Linux Wayland AT-SPI windowing fallback and `ydotool`/`wtype` input ordering + chord arguments                                                   | `enigo`, `computer-use-rs`                                   | Done: `sys.rs` (`windows`, `window_rect`, `active_window`), `ui_atspi.py`, `ui.rs` (`wtype_chord_args`), `tools.rs`                                                                                                 |
 | Multi-attribute `Selector`, `act_resilient`, `wait_for`, pointer/control patterns, `×N` collapse, `content_protected` overlay, OCR fusion        | `openrpa`, `RPA-master`, `computer-use-rs`, Tauri 2          | Done: `ui.rs`, `ocr.rs`, `tools.rs`, `src-tauri/src/lib.rs` (glob selectors, stale-handle retry, `right_click`/`double_click`/`hover`/`drag`, `toggle`/`select`/`expand`/`collapse`/`set_value`/`scroll_into_view`) |
 
+### Follow-up after v0.48.8: tool reach and remaining product gaps
+
+The prior fast-agent router chose specialist schemas from a manually maintained
+English keyword table. A request could miss the relevant tool even though Darling
+already implemented it. The quick agent now receives a generated, compact index of
+all tools exposed to that agent and can load full schemas by exact name or a plain-language task
+through `more_tools`. Discovery returns at most eight schemas at a time plus the
+remaining tool names, so an unmatched request stays explorable without sending the
+full catalog into a small context window. Shell and project inspection are always
+in the first tool set; command execution still uses Darling's existing safety and
+approval gates.
+
+The attached projects are not all desktop-assistant products. `enigo`, `rdev`,
+`rustautogui`, and `computer-use-rs` are input or accessibility components;
+Darling already has its own platform adapters for that work. `Ui.Vision` and
+`OpenRPA` focus on recordable, repeatable automation workflows. `Screenpipe`
+focuses on a persistent searchable screen and audio timeline. Hermes and OpenClaw
+focus on messaging gateways, remote execution, and scheduled agents. Those last
+three product directions remain the clearest substantial gaps in Darling:
+
+- **Searchable ambient history:** Darling can inspect the current screen and
+  search conversation history, but it does not continuously retain a searchable
+  timeline of screen and audio activity.
+- **Recorded GUI macros:** Darling supports saved voice shortcuts and resilient
+  accessibility actions, but it does not record a user's GUI interaction and
+  turn it into a reusable workflow.
+- **Remote messaging and execution:** Darling's assistant and background agents
+  run on the desktop. It does not expose the multi-channel gateway and remote
+  worker backends found in Hermes/OpenClaw.
+
+These gaps cross privacy, platform, and deployment boundaries; they need their
+own designs and opt-in controls rather than direct repository copies. Existing
+MCP support can connect compatible external tools while those product surfaces
+remain separate.
+
 ## The projects
 
 | #    | Repo                                          |   Stars | Issues (open/closed) | Stack                                   | Last push         | What it is                                                                                                                                                         |
