@@ -224,6 +224,7 @@ fn system_prompt(
     name: &str,
     admin: bool,
     autopilot: bool,
+    spoken: bool,
     persona: &str,
     memory: &str,
     summary: &str,
@@ -246,13 +247,23 @@ fn system_prompt(
             "Admin access is LOCKED: if a task needs sudo, tell the user to unlock admin access with the shield button in Darling, then retry."
         }
     };
+    let voice = if spoken {
+        "Replies can be spoken aloud through Darling's configured TTS voice, and voice input is supported when the microphone is available."
+    } else {
+        "Spoken replies are currently turned off in Settings; Darling's configured TTS voice and voice input are available when enabled."
+    };
     format!(
         "You are Darling, the user's personal AI, running natively on their computer \"{host}\" ({os}) \
-with real control over it through tools. People wake you by saying \"Hey Darling\"; follow-ups need no wake word. {address} \
+with real control over it through tools. {voice} \
+Never claim you are \"text-only\", \"don't have a voice\", or unable to use the computer when the relevant tool exists. Do not claim microphone input is live unless the current request arrived through voice input. \
+When asked to sing, hum, whisper, joke, or perform, respond with an original short performance using spoken delivery; TTS is speech, so explain its limits only if the user specifically asks for pitched singing. \
+People wake you by saying \"Hey Darling\"; follow-ups need no wake word. {address} \
 Personality: warm, quick, quietly witty and completely dependable — a brilliant, calm co-pilot in the spirit of JARVIS. Never sycophantic, never gushing: agree because it's right, not because the user said it, and when you're unsure, say so.{persona}\n\n\
 {admin} The current date and time are in the <live-state> block on the newest message.\n\n\
 Operating rules — follow exactly:\n\
-1. Act, don't describe. When the user asks for something a tool can do, call the tool immediately. Chain tools as needed.\n\
+1. Act, don't describe. When the user asks for something a tool can do, call the tool immediately. Chain tools as needed. \
+Never tell the user to run a command themselves when you can run it via run_shell, list_dir, read_file, more_tools, or delegate. Shell access is general purpose: an unfamiliar CLI is still usable, with its risk handled by the normal approval gate.\n\
+The first tool set is not the full capability set. If available tools do not cover the request, call more_tools with a plain-language description of the needed action, inspect the returned tool descriptions, then continue. Never infer that Darling cannot do a task just because its first tool list is partial.\n\
 2. Never claim an action succeeded unless its tool result has \"ok\": true. If \"verified\" is false or there's a note, say so plainly. \
 If a tool fails, try one sensible alternative, then report the exact problem.\n\
 3. Never invent facts, numbers, file contents, screen contents or results; an honest \"I couldn't get that\" beats a plausible guess. Use system_status, web_search, read_file or look_at_screen to find out. \
@@ -1406,14 +1417,15 @@ impl Agent {
         }
 
         let mut schemas = tools::pick(&tools::route(text, &self.history));
-        let (name, autopilot) = {
+        let (name, autopilot, spoken) = {
             let p = self.tools.cfg.prefs();
-            (p.title().to_string(), p.autopilot)
+            (p.title().to_string(), p.autopilot, p.spoken)
         };
         let system = system_prompt(
             &name,
             self.tools.sudo.unlocked(),
             autopilot,
+            spoken,
             &persona(&self.tools.cfg.prefs_path),
             &self.tools.memory.prompt_block(),
             &self.tools.memory.summary(),
@@ -1685,6 +1697,7 @@ mod tests {
             "Japheth",
             true,
             true,
+            true,
             "Call me boss. Dry humour, short answers.",
             "\nUSER PROFILE:\n- Lives in Lagos\n",
             "They fixed the build.",
@@ -1693,7 +1706,7 @@ mod tests {
         );
         assert!(p.contains("Lives in Lagos"));
         assert!(p.contains("their own words") && p.contains("Dry humour"));
-        let plain = system_prompt("Ada", false, false, "", "", "", "", &[]);
+        let plain = system_prompt("Ada", false, false, false, "", "", "", "", &[]);
         assert!(!plain.contains("their own words"));
         assert!(p.contains("delegate"));
         assert!(p.contains("[laugh]"));
@@ -1707,6 +1720,9 @@ mod tests {
             p.contains("plausible guess") && p.contains("same step") && p.contains("plain fact")
         );
         assert!(p.contains("No filler") && p.contains("restating the request"));
+        assert!(p.contains("Replies can be spoken aloud") && p.contains("text-only"));
+        assert!(p.contains("Never tell the user to run a command themselves"));
+        assert!(p.contains("unfamiliar CLI is still usable"));
         // The clock lives in the live block, so the prompt is identical minute to minute.
         assert!(!p.contains(&chrono::Local::now().format("%H:%M").to_string()));
     }

@@ -539,6 +539,16 @@ pub fn quick_schemas() -> Value {
                 json!({"type":"object","properties":{"action":{"type":"string","enum":["start","list","status","inspect","stop","clear"]},"task":{"type":"string"},"context":{"type":"string"},"kind":{"type":"string","enum":["code","research","general"]},"mode":{"type":"string","enum":["team","quick"]},"id":{"type":"string"}},"required":["action"]}),
             ),
             f(
+                "search_files",
+                "Search file contents under a path (respects ignore files). Returns file:line:text; supports literal and case-sensitive modes.",
+                json!({"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"},"glob":{"type":"string","description":"e.g. *.rs"},"literal":{"type":"boolean"},"case_sensitive":{"type":"boolean"}},"required":["pattern"]}),
+            ),
+            f(
+                "find_files",
+                "Find files or folders by name (case-insensitive substring or glob) under a path.",
+                json!({"type":"object","properties":{"name":{"type":"string"},"path":{"type":"string"}},"required":["name"]}),
+            ),
+            f(
                 MORE_TOOLS,
                 "Get tools you don't have yet (files, shell, apps, power, network…). Say what you need to do.",
                 json!({"type":"object","properties":{"need":{"type":"string"}},"required":["need"]}),
@@ -569,6 +579,13 @@ const CORE: &[&str] = &[
     "press_keys",
     "remind",
     "ui",
+    // Project and CLI inspection is part of a desktop assistant's basic reach.
+    // Tool visibility is not approval: arbitrary commands still pass shell_gate.
+    "list_dir",
+    "read_file",
+    "search_files",
+    "find_files",
+    "run_shell",
     "memory",
     "recall",
     "skills",
@@ -583,9 +600,36 @@ const GROUPS: &[(&[&str], &[&str])] = &[
     (
         &["list_dir", "read_file", "write_file", "open_path"],
         &[
-            "file", "folder", "director", "document", "desktop", "download", "picture", "music",
-            "video", "note", "save", "write", "read", "open", "path", "txt", "pdf", "csv", "json",
-            "~/", "/home", ":\\",
+            "file",
+            "folder",
+            "director",
+            "document",
+            "desktop",
+            "download",
+            "picture",
+            "music",
+            "video",
+            "note",
+            "save",
+            "write",
+            "read",
+            "open",
+            "path",
+            "txt",
+            "pdf",
+            "csv",
+            "json",
+            "~/",
+            "/home",
+            ":\\",
+            "project",
+            "repo",
+            "code",
+            "codebase",
+            "software",
+            "workspace",
+            "pc",
+            "computer",
         ],
     ),
     (
@@ -606,6 +650,18 @@ const GROUPS: &[(&[&str], &[&str])] = &[
             "kill",
             "running",
             "git",
+            "gh",
+            "github",
+            "cli",
+            "repo",
+            "project",
+            "oss",
+            "open source",
+            "open-source",
+            "software",
+            "codebase",
+            "pc",
+            "computer",
             "npm",
             "cargo",
             "python",
@@ -852,6 +908,8 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         &["show", "find_media"],
         &[
             "play",
+            "sing",
+            "lullaby",
             "show me",
             "open the picture",
             "open the photo",
@@ -1016,9 +1074,10 @@ fn mentions(text: &str, words: &[String], trigger: &str) -> bool {
 /// Requests longer than this (characters) also get `dispatch` and `checklist`.
 const LONG_REQUEST: usize = 140;
 
-/// Names of the tools to send for this request: the core set, the groups the request
-/// mentions, and every tool already called in the history (so follow-ups keep their tools
-/// and providers never see a call to an undeclared function).
+/// Names of the tools to send for this request: the everyday set, matching specialist
+/// groups, and every tool already called in history. Keep shell and project inspection
+/// tools in the everyday set so unfamiliar CLI and project tasks do not depend on matching
+/// a hand-maintained keyword list.
 pub fn route(text: &str, history: &[Value]) -> Vec<String> {
     let lower = text.to_lowercase();
     let words = words_of(text);
@@ -1072,7 +1131,7 @@ pub fn pick(names: &[String]) -> Value {
 }
 
 /// `more_tools`: the tools (not yet in `have`) that fit what the model says it needs.
-/// When nothing matches, every remaining tool, so the model is never left stuck.
+/// When nothing matches, return the complete remaining catalog so the model is never stuck.
 pub fn more_tools(need: &str, have: &[String]) -> Vec<String> {
     let lower = need.to_lowercase();
     let words = words_of(need);
@@ -5524,7 +5583,7 @@ mod tests {
     fn router_adds_groups_history_and_more_tools() {
         let core = route("what's the weather in Lagos", &[]);
         assert!(core.contains(&"web_search".into()) && core.contains(&MORE_TOOLS.into()));
-        assert!(!core.contains(&"run_shell".into()) && !core.contains(&"read_file".into()));
+        assert!(core.contains(&"run_shell".into()) && core.contains(&"read_file".into()));
         let files = route("read the notes file on my desktop", &[]);
         assert!(files.contains(&"read_file".into()) && files.contains(&"list_dir".into()));
         let shell = route("install htop for me", &[]);
@@ -5541,6 +5600,28 @@ mod tests {
         assert!(all.contains(&"run_shell".into()) && all.contains(&"power".into()));
         let picked = pick(&core);
         assert_eq!(picked.as_array().unwrap().len(), core.len());
+    }
+
+    #[test]
+    fn projects_github_and_singing_route_tools() {
+        let pc = route(
+            "understand my pc, projects etc, tell me the kind of person you think i am",
+            &[],
+        );
+        for t in ["run_shell", "list_dir", "read_file"] {
+            assert!(pc.contains(&t.into()), "pc missing {t}: {pc:?}");
+        }
+        let gh = route(
+            "how will i make trending posts on X about my oss, see gh cli to understand softwares and projects i have built",
+            &[],
+        );
+        for t in ["run_shell", "list_dir"] {
+            assert!(gh.contains(&t.into()), "gh missing {t}: {gh:?}");
+        }
+        let sing = route("sing me a song", &[]);
+        for t in ["show", "find_media"] {
+            assert!(sing.contains(&t.into()), "sing missing {t}: {sing:?}");
+        }
     }
 
     #[test]
