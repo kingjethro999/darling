@@ -126,6 +126,164 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string) => {
   return el;
 };
 
+/** Custom, keyboard-operable menu backed by the existing select/change contract. */
+class CustomSelect {
+  private readonly wrapper: HTMLDivElement;
+  private readonly trigger: HTMLButtonElement;
+  private readonly valueText: HTMLSpanElement;
+  private readonly list: HTMLDivElement;
+  private open = false;
+
+  constructor(private readonly select: HTMLSelectElement) {
+    this.wrapper = document.createElement("div");
+    this.wrapper.className = "custom-select";
+    this.wrapper.dataset.select = select.id;
+    this.trigger = document.createElement("button");
+    this.trigger.type = "button";
+    this.trigger.className = "custom-select-trigger";
+    this.trigger.id = `${select.id}-trigger`;
+    this.trigger.setAttribute("role", "combobox");
+    this.trigger.setAttribute("aria-haspopup", "listbox");
+    this.trigger.setAttribute("aria-expanded", "false");
+    this.trigger.setAttribute("aria-controls", `${select.id}-list`);
+    this.valueText = document.createElement("span");
+    this.valueText.className = "custom-select-value";
+    const chevron = document.createElement("span");
+    chevron.className = "custom-select-chevron";
+    chevron.setAttribute("aria-hidden", "true");
+    this.trigger.append(this.valueText, chevron);
+    this.list = document.createElement("div");
+    this.list.className = "custom-select-list";
+    this.list.id = `${select.id}-list`;
+    this.list.setAttribute("role", "listbox");
+    const label = select.getAttribute("aria-label") ??
+      select.closest(".field")?.querySelector<HTMLElement>(".label")?.textContent?.trim() ??
+      select.id;
+    this.trigger.setAttribute("aria-label", label);
+    this.list.setAttribute("aria-label", label);
+
+    select.parentElement!.insertBefore(this.wrapper, select);
+    this.wrapper.append(this.trigger, this.list, select);
+    select.classList.add("custom-select-source");
+    select.tabIndex = -1;
+    select.setAttribute("aria-hidden", "true");
+    this.render();
+
+    this.trigger.addEventListener("click", () => this.setOpen(!this.open));
+    this.trigger.addEventListener("keydown", (event) => this.onTriggerKey(event));
+    this.list.addEventListener("keydown", (event) => this.onListKey(event));
+    this.list.addEventListener("click", (event) => {
+      const option = (event.target as HTMLElement).closest<HTMLButtonElement>("[role=option]");
+      if (!option) return;
+      this.choose(option.dataset.value ?? "");
+    });
+    select.addEventListener("change", () => this.render());
+    document.addEventListener("pointerdown", (event) => {
+      if (!this.wrapper.contains(event.target as Node)) this.setOpen(false);
+    });
+    window.addEventListener("resize", () => this.positionList());
+    this.wrapper.closest(".popover")?.addEventListener("scroll", () => this.positionList());
+  }
+
+  refresh() { this.render(); }
+
+  private render() {
+    const selected = [...this.select.options].find((option) => option.value === this.select.value);
+    this.valueText.textContent = selected?.textContent?.trim() ?? "Choose an option";
+    this.trigger.disabled = this.select.disabled;
+    this.list.replaceChildren(...[...this.select.options].map((option) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "custom-select-option";
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(option.selected));
+      row.disabled = option.disabled;
+      row.dataset.value = option.value;
+      const check = document.createElement("span");
+      check.className = "custom-select-check";
+      check.setAttribute("aria-hidden", "true");
+      check.textContent = option.selected ? "✓" : "";
+      const label = document.createElement("span");
+      label.textContent = option.textContent?.trim() ?? "";
+      row.append(check, label);
+      return row;
+    }));
+  }
+
+  private setOpen(open: boolean) {
+    this.open = open;
+    this.trigger.setAttribute("aria-expanded", String(open));
+    this.list.hidden = !open;
+    if (!open) return;
+    this.render();
+    this.positionList();
+    this.list.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
+  }
+
+  private positionList() {
+    if (!this.open) return;
+    const rect = this.trigger.getBoundingClientRect();
+    const wanted = Math.min(280, Math.max(96, this.select.options.length * 40 + 8));
+    const below = window.innerHeight - rect.bottom - 12;
+    const above = rect.top - 12;
+    const openAbove = below < Math.min(wanted, 200) && above > below;
+    const height = Math.max(96, Math.min(wanted, openAbove ? above : below));
+    this.list.style.left = `${rect.left}px`;
+    this.list.style.width = `${rect.width}px`;
+    this.list.style.maxHeight = `${height}px`;
+    this.list.style.top = openAbove ? `${Math.max(8, rect.top - height - 4)}px` : `${rect.bottom + 4}px`;
+  }
+
+  private choose(value: string) {
+    if (this.select.value !== value) {
+      this.select.value = value;
+      this.select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    this.setOpen(false);
+    this.trigger.focus();
+  }
+
+  private onTriggerKey(event: KeyboardEvent) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === " ") {
+      event.preventDefault();
+      this.setOpen(true);
+      if (event.key === "ArrowUp") this.list.querySelector<HTMLButtonElement>("[role=option]:last-child")?.focus();
+    }
+  }
+
+  private onListKey(event: KeyboardEvent) {
+    const options = [...this.list.querySelectorAll<HTMLButtonElement>("[role=option]:not(:disabled)")];
+    const current = options.indexOf(document.activeElement as HTMLButtonElement);
+    let next = current;
+    if (event.key === "ArrowDown") next = Math.min(options.length - 1, current + 1);
+    else if (event.key === "ArrowUp") next = Math.max(0, current - 1);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = options.length - 1;
+    else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      (document.activeElement as HTMLButtonElement).click();
+      return;
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      this.setOpen(false);
+      this.trigger.focus();
+      return;
+    } else if (event.key === "Tab") {
+      this.setOpen(false);
+      return;
+    } else return;
+    event.preventDefault();
+    options[next]?.focus();
+  }
+}
+
+const customSelects = new Map<string, CustomSelect>();
+function installCustomSelects() {
+  document.querySelectorAll<HTMLSelectElement>(".popover select").forEach((select) => {
+    customSelects.set(select.id, new CustomSelect(select));
+  });
+}
+
 const appearanceSelect = $<HTMLSelectElement>("#set-appearance");
 const savedAppearance = localStorage.getItem("darling.appearance");
 appearanceSelect.value = ["system", "light", "dark"].includes(savedAppearance ?? "")
@@ -1360,6 +1518,8 @@ function applyPrefs(p: Prefs) {
   const themePref: ThemePref = p.theme ?? "auto";
   $<HTMLSelectElement>("#set-theme").value = themePref;
   applySeason(p.season ?? resolveSeason(themePref));
+  for (const id of ["set-mic", "set-lang", "set-theme", "set-memory-target"])
+    customSelects.get(id)?.refresh();
   $<HTMLInputElement>("#set-auto-update").checked = p.auto_update !== false;
   const unc = $<HTMLInputElement>("#set-uncensored");
   unc.checked = !!p.uncensored;
@@ -1947,6 +2107,7 @@ async function syncMics() {
   if (want && !mics.some((m) => m.id === want || m.name === want))
     sel.append(new Option(`${want} (not connected)`, want));
   sel.value = want;
+  customSelects.get("set-mic")?.refresh();
 }
 $<HTMLSelectElement>("#set-mic").addEventListener(
   "change",
@@ -2430,6 +2591,8 @@ function renderAgents(jobs: AgentJobView[]) {
 }
 
 backend.listen<AgentJobView[]>("agents_updated", renderAgents);
+
+installCustomSelects();
 
 (async () => {
   try {
