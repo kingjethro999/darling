@@ -249,7 +249,7 @@ impl Memory {
         split(&std::fs::read_to_string(self.path(t)).unwrap_or_default())
     }
 
-    fn shared_entries(&self, t: Target) -> Vec<String> {
+    pub fn shared_entries(&self, t: Target) -> Vec<String> {
         self.shared
             .iter()
             .flat_map(|d| split(&std::fs::read_to_string(d.join(t.file())).unwrap_or_default()))

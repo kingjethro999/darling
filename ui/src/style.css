@@ -2194,6 +2194,56 @@ kbd {
 .set-row-title {
   display: block;
 }
+
+.memory-settings {
+  margin: 10px 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+}
+.memory-list {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0;
+}
+.memory-entry {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.045);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.memory-entry span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.memory-entry small {
+  display: block;
+  opacity: 0.58;
+  margin-bottom: 2px;
+}
+.memory-entry button {
+  flex: none;
+}
+.memory-add {
+  display: flex;
+  gap: 6px;
+  margin: 8px 0;
+}
+.memory-add select,
+.memory-add input {
+  min-width: 0;
+  padding: 7px;
+  border-radius: 7px;
+  color: inherit;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.memory-add input {
+  flex: 1;
+}
 .set-row-sub {
   display: block;
   font-size: 12px;

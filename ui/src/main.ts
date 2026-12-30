@@ -1708,6 +1708,7 @@ function toggleSettings(open = settings.hidden) {
     segmenteds.get($("#set-panels"))?.sync(false);
     void syncKeysSummary();
     void syncMics();
+    void refreshMemory();
     // Materializes from the gear that summoned it — and exits back the same way.
     place(settings, { opacity: 0, y: -6, scale: 0.94 });
     springTo(settings, {
@@ -1800,6 +1801,91 @@ $<HTMLInputElement>("#set-learning").addEventListener(
   "change",
   (e) => void savePrefs({ learning: (e.target as HTMLInputElement).checked }),
 );
+interface MemoryView {
+  user: string[];
+  memory: string[];
+  shared_user: string[];
+  shared_memory: string[];
+}
+async function refreshMemory() {
+  const list = $("#set-memory-list");
+  try {
+    const view = await backend.invoke<MemoryView>("get_memory");
+    list.replaceChildren();
+    const addGroup = (
+      title: string,
+      target: "user" | "memory",
+      entries: string[],
+      shared = false,
+    ) => {
+      for (const entry of entries) {
+        const row = document.createElement("div");
+        row.className = "memory-entry";
+        const body = document.createElement("span");
+        const label = document.createElement("small");
+        label.textContent = title;
+        body.append(label, document.createTextNode(entry));
+        row.append(body);
+        if (!shared) {
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.className = "text-btn";
+          remove.textContent = "Remove";
+          remove.addEventListener("click", async () => {
+            const result = await backend.invoke<{
+              ok: boolean;
+              error?: string;
+            }>("update_memory", {
+              target,
+              action: "remove",
+              text: "",
+              oldText: entry,
+            });
+            if (!result.ok)
+              toast(result.error ?? "Couldn't remove that memory.");
+            else void refreshMemory();
+          });
+          row.append(remove);
+        }
+        list.append(row);
+      }
+    };
+    addGroup("About you", "user", view.user);
+    addGroup("Projects and notes", "memory", view.memory);
+    addGroup("Shared from Hermes · read only", "user", view.shared_user, true);
+    addGroup(
+      "Shared from Hermes · read only",
+      "memory",
+      view.shared_memory,
+      true,
+    );
+    if (!list.childElementCount) list.textContent = "Nothing saved yet.";
+  } catch (e) {
+    list.textContent = `Couldn't load memory: ${String(e)}`;
+  }
+}
+$("#set-memory-refresh").addEventListener("click", () => void refreshMemory());
+$("#set-memory-add").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = $<HTMLInputElement>("#set-memory-text");
+  const text = input.value.trim();
+  if (!text) return;
+  const target = $<HTMLSelectElement>("#set-memory-target").value;
+  const result = await backend.invoke<{ ok: boolean; error?: string }>(
+    "update_memory",
+    {
+      target,
+      action: "add",
+      text,
+      oldText: "",
+    },
+  );
+  if (!result.ok) toast(result.error ?? "Couldn't save that memory.");
+  else {
+    input.value = "";
+    void refreshMemory();
+  }
+});
 $<HTMLInputElement>("#set-proactive").addEventListener(
   "change",
   (e) => void savePrefs({ proactive: (e.target as HTMLInputElement).checked }),

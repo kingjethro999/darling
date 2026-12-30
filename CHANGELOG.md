@@ -8,11 +8,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Memory management in Settings**: users can review and add/remove Darling's saved profile and project notes, and inspect read-only entries shared from Hermes. Changes use the existing memory validation and size checks.
+
 ### Changed
 
 - **Agent tool discovery (`agent.rs`, `tools.rs`)**: replaced the large
   hand-maintained keyword router with a compact catalog generated from every
-  every built-in tool exposed to the quick agent. The model can request full schemas by exact tool name or
+  built-in tool exposed to the quick agent. The model can request full schemas by exact tool name or
   plain-language task. Discovery returns bounded batches plus the remaining tool
   names, so the model can keep exploring without overflowing smaller context
   windows. Shell and project inspection remain in the first tool set.

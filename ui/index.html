@@ -656,6 +656,33 @@
         ><span>Learn from our conversations</span
         ><input type="checkbox" id="set-learning" /><i></i
       ></label>
+      <section class="memory-settings" aria-label="Saved memory">
+        <div class="set-row">
+          <span
+            ><span class="set-row-title">Saved memory</span
+            ><span class="set-row-sub"
+              >Review and manage facts Darling remembers.</span
+            ></span
+          ><button type="button" class="text-btn" id="set-memory-refresh">
+            Refresh
+          </button>
+        </div>
+        <div id="set-memory-list" class="memory-list"></div>
+        <form id="set-memory-add" class="memory-add">
+          <select id="set-memory-target" aria-label="Memory type">
+            <option value="user">About me</option>
+            <option value="memory">Projects and notes</option>
+          </select>
+          <input
+            id="set-memory-text"
+            type="text"
+            maxlength="500"
+            placeholder="Add a useful fact"
+            aria-label="Fact to remember"
+          />
+          <button type="submit" class="text-btn">Add</button>
+        </form>
+      </section>
       <label class="switch"
         ><span>Speak up about battery, disk and memory</span
         ><input type="checkbox" id="set-proactive" /><i></i

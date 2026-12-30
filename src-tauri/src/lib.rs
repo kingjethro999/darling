@@ -5,6 +5,7 @@ use jarvis_core::{
     config::{Config, Prefs, TtsMode, Voice, WakeSensitivity},
     keys, keyseek,
     llm::Llm,
+    memory::Target,
     sudo::Sudo,
     sys,
     tools::{BoxFut, Host, Tools},
@@ -1332,6 +1333,31 @@ async fn reset_conversation(state: tauri::State<'_, AppState>) -> Result<(), Str
 #[tauri::command]
 fn get_prefs(state: tauri::State<'_, AppState>) -> PrefsView {
     view(&state, &state.cfg.prefs())
+}
+
+#[tauri::command]
+fn get_memory(state: tauri::State<'_, AppState>) -> serde_json::Value {
+    let memory = &state.tools.memory;
+    json!({
+        "user": memory.entries(Target::User),
+        "memory": memory.entries(Target::Memory),
+        "shared_user": memory.shared_entries(Target::User),
+        "shared_memory": memory.shared_entries(Target::Memory),
+    })
+}
+
+#[tauri::command]
+fn update_memory(
+    state: tauri::State<'_, AppState>,
+    target: String,
+    action: String,
+    text: String,
+    old_text: String,
+) -> serde_json::Value {
+    let Some(target) = Target::parse(&target) else {
+        return json!({"ok": false, "error": "target must be user or memory"});
+    };
+    state.tools.memory.apply(&action, target, &text, &old_text)
 }
 
 #[tauri::command]
@@ -2818,6 +2844,8 @@ pub fn run() {
             set_brightness,
             reset_conversation,
             get_prefs,
+            get_memory,
+            update_memory,
             save_prefs,
             preview_voice,
             unlock_admin,
