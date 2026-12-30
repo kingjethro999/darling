@@ -40,6 +40,13 @@ Until each secret is added, the corresponding release job skips cleanly and Darl
 
 After that, installing any `.deb` once automatically registers `/etc/apt/sources.list.d/darling.list` and `/usr/share/keyrings/darling-archive-keyring.gpg` so `sudo apt update && sudo apt upgrade` picks up future releases for both `amd64` and `arm64`.
 
+If `apt update` reports `Could not connect to kingjethro999.github.io:443`,
+the machine could not reach GitHub Pages; this is a transport failure before APT
+can check the repository signature or package index. Confirm that the Pages
+deployment succeeded, then retry with `sudo apt-get update -o Acquire::Retries=3`.
+Other repositories may still update, and APT can continue using older cached
+Darling indexes until the Pages host is reachable again.
+
 ---
 
 ## 2. Signed Tauri Auto-Updater (5-Hour Check + Auto-Restart)
@@ -71,17 +78,18 @@ Once populated, CI passes `--config src-tauri/packaging/tauri.updater.conf.json`
 1. Register the Snap name (must be globally unique on Snapcraft):
 
    ```bash
-   snapcraft register darling
+   snapcraft register darling-desktop
    ```
 
-   If `darling` is already taken, pick an alternative (for example `darling-assistant`), update `name:` in `snap/snapcraft.yaml`, and register that name instead.
+   If you choose a different name, update `name:` and `apps:` in `snap/snapcraft.yaml` to match.
 
-2. Export a store credential scoped to this snap and store it in GitHub Secrets:
+2. Export a store credential scoped to this snap to a temporary file (piping stdout directly hides Snapcraft's interactive login prompt), upload it to GitHub Secrets, and delete the temp file:
 
    ```bash
-   snapcraft export-login --snaps=darling \
-     --acls=package_access,package_push,package_update,package_release - \
-     | gh secret set SNAPCRAFT_STORE_CREDENTIALS
+   snapcraft export-login --snaps=darling-desktop \
+     --acls=package_access,package_push,package_update,package_release /tmp/snap.cred
+   gh secret set SNAPCRAFT_STORE_CREDENTIALS < /tmp/snap.cred
+   rm -f /tmp/snap.cred
    ```
 
 3. Because Darling controls desktop windows, audio, accessibility APIs, and runs user-requested shell commands, `snap/snapcraft.yaml` uses `confinement: classic`. Canonical requires a quick manual review request on the Snapcraft forum before classic-confinement snaps can be released to the `stable` channel.

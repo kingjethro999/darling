@@ -1,4 +1,4 @@
-name: darling
+name: darling-desktop
 title: Darling
 base: core24
 adopt-info: darling
@@ -20,7 +20,7 @@ grade: stable
 confinement: classic
 
 apps:
-  darling:
+  darling-desktop:
     command: usr/bin/jarvis
     desktop: usr/share/applications/darling.desktop
 

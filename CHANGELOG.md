@@ -8,6 +8,26 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.48.8] - 2026-12-27
+
+### Changed
+
+- **Snap Store package name (`snap/snapcraft.yaml`, `docs/PACKAGING.md`)**:
+  renamed the Snap package and app entry from `darling` to `darling-desktop`,
+  and updated `docs/PACKAGING.md` to export Snapcraft login credentials via a
+  temporary file so interactive login/2FA prompts aren't swallowed.
+
+### Fixed
+
+- **Voice capability and agent tool discovery (`agent.rs`, `tools.rs`)**:
+  made voice capability wording reflect the user's spoken-reply setting, kept
+  shell and project inspection tools available for every request, and taught the
+  agent to discover additional tools instead of declaring a task impossible from
+  a partial tool list. Arbitrary installed CLIs remain usable through the normal
+  approval gate; no special `gh` command allowlist is required. Expanded routing
+  for project, CLI, and media requests so common wording surfaces the relevant
+  tools sooner.
+
 ## [0.48.7] - 2026-12-26
 
 ### Added
