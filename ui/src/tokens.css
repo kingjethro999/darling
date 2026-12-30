@@ -1,0 +1,152 @@
+/* Semantic design tokens. Components should use these instead of local values. */
+@font-face {
+  font-family: Inter;
+  src: url("/fonts/InterVariable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+  --window-bg: #f2f4f7;
+  --content-bg: #ffffff;
+  --label: #1b1d21;
+  --secondary-label: #5f6670;
+  --separator: rgb(27 29 33 / 12%);
+  --accent-fill: #1e6ef4;
+  --reactor-color: #00c0e8;
+  --attention-color: #c55300;
+  --danger-color: #e9152d;
+  --success-color: #008932;
+  --scrim-fill: rgb(15 18 22 / 32%);
+  --shadow-soft: 0 2px 10px rgb(0 0 0 / 8%);
+  --shadow-sheet: 0 16px 48px rgb(0 0 0 / 18%);
+  --button-label: #ffffff;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --radius-control: 0.375rem;
+  --radius-group: 0.625rem;
+  --radius-window: 1rem;
+  --control-size: 1.75rem;
+  --control-min: 1.25rem;
+  --motion-press: 120ms;
+  --motion-appear: 180ms;
+  --motion-panel: 250ms;
+  --type-body: 0.8125rem;
+  --type-callout: 0.9375rem;
+  --type-title-2: 1.0625rem;
+  --type-caption: 0.75rem;
+  --line-body: 1.25rem;
+  --read-height: 60vh;
+  --sheet-width: 32.5rem;
+  --sheet-inset: 1rem;
+  --sidebar-system: 13.75rem;
+  --sidebar-activity: 15.5rem;
+  --titlebar-height: 3rem;
+  --command-row-height: 4rem;
+  --reactor-size: 1.5rem;
+  --content-width: 45rem;
+  --button-height: 2.25rem;
+  --details-height: 13.75rem;
+  --traffic-light-inset: 5rem;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --font-interface: Inter, system-ui, sans-serif;
+
+  /* Legacy aliases kept while the remaining surfaces migrate phase by phase. */
+  --bg: var(--window-bg);
+  --surface: var(--content-bg);
+  --surface-solid: var(--window-bg);
+  --raised: var(--content-bg);
+  --line: var(--separator);
+  --line-strong: rgb(27 29 33 / 22%);
+  --text: var(--label);
+  --text-2: var(--secondary-label);
+  --text-3: #747b85;
+  --accent: var(--accent-fill);
+  --accent-ink: #ffffff;
+  --accent-soft: rgb(30 110 244 / 10%);
+  --amber: var(--attention-color);
+  --amber-soft: rgb(197 83 0 / 10%);
+  --red: var(--danger-color);
+  --ok: var(--success-color);
+  --radius: var(--radius-group);
+  --radius-sm: var(--radius-control);
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --sans: var(--font-interface);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-appearance]) {
+    color-scheme: dark;
+    --window-bg: #1e1e1e;
+    --content-bg: #282828;
+    --label: #f5f5f7;
+    --secondary-label: #b7bbc2;
+    --separator: rgb(255 255 255 / 14%);
+    --accent-fill: #1e6ef4;
+    --reactor-color: #3cd3fe;
+    --attention-color: #ffa056;
+    --danger-color: #ff6165;
+    --success-color: #4ad968;
+    --line-strong: rgb(255 255 255 / 25%);
+    --text-3: #9da3ad;
+    --accent-soft: rgb(92 184 255 / 14%);
+    --amber-soft: rgb(255 160 86 / 14%);
+    --scrim-fill: rgb(0 0 0 / 48%);
+    --shadow-soft: 0 2px 10px rgb(0 0 0 / 20%);
+    --shadow-sheet: 0 16px 48px rgb(0 0 0 / 48%);
+  }
+}
+
+:root[data-appearance="dark"] {
+  color-scheme: dark;
+  --window-bg: #1e1e1e;
+  --content-bg: #282828;
+  --label: #f5f5f7;
+  --secondary-label: #b7bbc2;
+  --separator: rgb(255 255 255 / 14%);
+  --accent-fill: #1e6ef4;
+  --reactor-color: #3cd3fe;
+  --attention-color: #ffa056;
+  --danger-color: #ff6165;
+  --success-color: #4ad968;
+  --line-strong: rgb(255 255 255 / 25%);
+  --text-3: #9da3ad;
+  --accent-soft: rgb(30 110 244 / 14%);
+  --amber-soft: rgb(255 160 86 / 14%);
+  --scrim-fill: rgb(0 0 0 / 48%);
+  --shadow-soft: 0 2px 10px rgb(0 0 0 / 20%);
+  --shadow-sheet: 0 16px 48px rgb(0 0 0 / 48%);
+}
+
+:root[data-appearance="light"] {
+  color-scheme: light;
+}
+
+:root[data-platform="mac"] {
+  --font-interface: -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --separator: rgb(27 29 33 / 45%);
+    --secondary-label: #3e444d;
+    --line-strong: rgb(27 29 33 / 60%);
+  }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root {
+    --separator: rgb(255 255 255 / 45%);
+    --secondary-label: #e2e5ea;
+    --line-strong: rgb(255 255 255 / 60%);
+  }
+}

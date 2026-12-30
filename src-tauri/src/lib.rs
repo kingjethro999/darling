@@ -55,6 +55,7 @@ struct ConfirmRequest {
     id: u64,
     title: String,
     detail: String,
+    irreversible: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -74,6 +75,10 @@ struct TauriHost {
 
 impl Host for TauriHost {
     fn confirm(&self, title: String, detail: String) -> BoxFut<bool> {
+        self.confirm_with_risk(title, detail, false)
+    }
+
+    fn confirm_with_risk(&self, title: String, detail: String, irreversible: bool) -> BoxFut<bool> {
         let id = self.confirms.next.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, rx) = oneshot::channel();
         lock(&self.confirms.pending).insert(id, tx);
@@ -81,11 +86,19 @@ impl Host for TauriHost {
         // In a voice conversation, ask out loud; the follow-up window hears the answer.
         let st = self.app.state::<AppState>();
         if st.conversation.load(Ordering::SeqCst) {
-            st.speaker.say(&format!("{title} Say yes or no."));
+            st.speaker.say(&format!(
+                "{title} Please review the request and choose Allow or Cancel on screen."
+            ));
         }
-        let _ = self
-            .app
-            .emit("confirm", ConfirmRequest { id, title, detail });
+        let _ = self.app.emit(
+            "confirm",
+            ConfirmRequest {
+                id,
+                title,
+                detail,
+                irreversible,
+            },
+        );
         let (app, confirms) = (self.app.clone(), self.confirms.clone());
         Box::pin(async move {
             // No answer within 90 s means no.
@@ -301,12 +314,6 @@ impl AppState {
         lock(&self.confirms.pending).keys().max().copied()
     }
 
-    fn answer_confirm(&self, id: u64, approved: bool) {
-        if let Some(tx) = lock(&self.confirms.pending).remove(&id) {
-            let _ = tx.send(approved);
-        }
-    }
-
     /// The most recent `ask_user` question still waiting for an answer.
     fn pending_question(&self) -> Option<u64> {
         lock(&self.confirms.questions).keys().max().copied()
@@ -343,6 +350,14 @@ fn show_main(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+    }
+}
+
+#[tauri::command]
+fn ui_ready(app: AppHandle) {
+    // The webview calls this only after the initial CSS and UI have painted.
+    if !std::env::args().any(|arg| arg == jarvis_core::autostart::BACKGROUND_FLAG) {
+        show_main(&app);
     }
 }
 
@@ -2211,24 +2226,19 @@ fn spawn_voice_session(
     });
 }
 
-/// A spoken reply while an authorization is waiting: yes/no answers it (anything said after the
-/// answer runs next); a longer, different request replaces it; anything else is asked again.
-fn answer_by_voice(app: &AppHandle, id: u64, text: &str) {
+/// Voice can confirm a question, but it cannot approve a machine action. The microphone may hear
+/// Darling, a television or another person; an explicit on-screen choice is required.
+fn answer_by_voice(app: &AppHandle, _id: u64, text: &str) {
     let st = app.state::<AppState>();
     match voice::parse_answer(text) {
-        Answer::Yes(rest) => {
-            *lock(&st.queued) = rest;
-            st.answer_confirm(id, true);
-        }
-        Answer::No(rest) => {
-            *lock(&st.queued) = rest;
-            st.answer_confirm(id, false);
-        }
         Answer::Unclear if text.split_whitespace().count() >= 4 => {
             let spoken = st.cfg.prefs().spoken;
             run_ask(app, text.to_string(), spoken, true);
         }
-        Answer::Unclear => st.speaker.say("Sorry, was that a yes or a no?"),
+        Answer::Yes(_) | Answer::No(_) | Answer::Unclear => {
+            st.speaker
+                .say("Please review the request and choose Allow or Cancel on screen.");
+        }
     }
 }
 
@@ -2611,6 +2621,10 @@ fn season_loop(app: AppHandle) {
 /// Registers the hotkeys and builds the tray (Darling keeps running when the window closes).
 #[cfg(desktop)]
 fn desktop_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    if let Some(window) = app.get_webview_window("main") {
+        window.set_title_bar_style(tauri::TitleBarStyle::Overlay)?;
+    }
     let (talk, toggle, dictate, stop) = hotkeys();
     for (sc, name) in [
         (talk, "Ctrl+Alt+Space"),
@@ -2824,10 +2838,6 @@ pub fn run() {
                 }
             }
             if !background {
-                if let Some(w) = app.get_webview_window("main") {
-                    w.show()?;
-                    w.set_focus()?;
-                }
                 if !cfg.providers.is_empty() && prefs.onboarded {
                     st.speaker.say(&greeting(prefs.title()));
                 }
@@ -2844,6 +2854,7 @@ pub fn run() {
             set_brightness,
             reset_conversation,
             get_prefs,
+            ui_ready,
             get_memory,
             update_memory,
             save_prefs,

@@ -23,6 +23,16 @@ pub type BoxFut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub trait Host: Send + Sync {
     /// Ask the user to approve a risky action. Must resolve to `false` on timeout.
     fn confirm(&self, title: String, detail: String) -> BoxFut<bool>;
+    /// Ask for approval while carrying the tool's risk classification to the UI.
+    /// Hosts that do not render risk labels keep the existing confirmation behavior.
+    fn confirm_with_risk(
+        &self,
+        title: String,
+        detail: String,
+        _irreversible: bool,
+    ) -> BoxFut<bool> {
+        self.confirm(title, detail)
+    }
     fn set_hud_visible(&self, visible: bool);
     /// A reminder, commitment or job was saved or moved (the shell fires them when due).
     fn scheduled(&self, _item: &crate::schedule::Item) {}
@@ -952,7 +962,9 @@ impl Tools {
         if !irreversible && self.autopilot() {
             return true;
         }
-        self.confirm(title, detail).await
+        self.host
+            .confirm_with_risk(title.into(), detail.into(), irreversible)
+            .await
     }
 
     pub async fn call(&self, name: &str, args: &Value) -> Value {

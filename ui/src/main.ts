@@ -1,7 +1,7 @@
 import { Reactor, type ReactorState } from "./reactor";
 import { resolveSeason, SeasonFx, type Season, type ThemePref } from "./season";
 import { Spring } from "./spring";
-import { cancelSpring, place, prefersReducedMotion, springTo } from "./springs";
+import { place, prefersReducedMotion, springTo } from "./springs";
 import { backend } from "./backend";
 import { iconForTool, svgIcon, type IconName } from "./icons";
 import { connectedCount, keysOpen, openKeys } from "./keys";
@@ -126,6 +126,21 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string) => {
   return el;
 };
 
+const appearanceSelect = $<HTMLSelectElement>("#set-appearance");
+const savedAppearance = localStorage.getItem("darling.appearance");
+appearanceSelect.value = ["system", "light", "dark"].includes(savedAppearance ?? "")
+  ? savedAppearance!
+  : "system";
+if (appearanceSelect.value === "system")
+  document.documentElement.removeAttribute("data-appearance");
+else document.documentElement.dataset.appearance = appearanceSelect.value;
+appearanceSelect.addEventListener("change", () => {
+  const value = appearanceSelect.value;
+  if (value === "system") document.documentElement.removeAttribute("data-appearance");
+  else document.documentElement.dataset.appearance = value;
+  localStorage.setItem("darling.appearance", value);
+});
+
 // ------------------------------------------------------------------ state
 
 const ui = {
@@ -144,6 +159,12 @@ const ui = {
   online: true,
   localModel: null as string | null,
 };
+
+document.documentElement.dataset.platform = /Mac/i.test(navigator.platform)
+  ? "mac"
+  : /Win/i.test(navigator.platform)
+    ? "windows"
+    : "linux";
 
 const reactor = new Reactor($<HTMLCanvasElement>("#reactor"));
 const seasonFx = new SeasonFx($<HTMLCanvasElement>("#season-fx"));
@@ -245,6 +266,15 @@ function refreshState() {
       ? "transcribing"
       : "";
   micBtn.setAttribute("aria-pressed", String(ui.listening));
+  micBtn.setAttribute(
+    "aria-label",
+    ui.listening ? "Stop listening" : "Start listening",
+  );
+  $<HTMLButtonElement>("#btn-stop").hidden = !(
+    ui.busy ||
+    ui.speaking ||
+    ui.transcribing
+  );
   refreshWakeChip();
 }
 
@@ -1074,6 +1104,9 @@ let historyIdx = -1;
 let spoken = true;
 
 const sendBtn = $<HTMLButtonElement>("#btn-send");
+$("#btn-stop").addEventListener("click", () => {
+  void backend.invoke("cancel");
+});
 function syncSend() {
   sendBtn.disabled = !input.value.trim();
 }
@@ -2021,14 +2054,15 @@ interface ConfirmReq {
   id: number;
   title: string;
   detail: string;
+  irreversible?: boolean;
   /** Set for a question from Darling (`ask_user`): its choices, best first. */
   choices?: string[];
 }
 const confirmQueue: ConfirmReq[] = [];
 const sheet = $("#confirm");
 const scrim = $("#scrim");
-const sheetHead = $("#confirm-head");
 let activeConfirm: ConfirmReq | null = null;
+let confirmReturnFocus: HTMLElement | null = null;
 const closingConfirms = new Set<number>();
 const CONFIRM_SECONDS = 90;
 const QUESTION_SECONDS = 120;
@@ -2060,12 +2094,23 @@ function renderChoices(choices: string[]) {
 }
 
 function presentConfirm(req: ConfirmReq, keepScrim: boolean) {
+  if (!activeConfirm) confirmReturnFocus = document.activeElement as HTMLElement;
   activeConfirm = req;
   const asking = req.choices !== undefined;
   ui.confirming = true;
   ui.asking = asking;
   $("#confirm-title").textContent = req.title;
   $("#confirm-detail").textContent = req.detail;
+  const risk = $("#confirm-risk");
+  risk.textContent = req.irreversible
+    ? "This change may be difficult or impossible to undo."
+    : "No irreversible risk was flagged for this request.";
+  risk.classList.toggle("is-warning", !!req.irreversible);
+  risk.hidden = asking;
+  const details = $<HTMLDetailsElement>("#approval-details");
+  details.open = false;
+  details.hidden = asking || !req.detail.trim();
+  $("#confirm-note").hidden = asking;
   sheet.classList.toggle("question", asking);
   $("#question-ui").hidden = !asking;
   $("#confirm-actions").hidden = asking;
@@ -2073,6 +2118,7 @@ function presentConfirm(req: ConfirmReq, keepScrim: boolean) {
   renderChoices(req.choices ?? []);
   questionInput.value = "";
   sheet.hidden = false;
+  sheet.style.marginTop = `${-sheet.offsetHeight / 2}px`;
   if (!keepScrim) {
     scrim.hidden = false;
     place(scrim, { opacity: 0 });
@@ -2138,6 +2184,9 @@ function dismissConfirm(
       activeConfirm = null;
       ui.confirming = ui.asking = false;
       sheet.hidden = true;
+      const returnFocus = confirmReturnFocus;
+      confirmReturnFocus = null;
+      if (returnFocus?.isConnected) returnFocus.focus();
       springTo(scrim, {
         opacity: 0,
         response: 0.28,
@@ -2157,6 +2206,9 @@ function answer(approved: boolean) {
 backend.listen<ConfirmReq>("confirm", (req) => {
   confirmQueue.push(req);
   if (!activeConfirm) presentConfirm(confirmQueue.shift()!, false);
+});
+$("#approval-details").addEventListener("toggle", () => {
+  if (!sheet.hidden) sheet.style.marginTop = `${-sheet.offsetHeight / 2}px`;
 });
 backend.listen<{ id: number; question: string; choices: string[] }>(
   "question",
@@ -2186,7 +2238,22 @@ $<HTMLFormElement>("#question-form").addEventListener("submit", (e) => {
 document.addEventListener("keydown", (e) => {
   if (!activeConfirm) return;
   const asking = activeConfirm.choices !== undefined;
-  if (e.key === "Escape") {
+  if (e.key === "Tab") {
+    const focusable = Array.from(
+      sheet.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), input:not(:disabled), summary',
+      ),
+    ).filter((el) => !el.closest("[hidden]") && el.offsetParent !== null);
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last?.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first?.focus();
+    }
+  } else if (e.key === "Escape") {
     e.preventDefault();
     answer(false);
   } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !asking) {
@@ -2207,84 +2274,6 @@ document.addEventListener("keydown", (e) => {
     }
   }
 });
-
-// Pull the sheet down to deny it: 1:1 with the pointer (rubber-banded upward),
-// then a momentum projection decides — dismiss with your flick's velocity, or spring back.
-let sheetDrag: {
-  id: number;
-  startY: number;
-  offset: number;
-  samples: { y: number; t: number }[];
-} | null = null;
-
-sheetHead.addEventListener("pointerdown", (e) => {
-  if (
-    !activeConfirm ||
-    closingConfirms.has(activeConfirm.id) ||
-    prefersReducedMotion()
-  )
-    return;
-  if (e.pointerType === "mouse" && e.button !== 0) return;
-  try {
-    sheetHead.setPointerCapture(e.pointerId);
-  } catch {
-    /* capture is best-effort */
-  }
-  cancelSpring(sheet); // grab it mid-flight: the drag starts from the on-screen position
-  sheetDrag = {
-    id: e.pointerId,
-    startY: e.clientY,
-    offset: 0,
-    samples: [{ y: e.clientY, t: performance.now() }],
-  };
-  sheet.classList.add("dragging");
-  sheetHead.classList.add("dragging");
-});
-sheetHead.addEventListener("pointermove", (e) => {
-  if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
-  const now = performance.now();
-  sheetDrag.samples.push({ y: e.clientY, t: now });
-  sheetDrag.samples = sheetDrag.samples.filter((s) => now - s.t < 120);
-  const dy = e.clientY - sheetDrag.startY;
-  if (Math.abs(dy) < 8) return;
-  sheetDrag.offset = dy >= 0 ? dy : -rubberband(-dy, sheet.offsetHeight || 320);
-  sheet.style.transform = `translateX(-50%) translateY(${sheetDrag.offset}px) scale(1)`;
-  sheet.style.opacity = String(
-    Math.max(0.6, 1 - Math.max(0, sheetDrag.offset) / 400),
-  );
-});
-const endSheetDrag = (e: PointerEvent) => {
-  if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
-  const { offset, samples } = sheetDrag;
-  sheetDrag = null;
-  sheet.classList.remove("dragging");
-  sheetHead.classList.remove("dragging");
-  let velocity = 0;
-  if (samples.length > 1) {
-    const a = samples[0]!;
-    const b = samples[samples.length - 1]!;
-    const dt = (b.t - a.t) / 1000;
-    if (dt > 0.02) velocity = (b.y - a.y) / dt;
-  }
-  // Apple's projection: where the flick would coast to a stop (deceleration ≈ 0.998).
-  const projected = offset + (velocity / 1000) * (0.998 / (1 - 0.998));
-  if (offset > 130 || projected > 170) {
-    dismissConfirm(false, { velocityY: velocity, fromY: offset });
-  } else {
-    springTo(sheet, {
-      opacity: 1,
-      y: 0,
-      scale: 1,
-      centered: true,
-      response: 0.35,
-      damping: 0.82,
-      velocityY: velocity,
-      fromY: offset,
-    });
-  }
-};
-sheetHead.addEventListener("pointerup", endSheetDrag);
-sheetHead.addEventListener("pointercancel", endSheetDrag);
 
 // ------------------------------------------------------------------ timers
 
@@ -2334,15 +2323,6 @@ setInterval(() => {
   }
 }, 1000);
 
-// ------------------------------------------------------------------ window controls
-
-$("#btn-min").addEventListener("click", () => void backend.window("minimize"));
-$("#btn-max").addEventListener(
-  "click",
-  () => void backend.window("toggleMaximize"),
-);
-$("#btn-close").addEventListener("click", () => void backend.window("close"));
-
 // ------------------------------------------------------------------ boot
 
 /** The screens a launch opens, in order: the welcome on first run (which can find and
@@ -2363,6 +2343,33 @@ async function firstScreens(p: Prefs) {
     localStorage.removeItem(NEXT_INPUT);
     input.value = next;
   }
+}
+
+function applyDesignPreview(p: Prefs, scenario: string | null): Prefs {
+  if (location.hostname !== "127.0.0.1" && location.hostname !== "localhost") return p;
+  if (!scenario) return p;
+  const previewPrefs = { ...p, onboarded: true, admin: true };
+  const appearance = new URLSearchParams(location.search).get("appearance");
+  if (appearance === "light" || appearance === "dark")
+    document.documentElement.dataset.appearance = appearance;
+  if (scenario === "listening") ui.listening = true;
+  if (scenario === "working") ui.busy = true;
+  if (scenario === "speaking") ui.speaking = true;
+  if (scenario === "offline") ui.online = false;
+  if (scenario === "approval") {
+    window.setTimeout(() => {
+      presentConfirm(
+        {
+          id: 9001,
+          title: "Move 14 files to Trash?",
+          detail:
+            "From: ~/Downloads/old-reports\n\n14 files · 18.4 MB\nRecoverable from Trash until it is emptied.",
+        },
+        false,
+      );
+    }, 180);
+  }
+  return previewPrefs;
 }
 
 // ------------------------------------------------------------------ background agents strip
@@ -2427,9 +2434,14 @@ backend.listen<AgentJobView[]>("agents_updated", renderAgents);
 (async () => {
   try {
     const p = await backend.invoke<Prefs>("get_prefs");
-    applyPrefs(p);
+    const scenario = new URLSearchParams(location.search).get("darling-preview");
+    applyPrefs(applyDesignPreview(p, scenario));
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => void backend.invoke("ui_ready"));
+    });
     // Not awaited: telemetry and the reactor run while the user is in these screens.
-    firstScreens(p).catch((e) => toast(String(e), true));
+    if (!scenario) firstScreens(p).catch((e) => toast(String(e), true));
+    if (scenario) refreshState();
   } catch (e) {
     toast(`Backend unavailable: ${e}`, true);
   }

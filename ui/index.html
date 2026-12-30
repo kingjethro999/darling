@@ -18,7 +18,7 @@
       <header class="topbar" data-tauri-drag-region>
         <div class="brand" data-tauri-drag-region>
           <img class="brand-logo" src="logo.svg" alt="" aria-hidden="true" />
-          <span class="brand-name" data-tauri-drag-region>DARLING</span>
+          <span class="brand-name" data-tauri-drag-region>Darling</span>
         </div>
         <div class="status" id="status" data-tauri-drag-region>
           <span class="status-dot"></span><span id="status-text">Starting</span>
@@ -65,23 +65,6 @@
                 d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"
               />
             </svg>
-          </button>
-        </div>
-        <div class="winctl">
-          <button class="icon-btn" id="btn-min" aria-label="Minimize">
-            <svg viewBox="0 0 16 16"><path d="M3 8h10" /></svg>
-          </button>
-          <button class="icon-btn" id="btn-max" aria-label="Maximize">
-            <svg viewBox="0 0 16 16">
-              <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" />
-            </svg>
-          </button>
-          <button
-            class="icon-btn danger"
-            id="btn-close"
-            aria-label="Hide to tray"
-          >
-            <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
           </button>
         </div>
       </header>
@@ -173,7 +156,14 @@
       <main class="stage">
         <div class="reactor-wrap">
           <canvas id="reactor" aria-hidden="true"></canvas>
-          <div class="state-label" id="state-label">Standing by</div>
+          <div
+            class="state-label"
+            id="state-label"
+            role="status"
+            aria-live="polite"
+          >
+            Ready
+          </div>
         </div>
         <!-- Media stage: a picture Darling made, or a video or song it plays -->
         <section class="media-stage" id="media" role="region" hidden>
@@ -291,6 +281,18 @@
             >
               <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
             </button>
+            <button
+              class="btn-stop"
+              id="btn-stop"
+              type="button"
+              aria-label="Stop current action"
+              hidden
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="6" y="6" width="12" height="12" rx="2" />
+              </svg>
+              <span>Stop</span>
+            </button>
           </form>
           <button
             class="icon-btn voice-toggle"
@@ -317,14 +319,22 @@
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="confirm-title"
-      aria-describedby="confirm-detail"
       hidden
     >
       <div class="sheet-head" id="confirm-head">
-        <i class="sheet-grab" aria-hidden="true"></i>
-        <h3 id="confirm-title"></h3>
+        <div class="approval-icon" aria-hidden="true">!</div>
+        <div class="approval-copy">
+          <h3 id="confirm-title"></h3>
+          <p class="approval-note" id="confirm-note">
+            Review the request. Nothing runs until you choose Allow.
+          </p>
+        </div>
       </div>
-      <pre id="confirm-detail"></pre>
+      <p class="approval-risk" id="confirm-risk" hidden></p>
+      <details class="approval-details" id="approval-details">
+        <summary>Show details</summary>
+        <pre id="confirm-detail"></pre>
+      </details>
       <!-- A question from Darling (ask_user): its choices, or the user's own words -->
       <div class="question-ui" id="question-ui" hidden>
         <div class="choices" id="question-choices" role="group"></div>
@@ -340,9 +350,9 @@
       </div>
       <div class="countdown"><i id="confirm-timer"></i></div>
       <div class="sheet-actions" id="confirm-actions">
-        <button class="btn" id="confirm-deny">Deny <kbd>Esc</kbd></button>
+        <button class="btn" id="confirm-deny">Cancel <kbd>Esc</kbd></button>
         <button class="btn primary" id="confirm-ok">
-          Authorize
+          Allow
           <kbd class="kbd-combo"
             >Ctrl<svg
               viewBox="0 0 16 16"
@@ -560,6 +570,14 @@
       hidden
     >
       <h2 class="panel-title">Settings</h2>
+      <label class="field">
+        <span class="label">Appearance</span>
+        <select id="set-appearance" aria-label="Appearance">
+          <option value="system">Use system setting</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
       <label class="field"
         ><span class="label">Name</span
         ><input id="set-name" type="text" maxlength="40" spellcheck="false"
