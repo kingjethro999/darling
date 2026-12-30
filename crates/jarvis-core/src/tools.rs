@@ -579,34 +579,22 @@ pub struct ToolDiscovery {
     pub remaining: Vec<String>,
 }
 
-/// Sent on every quick request: enough for conversation, the desktop, the web and memory.
+/// Small everyday set sent on every quick request. The complete built-in catalog is in
+/// the prompt; `more_tools` loads any additional schema the request needs.
 const CORE: &[&str] = &[
     "system_status",
     "open_app",
-    "list_windows",
-    "focus_window",
-    "window_action",
-    "set_volume",
-    "media",
     "open_url",
     "web_search",
-    "read_page",
-    "look_at_screen",
-    "type_text",
-    "press_keys",
-    "remind",
-    "ui",
-    // Project and CLI inspection is part of a desktop assistant's basic reach.
-    // Tool visibility is not approval: arbitrary commands still pass shell_gate.
     "list_dir",
     "read_file",
     "search_files",
     "find_files",
+    // Keep project and CLI inspection reachable on every request. Tool visibility
+    // does not grant approval; arbitrary commands still pass shell_gate.
     "run_shell",
     "memory",
     "recall",
-    "skills",
-    "delegate",
     MORE_TOOLS,
 ];
 
