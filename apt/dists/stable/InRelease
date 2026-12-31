@@ -1,0 +1,51 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Thu, 31 Dec 2026 13:25:06 +0000
+Description: Darling desktop AI assistant APT repository
+Label: Darling
+Origin: Darling
+Suite: stable
+MD5Sum:
+ 9aac53527cf651638ee153e50d114a76              201 Release
+ 9b78470536bee0e67913cfca5d2767f2             1686 main/binary-amd64/Packages
+ 8b8b567c0a225432d9c6a56fe9ceff5a              665 main/binary-amd64/Packages.gz
+ 472c00ccc0a1d339800f39a268623b3a             1686 main/binary-arm64/Packages
+ f58f7850ccc6fcc7bac0f536adf017c5              659 main/binary-arm64/Packages.gz
+SHA1:
+ 85df3f7f3e3e1997d57c8c9c13d78e00fd387110              201 Release
+ 7c35a248959d43a6c9f8ccffec029607c2de4cd3             1686 main/binary-amd64/Packages
+ 0b240015afdf79a57e24b9a7434401036965ef3d              665 main/binary-amd64/Packages.gz
+ dff1530298a09459edee488c514b0f173a127b34             1686 main/binary-arm64/Packages
+ 0b6d71868e456504f1e5f079c0ea70bafb1940bf              659 main/binary-arm64/Packages.gz
+SHA256:
+ 84e664b0e4a7571708ab317a1bbf640af1b1e2d79301401ba5a92852a2cc4742              201 Release
+ a3b1c93cdcb98947d5e643ecf3f96b10cb38b7752b3a25adcbbd8e4fb315530a             1686 main/binary-amd64/Packages
+ ba67548c2ea56a568774416d4cecea18cab0ea7b13858217d3b4ef7bff2d9235              665 main/binary-amd64/Packages.gz
+ 14472e9776d48f8740eecffacbeec304d532e3f9f9dfd9eb9eeda009a2d0348d             1686 main/binary-arm64/Packages
+ f7b45ece84046902237dfda4be4df27db24d62d2c107ad1cfe812bc6aca43e46              659 main/binary-arm64/Packages.gz
+SHA512:
+ 07d95bbe8d0a946cf27c1ae4d13b4822d223c8d2f92ec34ac169eacc482455e223c07ec42ef28f46f291ea9b0bd1180454309b82a213730ff1e2ad8e83233ee8              201 Release
+ 3b08ad593013959275c4644f3ae94d65b514bc5c79a241c4d64c3ecb2170290cb07c0ad6c623b90a0478a4d3fcdc73065501937c3df9c6528cc004460de9c12c             1686 main/binary-amd64/Packages
+ e0a6c62a631a89e46567d9a93b617945e2618b2900670579e77425d49274bfff36381c0679ed0b90cbdcb5f2a2a5a81fdda01c43969ac855c9dbbe27bb1d9536              665 main/binary-amd64/Packages.gz
+ b2c8b7153db7d940d7d69d446c7f2afc5ab89cb5d1587dc099be78311b4f034a827731aa6e29c66fd6a1ebe4c5b296b6f999831f0d0bd412a1ccc5b2c3126bbb             1686 main/binary-arm64/Packages
+ 6be328bae1d5b8f3b5c23eaa7c0f3de2902788f0578400681d054e4d775bba455b24667d44ff8e58f9bb52dd542c456807ccdca1146b1cd4d6985e636d1b833c              659 main/binary-arm64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEETkgF5ssNASZ3qt71dOn357D7wA0FAms2V7IACgkQdOn357D7
+wA3FtQ//WAHz5LQnq7lh0Bz59c3KkMWIF2bIGOULVGZvs9+URocKtejmHmdCLDRv
+JdG7Ch3PT0wJAHk03jXTYpiCTv7eCBj+paWdelQLWUJRFegAqP7GDkO2K/9HSSE9
+x6HBmI0/FB/kupHuxAINN5YqPEyy+iO5YW2uPWJTfhnre38USQ01TwY+fHKyJ7Sh
+jPmMmSc7YHiSAmpfM0zoNa68cTqhnz0W83APs10Ripx2wzAiDXvhF9XfKfeZKGxl
+dak1OvjZ2+YdM0GoZMtYc3kplyYelpkQHB9akRvNKxhFT+wiy2UmFWDJ5VBA47Nm
+7NHCpZkNupSkAwrlZiIcR2ij3MmHrExx2pDysWSVJNvNl7ltXdsgdXQZpYS8Neqy
+6zVBHZJzU+hTUPhnL1bdA5eURfWF2oUa7zTx5uqX0PHahqc4f0aKq1lPasbvvnU3
+EDShXqeAYXkTKPdwZF89VUmOwRQWy/XVHZlH+ct3rynr2pIUxkBMk3sPjnMaz35A
+UWfxgKq15VAnuKihTUuMiVKJZFAngVHPw4eofdw8onzz/510yzo27RiBFnxLmFhY
+3BXtkXJsFRHtbx6q0PCoMKdG8GeAL9yMjMjT8MFhl8npHeqJ2KVQNoiRLqV7w0zV
+tHoeBFUaYXRNYiDXSZlfW/fkbLS3MDxF4oUJ6ZQKAkIMM3e3Flk=
+=I6C4
+-----END PGP SIGNATURE-----

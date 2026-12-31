@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Darling APT Repository</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 3rem auto; padding: 0 1.25rem; background: #04070a; color: #e4f3f9; line-height: 1.55; }
+    pre { background: #0c141a; border: 1px solid rgba(130,220,255,0.2); padding: 1rem; border-radius: 10px; overflow-x: auto; }
+    a { color: #74e2ff; }
+  </style>
+</head>
+<body>
+  <h1>Darling APT Repository</h1>
+  <p>Ubuntu and Debian packages (<code>amd64</code> &amp; <code>arm64</code>) for <a href="https://github.com/kingjethro999/darling">Darling</a>.</p>
+  <pre><code>curl -fsSL https://kingjethro999.github.io/darling/apt/darling-archive-keyring.gpg | sudo tee /usr/share/keyrings/darling-archive-keyring.gpg &gt; /dev/null
+echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/darling-archive-keyring.gpg] https://kingjethro999.github.io/darling/apt stable main" | sudo tee /etc/apt/sources.list.d/darling.list &gt; /dev/null
+sudo apt update &amp;&amp; sudo apt install darling</code></pre>
+</body>
+</html>

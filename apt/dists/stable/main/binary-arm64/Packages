@@ -1,0 +1,45 @@
+Package: darling
+Version: 0.48.7
+Architecture: arm64
+Maintainer: darling
+Installed-Size: 45215
+Depends: wmctrl, xdotool, ffmpeg, pipewire-bin, python3-gi, gir1.2-atspi-2.0, poppler-utils, x11-xserver-utils, libayatana-appindicator3-1, libwebkit2gtk-4.1-0, libgtk-3-0
+Filename: pool/main/Darling_0.48.7_arm64.deb
+Size: 21043392
+MD5sum: f8cde080c9f289fc631b1681a9c77ac3
+SHA1: 7fd8462679f796755d633c1cd26fef13c9060adf
+SHA256: 82d83d93e78a15ad2fe92b1ccd1224936f05cf5068db21e8ffe369d4314a59c6
+Priority: optional
+Description: Darling — desktop AI assistant
+ (none)
+
+Package: darling
+Version: 0.48.8
+Architecture: arm64
+Maintainer: darling
+Installed-Size: 45215
+Depends: wmctrl, xdotool, ffmpeg, pipewire-bin, python3-gi, gir1.2-atspi-2.0, poppler-utils, x11-xserver-utils, libayatana-appindicator3-1, libwebkit2gtk-4.1-0, libgtk-3-0
+Filename: pool/main/Darling_0.48.8_arm64.deb
+Size: 21051892
+MD5sum: 921324c0bb27e8db52ac09bb5b22a630
+SHA1: 2ae2de6e98e337f314d0a5de77470221b567a6c8
+SHA256: 6a6a563aa2dab176d02a631135ac45f204c2f2e7b0b0d1f53b090f0ac2599cdf
+Priority: optional
+Description: Darling — desktop AI assistant
+ (none)
+
+Package: darling
+Version: 0.49.8
+Architecture: arm64
+Maintainer: darling
+Installed-Size: 45535
+Depends: wmctrl, xdotool, ffmpeg, pipewire-bin, python3-gi, gir1.2-atspi-2.0, poppler-utils, x11-xserver-utils, libayatana-appindicator3-1, libwebkit2gtk-4.1-0, libgtk-3-0
+Filename: pool/main/Darling_0.49.8_arm64.deb
+Size: 21402684
+MD5sum: afaa2a24e058280808689a3a1ee6162d
+SHA1: 442a97cfce5402bdfe3f1474aedb911ddd214b36
+SHA256: 1509bce7626b58cd6712f21ebc0ae9d4dde5478fea5ad3cebdc048d49c8878df
+Priority: optional
+Description: Darling — desktop AI assistant
+ (none)
+
