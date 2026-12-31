@@ -2,7 +2,7 @@
 
 # Darling
 
-**A Self Developing Desktop Assistant, built by [King Jethro](https://github.com/kingjethro999).** It turns what it learns into skills, fixes those skills when they turn out wrong, and keeps a picture of who you are from one session to the next. Say **"Hey Darling"** from anywhere and it acts on your computer through verified tools, speaks back, and hands big jobs to a team of AI models that plan, do and review the work.
+**A Self Developing Desktop Assistant, built by [King Jethro](https://github.com/kingjethro999).** It turns what it learns into skills, fixes those skills when they turn out wrong, and keeps a picture of who you are from one session to the next. Say **"Hey Darling"** from anywhere and it acts on your computer through verified tools, speaks back, and hands big jobs to its team of AI models that plan, do and review the work.
 
 [![CI](https://github.com/kingjethro999/darling/actions/workflows/ci.yml/badge.svg)](https://github.com/kingjethro999/darling/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
